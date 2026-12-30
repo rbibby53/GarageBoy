@@ -580,3 +580,46 @@ test('reminders through ntfy and NHTSA lookups', async (t) => {
   const { body: bare } = await call('POST', '/api/vehicles', { name: 'MYSTERY' });
   assert.equal((await call('POST', `/api/vehicles/${bare.id}/recalls/check`, {})).status, 400);
 });
+
+test('nickname and first name come from the identity provider; your own choice wins', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (person) => {
+    const u = client(appBase);
+    idp.person = person;
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return u;
+  };
+  const me = async (u) => (await u.call('GET', '/api/state')).body.me;
+
+  const ryan = await signIn({ sub: 'r', email: 'r@example.com', name: 'Ryan Bibby', given_name: 'Ryan', preferred_username: 'rbibby', nickname: 'Bibby' });
+  assert.deepEqual([(await me(ryan)).first, (await me(ryan)).nickname, (await me(ryan)).call_me], ['Ryan', 'Bibby', 'Bibby']);
+
+  // a provider that just repeats the login name as the nickname: fall back to the first name
+  const sam = await signIn({ sub: 's', email: 's@example.com', name: 'Sam Stone', preferred_username: 'sstone', nickname: 'sstone' });
+  assert.deepEqual([(await me(sam)).first, (await me(sam)).nickname, (await me(sam)).call_me], ['Sam', '', 'Sam']);
+
+  await ryan.call('PUT', '/api/me/settings', { call_me: 'Boss' });
+  assert.equal((await me(ryan)).call_me, 'Boss');
+  await ryan.call('PUT', '/api/me/settings', { call_me: '' });
+  assert.equal((await me(ryan)).call_me, 'Bibby');
+
+  // the owner's real first name travels with a shared vehicle
+  const car = (await ryan.call('POST', '/api/vehicles', { name: 'RAV4', style: 'wagon' })).body;
+  await ryan.call('POST', `/api/vehicles/${car.id}/share`, { email: 's@example.com' });
+  const shared = (await sam.call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(shared.members.find((m) => m.role === 'owner').first, 'Ryan');
+  assert.equal(shared.style, 'wagon');
+
+  // styles are checked against the vehicle type
+  await ryan.call('PUT', `/api/vehicles/${car.id}`, { name: 'RAV4', style: 'pontoon' });
+  assert.equal((await ryan.call('GET', '/api/state')).body.vehicles[0].style, 'suv');
+});

@@ -25,10 +25,17 @@ window.Sprites = (() => {
     '.KBBGGGGGGGGBBK.',
   ];
   const withRows = (base, rows) => base.map((r, i) => rows[i] || r);
-  const FACE = {
-    idle: GUS_FACE,
-    talk: withRows(GUS_FACE, { 11: '..KSHHKKKKHHSK..' }),
-    blink: withRows(GUS_FACE, { 7: '.KSSSSSSSSSSSSK.', 8: '.KsSKKSSSSKKSsK.' }),
+  // Expressions change the brow and eye rows; talking and blinking are laid over whichever is showing.
+  const MOODS = {
+    idle: {},
+    happy: { 7: '.KSSKKSSSSKKSSK.', 8: '.KsKSSKSSKSSKsK.', 11: '..KSHKSSSSKHSK..' },
+    worried: { 6: '..KSSSKSSKSSSK..', 7: '.KSSKKSSSSKKSSW.', 8: '.KsSKWSSSSKWSsW.' },
+    think: { 6: '..KSSSSSSKKKSK..', 7: '.KSSKKSSSSSSSSK.', 8: '.KsSKWSSSSKKSsK.' },
+  };
+  const FRAMES = {
+    idle: {},
+    talk: { 11: '..KSHHKKKKHHSK..' },
+    blink: { 7: '.KSSSSSSSSSSSSK.', 8: '.KsSKKSSSSKKSsK.' },
   };
 
   const GUS_BODY = [
@@ -51,10 +58,14 @@ window.Sprites = (() => {
     '.KKKK..KKKK.',
   ];
 
-  function grid(ctx, rows, x, y) {
+  const GUS_WAVE = withRows(GUS_BODY, {
+    4: '..KSSSSSSKKK', 5: '..KSHHHHSKSK', 6: '...KSSSSKKSK', 7: '.KKBGGGGBBK.', 8: 'KSKBBGGBBK..', 9: 'KSKBBBBBBK..', 10: 'KSKBBBBBBK..', 11: '.K.KBBBBK...',
+  });
+
+  function grid(ctx, rows, x, y, pal = PAL) {
     rows.forEach((row, j) => {
       for (let i = 0; i < row.length; i++) {
-        const col = PAL[row[i]];
+        const col = pal[row[i]];
         if (!col) continue;
         ctx.fillStyle = col;
         ctx.fillRect(x + i, y + j, 1, 1);
@@ -68,198 +79,519 @@ window.Sprites = (() => {
     gold: ['#e0b030', '#a07818'],
   };
 
-  // Side views facing right, 52 x 23 px. Each style is a cabin on the same lower body.
+  const blank = (w, h) => Array.from({ length: h }, () => new Array(w).fill(null));
+  const fill = (cells, x0, x1, y0, y1, col) => {
+    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) if (cells[j] && i >= 0 && i < cells[j].length) cells[j][i] = col;
+  };
+  // Paints a cell grid, outlining every cell that touches empty space.
+  function paint(ctx, cells, x, y, noEdgeFrom = Infinity) {
+    for (let j = 0; j < cells.length; j++) for (let i = 0; i < cells[j].length; i++) {
+      const col = cells[j][i];
+      if (!col) continue;
+      const edge = !cells[j - 1]?.[i] || !cells[j + 1]?.[i] || !cells[j][i - 1] || !cells[j][i + 1];
+      ctx.fillStyle = edge && j < noEdgeFrom ? PAL.K : col;
+      ctx.fillRect(x + i, y + j, 1, 1);
+    }
+  }
+  function wheel(cells, cx, cy, rad, knobby) {
+    for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+      const d = dx * dx + dy * dy;
+      if (d <= rad * rad + rad && cells[cy + dy]?.[cx + dx] !== undefined) cells[cy + dy][cx + dx] = d <= 4 ? '#c8d0d8' : d <= 10 ? '#687080' : '#282838';
+    }
+    if (knobby) for (const [dx, dy] of [[0, -rad - 1], [rad + 1, 0], [-rad - 1, 0], [rad - 1, -rad + 1], [-rad + 1, -rad + 1]]) {
+      if (cells[cy + dy]?.[cx + dx] !== undefined) cells[cy + dy][cx + dx] = '#282838';
+    }
+  }
+  const GLASS = '#88c8e8', SHINE = '#d8f0f8', DARK = '#303040', STEEL = '#687080', CHROME = '#a8b0c0', CREAM = '#f0f0e8', LAMP = '#f8e060';
+
+  // ---- cars: side views facing right. Every style is a cabin sitting on the same 52 x 10 lower body,
+  // so the wheels, lights and stance line up. Taller cabins simply grow upward.
   const BODY_ROWS = [[2, 50], [1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [2, 50]];
   const CABINS = {
-    suv: { rows: [[10, 36], [9, 37], [8, 38], [8, 39], [7, 40], [7, 41], [7, 42], [6, 43]], glassFrom: 2, pillars: [20, 21, 31, 32] },
-    sedan: { rows: [null, null, [17, 33], [16, 34], [15, 35], [14, 37], [13, 39], [12, 41]], glassFrom: 3, pillars: [25, 26] },
-    truck: { rows: [[25, 37], [24, 38], [23, 39], [23, 40], [23, 41], [23, 42], [23, 43], [1, 44]], glassFrom: 2, pillars: [31, 32] },
+    suv: { rows: [[10, 36], [9, 37], [8, 38], [8, 39], [7, 40], [7, 41], [7, 42], [6, 43]], glassFrom: 2, pillars: [20, 21, 31, 32], handles: [17, 18, 28, 29],
+      extra(c, n) { fill(c, 13, 33, n - 9, n - 9, DARK); } }, // roof rails
+    sedan: { rows: [null, null, [17, 33], [16, 34], [15, 35], [14, 37], [13, 39], [12, 41]], glassFrom: 3, pillars: [25, 26], handles: [22, 23, 30, 31] },
+    hatch: { rows: [null, null, [9, 33], [8, 34], [7, 35], [7, 37], [6, 39], [6, 41]], glassFrom: 3, pillars: [19, 20], handles: [16, 17, 27, 28],
+      extra(c, n, body) { fill(c, 5, 8, n - 6, n - 6, body); } }, // little roof spoiler
+    coupe: { rows: [null, null, null, [20, 31], [17, 33], [14, 35], [11, 38], [8, 41]], glassFrom: 4, pillars: [], handles: [25, 26],
+      extra(c, n, body, shade) { fill(c, 1, 5, n - 2, n - 2, body); fill(c, 2, 3, n - 1, n - 1, shade); fill(c, 6, 46, n + 5, n + 5, CREAM); } }, // wing + rocker stripe
+    wagon: { rows: [null, null, [5, 35], [4, 36], [3, 37], [3, 39], [3, 41], [3, 42]], glassFrom: 3, pillars: [13, 14, 24, 25], handles: [18, 19, 29, 30],
+      extra(c, n) { fill(c, 8, 30, n - 7, n - 7, DARK); fill(c, 10, 10, n - 7, n - 6, DARK); fill(c, 28, 28, n - 7, n - 6, DARK); } }, // roof rack
+    van: { rows: [[7, 38], [6, 40], [5, 42], [4, 43], [4, 44], [3, 45], [3, 46], [3, 47]], glassFrom: 2, pillars: [15, 16, 28, 29], handles: [20, 21, 33, 34],
+      extra(c, n, body, shade) { fill(c, 17, 27, n + 3, n + 3, shade); } }, // sliding door track
+    truck: { rows: [[25, 37], [24, 38], [23, 39], [23, 40], [23, 41], [23, 42], [23, 43], [1, 44]], glassFrom: 2, pillars: [31, 32], handles: [33, 34],
+      extra(c, n, body, shade) { fill(c, 3, 20, n + 1, n + 1, shade); } }, // bed crease
+    jeep: { rows: [[9, 34], [9, 34], [9, 35], [9, 35], [9, 35], [9, 36], [9, 36], [8, 37]], glassFrom: 2, pillars: [21, 22], handles: [16, 17, 27, 28],
+      extra(c, n) { // soft top, spare on the tailgate, fender flares
+        fill(c, 9, 34, 0, 1, DARK);
+        fill(c, 2, 7, n - 3, n + 4, '#282838'); fill(c, 4, 5, n, n + 1, CHROME);
+      } },
+    rv: { rows: [[4, 40], [3, 44], [3, 46], [3, 46], [3, 46], [3, 46], [3, 44], [3, 44], [3, 45], [3, 46], [3, 47], [3, 48], [3, 48], [3, 49]], glassFrom: null, pillars: [], handles: [],
+      extra(c, n, body, shade) {
+        fill(c, 4, 45, 1, 5, CREAM); fill(c, 4, 43, 6, 9, CREAM); fill(c, 4, 36, 10, 13, CREAM); // white coach, painted cab and stripe
+        fill(c, 4, 36, 10, 11, body); fill(c, 4, 36, 12, 12, shade);
+        fill(c, 8, 15, 4, 8, GLASS); fill(c, 8, 15, 4, 4, SHINE); fill(c, 19, 24, 4, 8, GLASS); fill(c, 19, 24, 4, 4, SHINE);
+        fill(c, 28, 33, 3, 13, shade); fill(c, 29, 32, 4, 7, GLASS); fill(c, 32, 32, 9, 9, PAL.K); // door
+        fill(c, 38, 43, 8, 11, GLASS); fill(c, 38, 43, 8, 8, SHINE); // cab glass
+        fill(c, 12, 18, 0, 0, CHROME); // roof vent
+      } },
   };
   function car(ctx, x, y, color, style) {
     const [body, shade] = PAINT[color] || PAINT.red;
     const cabin = CABINS[style] || CABINS.suv;
+    const n = cabin.rows.length;
     const rows = [...cabin.rows, ...BODY_ROWS];
-    const W = 52, H = 23;
-    const cells = Array.from({ length: H }, () => new Array(W).fill(null));
+    const W = 52, H = n + 15;
+    const cells = blank(W, H);
     rows.forEach((row, j) => {
       if (!row) return;
-      for (let i = row[0]; i <= row[1]; i++) cells[j][i] = j >= 14 ? shade : body;
+      for (let i = row[0]; i <= row[1]; i++) cells[j][i] = j >= n + 6 ? shade : body;
     });
-    for (let j = cabin.glassFrom; j <= 6; j++) {
-      const [l, r] = rows[j];
-      for (let i = l + 2; i <= r - 2; i++) if (!cabin.pillars.includes(i)) cells[j][i] = j === cabin.glassFrom ? '#d8f0f8' : '#88c8e8';
-    }
-    if (style === 'truck') for (let i = 3; i <= 20; i += 1) cells[9][i] = shade; // bed side crease
-    // lights, door handles
-    cells[10][50] = cells[11][50] = cells[10][49] = '#f8e060';
-    cells[10][1] = cells[11][1] = cells[10][2] = '#f84848';
-    const handles = style === 'truck' ? [33, 34] : style === 'sedan' ? [22, 23, 30, 31] : [17, 18, 28, 29];
-    for (const i of handles) cells[9][i] = PAL.K;
-    // wheels
-    for (const cx of [11, 40]) {
-      for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
-        const d = dx * dx + dy * dy, j = 17 + dy, i = cx + dx;
-        if (j < 0 || j >= H || i < 0 || i >= W) continue;
-        if (d <= 30) cells[j][i] = d <= 5 ? '#c8d0d8' : d <= 12 ? '#687080' : '#282838';
-        else if (d <= 44 && j <= 17) cells[j][i] = cells[j][i] && PAL.K; // wheel arch
+    if (cabin.glassFrom != null) {
+      for (let j = cabin.glassFrom; j <= n - 2; j++) {
+        const [l, r] = rows[j];
+        for (let i = l + 2; i <= r - 2; i++) if (!cabin.pillars.includes(i)) cells[j][i] = j === cabin.glassFrom ? SHINE : GLASS;
       }
     }
-    // outline: any filled cell touching empty space
-    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-      const col = cells[j][i];
-      if (!col) continue;
-      const edge = !cells[j - 1]?.[i] || !cells[j + 1]?.[i] || !cells[j][i - 1] || !cells[j][i + 1];
-      ctx.fillStyle = edge && j < 18 ? PAL.K : col;
-      ctx.fillRect(x + i, y + j, 1, 1);
+    if (cabin.extra) cabin.extra(cells, n, body, shade);
+    // lights, door handles
+    cells[n + 2][50] = cells[n + 3][50] = cells[n + 2][49] = LAMP;
+    cells[n + 2][1] = cells[n + 3][1] = cells[n + 2][2] = '#f84848';
+    for (const i of cabin.handles) cells[n + 1][i] = PAL.K;
+    // wheels and arches
+    const cy = n + 9;
+    for (const cx of [11, 40]) {
+      for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
+        const d = dx * dx + dy * dy, j = cy + dy, i = cx + dx;
+        if (j < 0 || j >= H || i < 0 || i >= W) continue;
+        if (d <= 30) cells[j][i] = d <= 5 ? '#c8d0d8' : d <= 12 ? STEEL : '#282838';
+        else if (d <= 44 && j <= cy) cells[j][i] = cells[j][i] && PAL.K;
+      }
     }
+    paint(ctx, cells, x, y - (n - 8), n + 10);
   }
 
   function moto(ctx, x, y, color) {
     const [body, shade] = PAINT[color] || PAINT.red;
     const cells = blank(52, 23);
-    fill(cells, 6, 26, 17, 18, '#a8b0c0'); // exhaust
-    fill(cells, 17, 32, 9, 16, '#687080'); // engine
+    fill(cells, 6, 26, 17, 18, CHROME); // exhaust
+    fill(cells, 17, 32, 9, 16, STEEL); // engine
     fill(cells, 20, 29, 11, 14, '#404858');
     fill(cells, 4, 13, 7, 8, body); // rear fender
-    fill(cells, 10, 22, 5, 7, '#303040'); // seat
+    fill(cells, 3, 4, 8, 9, '#f84848'); // tail light
+    fill(cells, 10, 22, 5, 7, DARK); // seat
     fill(cells, 22, 33, 4, 8, body); // tank
     fill(cells, 22, 33, 8, 8, shade);
-    for (let i = 0; i <= 12; i++) fill(cells, 35 + Math.floor(i / 2), 36 + Math.floor(i / 2), 3 + i, 3 + i, '#687080'); // fork
+    for (let i = 0; i <= 12; i++) fill(cells, 35 + Math.floor(i / 2), 36 + Math.floor(i / 2), 3 + i, 3 + i, CHROME); // fork
     fill(cells, 31, 37, 1, 2, '#404858'); // bars
-    fill(cells, 37, 40, 4, 7, '#f8e060'); // headlight
+    fill(cells, 37, 40, 4, 7, LAMP); // headlight
     fill(cells, 37, 46, 8, 9, body); // front fender
     wheel(cells, 9, 16, 6);
     wheel(cells, 42, 16, 6);
     paint(ctx, cells, x, y);
   }
 
-  const blank = (w, h) => Array.from({ length: h }, () => new Array(w).fill(null));
-  const fill = (cells, x0, x1, y0, y1, col) => {
-    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) if (cells[j] && i >= 0 && i < cells[j].length) cells[j][i] = col;
-  };
-  // Paints a cell grid, outlining every cell that touches empty space.
-  function paint(ctx, cells, x, y) {
-    for (let j = 0; j < cells.length; j++) for (let i = 0; i < cells[j].length; i++) {
-      const col = cells[j][i];
-      if (!col) continue;
-      const edge = !cells[j - 1]?.[i] || !cells[j + 1]?.[i] || !cells[j][i - 1] || !cells[j][i + 1];
-      ctx.fillStyle = edge ? PAL.K : col;
-      ctx.fillRect(x + i, y + j, 1, 1);
-    }
-  }
-  function wheel(cells, cx, cy, rad) {
-    for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
-      const d = dx * dx + dy * dy;
-      if (d <= rad * rad + rad && cells[cy + dy]?.[cx + dx] !== undefined) cells[cy + dy][cx + dx] = d <= 4 ? '#c8d0d8' : d <= 10 ? '#687080' : '#282838';
-    }
-  }
-
-  // Open runabout with an outboard, facing right. 52 x 23 px; rows 18+ sit under the waterline.
-  function boat(ctx, x, y, color) {
+  // ---- boats: 52 px wide, waterline around row 18.
+  function runabout(ctx, x, y, color) {
     const [body, shade] = PAINT[color] || PAINT.red;
     const cells = blank(52, 23);
     fill(cells, 44, 51, 10, 10, body); // bow rise
-    for (let j = 11; j <= 19; j++) fill(cells, 4, 51 - (j - 11) * 2, j, j, j <= 12 ? '#f0f0e8' : j >= 17 ? shade : body);
+    for (let j = 11; j <= 19; j++) fill(cells, 4, 51 - (j - 11) * 2, j, j, j <= 12 ? CREAM : j >= 17 ? shade : body);
     fill(cells, 22, 30, 7, 10, shade); // console
-    fill(cells, 31, 33, 4, 10, '#88c8e8'); // windshield
-    fill(cells, 31, 33, 4, 4, '#d8f0f8');
-    fill(cells, 13, 19, 8, 10, '#f0f0e8'); // seat
-    fill(cells, 13, 14, 5, 7, '#f0f0e8');
-    fill(cells, 0, 5, 5, 12, '#505868'); // outboard
-    fill(cells, 0, 5, 7, 7, '#d83838');
-    fill(cells, 2, 3, 13, 21, '#687080');
-    fill(cells, 0, 5, 20, 21, '#687080');
-    fill(cells, 40, 41, 13, 14, '#f0f0e8'); // bow number
-    fill(cells, 43, 43, 13, 14, '#f0f0e8');
+    fill(cells, 31, 33, 4, 10, GLASS); // windshield
+    fill(cells, 31, 33, 4, 4, SHINE);
+    fill(cells, 13, 19, 8, 10, CREAM); // seat
+    fill(cells, 13, 14, 5, 7, CREAM);
+    outboard(cells, 0, 5);
+    fill(cells, 40, 41, 13, 14, CREAM); // bow number
+    fill(cells, 43, 43, 13, 14, CREAM);
+    paint(ctx, cells, x, y);
+  }
+  function outboard(cells, x, top) {
+    fill(cells, x, x + 5, top, top + 7, '#505868');
+    fill(cells, x, x + 5, top + 2, top + 2, '#d83838');
+    fill(cells, x + 2, x + 3, top + 8, top + 16, STEEL);
+    fill(cells, x, x + 5, top + 15, top + 16, STEEL);
+  }
+  function pontoon(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 12, 36, 0, 1, body); fill(cells, 12, 36, 1, 1, shade); // bimini top
+    fill(cells, 14, 14, 2, 7, STEEL); fill(cells, 34, 34, 2, 7, STEEL);
+    fill(cells, 36, 40, 4, 7, '#505868'); fill(cells, 37, 38, 3, 3, DARK); // helm
+    fill(cells, 6, 47, 8, 12, body); fill(cells, 6, 47, 8, 8, CREAM); fill(cells, 6, 47, 12, 12, shade); // fence
+    fill(cells, 24, 27, 9, 12, CREAM); // gate
+    fill(cells, 5, 48, 13, 14, '#e0c088'); // deck
+    fill(cells, 6, 47, 15, 18, '#c8d0d8'); fill(cells, 48, 49, 16, 17, '#c8d0d8'); fill(cells, 6, 49, 18, 18, '#808898'); // tubes
+    outboard(cells, 0, 6);
+    paint(ctx, cells, x, y);
+  }
+  function sailboat(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 31), o = 8; // the mast needs the extra height
+    fill(cells, 26, 26, 0, o + 11, '#704028'); // mast
+    for (let j = 2; j <= o + 8; j++) fill(cells, 25 - Math.floor((j - 1) * 0.95), 25, j, j, CREAM); // mainsail
+    for (let j = 5; j <= o + 8; j++) fill(cells, 27, 27 + Math.floor((j - 4) * 1.4), j, j, j % 4 === 0 ? shade : body); // jib
+    fill(cells, 9, 26, o + 9, o + 9, '#704028'); // boom
+    fill(cells, 17, 31, o + 10, o + 11, CREAM); fill(cells, 20, 23, o + 10, o + 10, GLASS); fill(cells, 26, 29, o + 10, o + 10, GLASS); // cabin
+    fill(cells, 46, 51, o + 11, o + 11, body);
+    for (let j = 12; j <= 19; j++) fill(cells, 5 + (j - 12), 51 - (j - 12) * 2, o + j, o + j, j === 12 ? CREAM : j >= 17 ? shade : body);
+    fill(cells, 3, 5, o + 12, o + 17, '#704028'); // rudder
+    paint(ctx, cells, x, y - o);
+  }
+  function jetski(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 29, 35, 7, 7, '#404858'); fill(cells, 31, 32, 8, 9, '#404858'); // bars
+    fill(cells, 12, 27, 10, 12, DARK); fill(cells, 12, 14, 9, 9, DARK); // seat
+    fill(cells, 28, 37, 10, 12, body); fill(cells, 36, 39, 11, 12, body); // cowl
+    fill(cells, 8, 42, 13, 17, body); fill(cells, 43, 46, 14, 16, body); fill(cells, 47, 48, 15, 15, body);
+    fill(cells, 8, 44, 14, 14, CREAM);
+    fill(cells, 10, 42, 17, 18, shade); fill(cells, 12, 38, 19, 19, shade);
     paint(ctx, cells, x, y);
   }
 
-  // Quad bike facing right. 52 x 23 px.
+  // ---- off-road: 52 x 23 px.
   function atv(ctx, x, y, color) {
     const [body, shade] = PAINT[color] || PAINT.red;
     const cells = blank(52, 23);
-    fill(cells, 2, 11, 4, 4, '#687080'); fill(cells, 4, 4, 5, 6, '#687080'); fill(cells, 9, 9, 5, 6, '#687080'); // rear rack
-    fill(cells, 40, 49, 5, 5, '#687080'); fill(cells, 42, 42, 6, 6, '#687080'); fill(cells, 47, 47, 6, 6, '#687080'); // front rack
+    fill(cells, 2, 11, 4, 4, STEEL); fill(cells, 4, 4, 5, 6, STEEL); fill(cells, 9, 9, 5, 6, STEEL); // rear rack
+    fill(cells, 40, 49, 5, 5, STEEL); fill(cells, 42, 42, 6, 6, STEEL); fill(cells, 47, 47, 6, 6, STEEL); // front rack
     fill(cells, 34, 35, 1, 5, '#404858'); fill(cells, 31, 37, 0, 1, '#404858'); // bars
-    fill(cells, 13, 27, 5, 7, '#303040'); // seat
+    fill(cells, 13, 27, 5, 7, DARK); // seat
     fill(cells, 28, 34, 4, 7, body); // tank
     fill(cells, 14, 38, 8, 13, body);
     fill(cells, 14, 38, 12, 13, shade);
     fill(cells, 3, 18, 7, 9, body); // fenders
     fill(cells, 33, 48, 7, 9, body);
-    fill(cells, 20, 31, 12, 15, '#687080'); // engine
-    fill(cells, 22, 30, 16, 16, '#303040');
-    fill(cells, 39, 40, 8, 9, '#f8e060');
-    wheel(cells, 10, 16, 6);
-    wheel(cells, 41, 16, 6);
+    fill(cells, 20, 31, 12, 15, STEEL); // engine
+    fill(cells, 22, 30, 16, 16, DARK);
+    fill(cells, 39, 40, 8, 9, LAMP);
+    wheel(cells, 10, 16, 6, true);
+    wheel(cells, 41, 16, 6, true);
+    paint(ctx, cells, x, y);
+  }
+  function utv(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 15, 36, 0, 1, '#404858'); // roll cage
+    fill(cells, 15, 16, 2, 8, '#404858'); fill(cells, 25, 26, 2, 8, '#404858');
+    for (let i = 0; i <= 6; i++) fill(cells, 35 + Math.floor(i / 2), 36 + Math.floor(i / 2), 2 + i, 2 + i, '#404858');
+    fill(cells, 18, 23, 4, 8, DARK); // seat
+    fill(cells, 31, 32, 5, 8, '#404858'); fill(cells, 29, 32, 5, 5, '#404858'); // wheel
+    fill(cells, 2, 14, 6, 8, shade); fill(cells, 2, 14, 6, 6, body); // bed
+    fill(cells, 38, 48, 7, 8, body); // hood
+    fill(cells, 2, 49, 9, 13, body); fill(cells, 2, 49, 12, 13, shade);
+    fill(cells, 17, 34, 9, 9, PAL.K); // door sill
+    fill(cells, 48, 49, 9, 10, LAMP);
+    fill(cells, 49, 50, 12, 13, STEEL); // bumper
+    wheel(cells, 10, 16, 6, true);
+    wheel(cells, 41, 16, 6, true);
+    paint(ctx, cells, x, y);
+  }
+  function dirtbike(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 7, 22, 9, 10, CHROME); // high pipe
+    fill(cells, 18, 31, 9, 15, STEEL); fill(cells, 21, 28, 11, 14, '#404858'); // engine
+    fill(cells, 2, 12, 4, 5, body); // rear fender, up in the air
+    fill(cells, 10, 27, 5, 6, DARK); // long flat seat
+    fill(cells, 12, 19, 7, 10, CREAM); fill(cells, 14, 16, 8, 9, PAL.K); // number plate
+    fill(cells, 26, 33, 3, 8, body); fill(cells, 26, 33, 8, 8, shade); // tank and shrouds
+    for (let i = 0; i <= 12; i++) fill(cells, 35 + Math.floor(i / 2), 36 + Math.floor(i / 2), 3 + i, 3 + i, CHROME); // fork
+    fill(cells, 30, 36, 1, 2, '#404858'); // bars
+    fill(cells, 36, 39, 3, 6, CREAM); // front plate
+    fill(cells, 38, 48, 7, 8, body); // high front fender
+    wheel(cells, 9, 16, 6, true);
+    wheel(cells, 42, 16, 6, true);
     paint(ctx, cells, x, y);
   }
 
-  const drawVehicle = { car: (ctx, x, y, color, style) => (style === 'moto' ? moto : car)(ctx, x, y, color, style), boat, offroad: atv };
+  // What you can pick for each vehicle type. The first one is the default.
+  const STYLES = {
+    car: [['suv', 'SUV / CROSSOVER'], ['sedan', 'SEDAN'], ['hatch', 'HATCHBACK'], ['coupe', 'COUPE / SPORTS'], ['wagon', 'WAGON'], ['van', 'MINIVAN'],
+      ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE']],
+    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI']],
+    offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE']],
+  };
+  const DRAW = { moto, runabout, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
+  /** Draws a vehicle with its 52 x 23 base box at x, y. Tall ones (RV, sailboat) rise above it. */
+  function vehicle(ctx, x, y, { type = 'car', style, color } = {}) {
+    const list = STYLES[type] || STYLES.car;
+    const id = list.some(([k]) => k === style) ? style : list[0][0];
+    (DRAW[id] || car)(ctx, x, y, color, id);
+  }
+  /** A small portrait of one vehicle, for lists and the style picker. Canvas should be 56 x 34. */
+  function thumb(canvas, v) {
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = v.type === 'boat' ? '#3878c8' : v.type === 'offroad' ? '#c89858' : '#8890a0';
+    ctx.fillRect(0, v.type === 'boat' ? 28 : 31, canvas.width, canvas.height);
+    vehicle(ctx, 2, 10, v);
+    if (v.type === 'boat') { ctx.fillStyle = '#3878c8'; ctx.fillRect(0, 30, canvas.width, 4); }
+  }
+
+  // ---- sky: follows the clock on the wall, so the scene matches the time you open it.
+  const SKY = {
+    day: { sky: '#a8dcf8', cloud: '#f8f8f0', water: '#3878c8', ripple: '#88b8f0', deep: '#2858a0', hill: '#58a868', hill2: '#489058' },
+    dusk: { sky: '#f8b080', cloud: '#f8d8b8', water: '#5868b0', ripple: '#f8b080', deep: '#404888', hill: '#508860', hill2: '#407050' },
+    night: { sky: '#182048', cloud: '#303868', water: '#182c68', ripple: '#4860a8', deep: '#101c48', hill: '#285040', hill2: '#204034' },
+  };
+  const phase = (hour) => (hour < 6 || hour >= 20 ? 'night' : hour < 8 || hour >= 18 ? 'dusk' : 'day');
+  const season = (month) => (month === 12 || month <= 2 ? 'winter' : month <= 5 ? 'spring' : month <= 8 ? 'summer' : 'fall');
+  function skyBody(r, ph, x, y) { // sun or moon
+    if (ph === 'night') { r(x + 1, y, 8, 10, '#f0f0d8'); r(x, y + 1, 10, 8, '#f0f0d8'); r(x + 4, y, 6, 7, SKY.night.sky); }
+    else { const c = ph === 'dusk' ? '#f87840' : '#f8e060'; r(x + 2, y + 2, 10, 10, c); r(x, y + 4, 14, 6, c); r(x + 4, y, 6, 14, c); }
+  }
+  function stars(r, frame, spots) { spots.forEach(([x, y], i) => { if ((frame + i) % 7) r(x, y, 1, 1, '#f8f8f0'); }); }
+
+  // Holidays that redecorate the scene and put a different hat on Gus.
+  function easter(year) { // Gregorian computus: [month, day] of Easter Sunday
+    const a = year % 19, b = Math.floor(year / 100), c = year % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+    const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+    return [Math.floor((h + l - 7 * m + 114) / 31), ((h + l - 7 * m + 114) % 31) + 1];
+  }
+  function festive(month, day, year) {
+    if ((month === 12 && day === 31) || (month === 1 && day === 1)) return 'newyear';
+    if (month === 12 && day <= 26) return 'xmas';
+    if (month === 10 && day >= 15) return 'halloween';
+    if (month === 7 && day <= 7) return 'july4';
+    if (month === 3 && day === 17) return 'stpat';
+    if (month === 2 && day === 14) return 'valentine';
+    if (month === 11) { // US Thanksgiving: fourth Thursday, and the day after
+      const first = new Date(year, 10, 1).getDay(), thu = 1 + ((4 - first + 7) % 7) + 21;
+      if (day === thu || day === thu + 1) return 'thanksgiving';
+    }
+    const [em, ed] = easter(year), gap = Math.round((new Date(year, month - 1, day) - new Date(year, em - 1, ed)) / 864e5);
+    if (gap >= -1 && gap <= 1) return 'easter';
+    return null;
+  }
+  /** Where and when we are: { ph: day|dusk|night, season, event, type }. */
+  function envFor(o = {}) {
+    const now = new Date(), month = o.month ?? now.getMonth() + 1, day = o.day ?? now.getDate();
+    return { ph: phase(o.hour ?? now.getHours()), season: season(month), event: festive(month, day, o.year ?? now.getFullYear()), type: o.showCar === false ? 'car' : o.type || 'car', month, day };
+  }
+  // Gus dresses for the job and the time of year. C/c = hat and brim, B = overalls, G = shirt.
+  const WORKWEAR = {
+    car: {},
+    boat: { C: '#f8f8f0', c: '#203c90', B: '#f08030', G: '#f8f8f0' }, // captain's cap, life vest
+    offroad: { C: '#38a058', c: '#202040', B: '#806040', G: '#f8c020' }, // helmet, riding gear
+  };
+  const SEASONAL = {
+    xmas: { C: '#d83838', c: '#f8f8f0', pom: '#f8f8f0', G: '#38a058' }, // santa hat, green scarf
+    halloween: { C: '#403058', c: '#f08020', B: '#f08020' },
+    july4: { C: '#3860c0', c: '#f8f8f0', G: '#d83838' },
+    stpat: { C: '#38a058', c: '#206038' },
+    newyear: { C: '#e0b030', c: '#202040', pom: '#f868b0' }, // party hat
+    valentine: { C: '#f868b0', c: '#f8f8f0' },
+    easter: { C: '#c8a8e8', c: '#f8f8f0', ears: true },
+    thanksgiving: { C: '#a05820', c: '#e0b030', G: '#d87830' },
+    winter: { C: '#2890a0', c: '#f8f8f0', pom: '#f8f8f0', G: '#d83838' }, // beanie and scarf
+    summer: { C: '#e0c088', c: '#a07840' }, // straw hat
+  };
+  function outfit(env) {
+    const extra = SEASONAL[env.event] || (env.type === 'car' ? SEASONAL[env.season] : env.season === 'winter' ? { G: '#d83838' } : null) || {};
+    return { ...PAL, ...WORKWEAR[env.type], ...extra };
+  }
+
+  // 3 x 5 digits for the wall calendar
+  const DIGITS = ['111101101101111', '010110010010111', '111001111100111', '111001111001111', '101101111001001', '111100111001111', '111100111101111', '111001001001001', '111101111101111', '111101111001111'];
+  function digit(r, d, x, y, col) { for (let i = 0; i < 15; i++) if (DIGITS[d][i] === '1') r(x + (i % 3), y + Math.floor(i / 3), 1, 1, col); }
 
   // The backdrop depends on what is parked in it: garage, dock or trailhead.
-  function scene(ctx, { color, type = 'car', style = 'suv', frame = 0, mood = 'ok', showCar = true }) {
+  // opts: color, type, style, frame, mood, showCar, hour, month, day, level, trophies, music, cat, hp
+  function scene(ctx, o) {
+    const { type = 'car', frame = 0, mood = 'ok', showCar = true } = o;
     const r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
-    if (showCar && type === 'boat') return dock(ctx, r, { color, frame, mood });
-    if (showCar && type === 'offroad') return trail(ctx, r, { color, frame, mood });
-    r(0, 0, 160, 56, '#c8d8e8');
+    const now = new Date();
+    const env = envFor(o);
+    if (showCar && type === 'boat') return dock(ctx, r, o, env);
+    if (showCar && type === 'offroad') return trail(ctx, r, o, env);
+    const level = o.level || 1, lit = env.ph !== 'day';
+    r(0, 0, 160, 56, lit ? '#b8c8dc' : '#c8d8e8');
     for (let x = 0; x < 160; x += 16) r(x, 0, 1, 38, '#b0c4d8'); // wall panels
     r(0, 36, 160, 2, '#202040');
     r(0, 38, 160, 18, '#8890a0');
     for (let x = 0; x < 160; x += 8) r(x + ((x / 8) % 2 ? 0 : 4), 44, 3, 1, '#a0a8b8'); // floor specks
     r(0, 50, 160, 1, '#70788a');
-    // pegboard with tools
+    // pegboard with tools; it fills up as you level
     r(6, 6, 30, 18, '#e0c088'); r(6, 6, 30, 1, '#202040'); r(6, 23, 30, 1, '#202040'); r(6, 6, 1, 18, '#202040'); r(35, 6, 1, 18, '#202040');
-    r(11, 10, 2, 9, '#687080'); r(10, 9, 4, 2, '#687080'); // wrench
-    r(18, 9, 2, 6, '#d83838'); r(18, 15, 2, 5, '#a8b0c0'); // screwdriver
-    r(24, 10, 7, 3, '#687080'); r(27, 13, 1, 7, '#704028'); // hammer
-    // window
-    r(112, 6, 26, 16, '#202040'); r(113, 7, 24, 14, '#a0e0f8'); r(124, 7, 1, 14, '#202040'); r(113, 13, 24, 1, '#202040');
-    r(115, 9, 4, 1, '#f8f8f0'); r(128, 16, 5, 1, '#f8f8f0');
-    // tire stack + toolbox
-    for (let i = 0; i < 3; i++) { r(142, 30 - i * 5 + 3, 14, 5, '#282838'); r(145, 30 - i * 5 + 5, 8, 1, '#687080'); }
-    r(92, 30, 14, 8, '#d83838'); r(92, 30, 14, 1, '#202040'); r(92, 33, 14, 1, '#982028'); r(97, 34, 4, 1, '#f8f8f0');
-    if (showCar) {
-      r(14, 50, 54, 2, '#687080'); // shadow
-      drawVehicle.car(ctx, 14, 29, color, style);
-      if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
-      if (mood === 'great' && frame % 2) { r(60, 27, 1, 5, '#f8f8f0'); r(58, 29, 5, 1, '#f8f8f0'); r(22, 24, 1, 3, '#f8f8f0'); r(21, 25, 3, 1, '#f8f8f0'); } // sparkle
+    r(11, 10, 2, 9, STEEL); r(10, 9, 4, 2, STEEL); // wrench
+    if (level >= 2) { r(18, 9, 2, 6, '#d83838'); r(18, 15, 2, 5, CHROME); } // screwdriver
+    if (level >= 3) { r(24, 10, 7, 3, STEEL); r(27, 13, 1, 7, '#704028'); } // hammer
+    if (level >= 5) { r(14, 20, 5, 1, STEEL); r(22, 20, 3, 1, STEEL); r(31, 16, 2, 5, '#3860c0'); } // sockets, pliers
+    // hanging lamp
+    r(56, 0, 1, 4, '#202040'); r(52, 4, 9, 2, '#404858'); r(51, 6, 11, 1, '#202040'); r(55, 7, 3, 2, lit ? LAMP : '#f0f0d8');
+    if (lit) { r(53, 9, 7, 1, '#f8f0a0'); }
+    // wall calendar, turned to today
+    const dom = o.day ?? now.getDate();
+    r(64, 8, 11, 12, '#202040'); r(65, 9, 9, 10, CREAM); r(65, 9, 9, 3, '#d83838');
+    digit(r, Math.floor(dom / 10), 66, 13, '#202040'); digit(r, dom % 10, 70, 13, '#202040');
+    // shelf: radio and whatever trophies you have earned
+    r(80, 21, 28, 1, '#202040'); r(82, 22, 1, 2, '#202040'); r(105, 22, 1, 2, '#202040');
+    if (level >= 2) {
+      r(82, 15, 9, 6, '#404858'); r(83, 16, 3, 3, CHROME); r(87, 17, 3, 1, '#d83838'); r(89, 11, 1, 4, '#202040');
+      if (o.music) { const up = frame % 2; r(93, 9 - up, 1, 4, '#202040'); r(92, 12 - up, 2, 2, '#202040'); r(97, 12 + up, 1, 4, '#202040'); r(96, 15 + up, 2, 2, '#202040'); }
     }
-    r(74, 51, 14, 2, '#687080');
-    gusAt(ctx, r, 34, frame, mood);
+    for (let i = 0; i < Math.min(3, Math.floor((o.trophies || 0) / 3)); i++) {
+      const tx = 94 + i * 4 + (o.music && level >= 2 ? 6 : 0);
+      if (tx > 104) break;
+      r(tx, 15, 3, 3, '#e0b030'); r(tx + 1, 18, 1, 2, '#e0b030'); r(tx, 20, 3, 1, '#a07818');
+    }
+    // neon sign for the top ranks
+    if (level >= 6) {
+      const on = frame % 8 !== 7, c = on ? '#f868b0' : '#904868';
+      r(40, 6, 20, 1, c); // G U S, 1 px strokes
+      const G = [[0, 0, 4, 1], [0, 0, 1, 7], [0, 6, 4, 1], [3, 3, 1, 4], [2, 3, 2, 1]], U = [[0, 0, 1, 7], [3, 0, 1, 7], [0, 6, 4, 1]], S2 = [[0, 0, 4, 1], [0, 0, 1, 4], [0, 3, 4, 1], [3, 3, 1, 4], [0, 6, 4, 1]];
+      [G, U, S2].forEach((L, k) => L.forEach(([dx, dy, w, h]) => r(41 + k * 6 + dx, 9 + dy, w, h, c)));
+      r(40, 18, 20, 1, c);
+    }
+    // window: weather and time of day
+    const sky = SKY[env.ph];
+    r(112, 6, 26, 16, '#202040'); r(113, 7, 24, 14, sky.sky);
+    if (env.ph === 'night') { stars(r, frame, [[115, 9], [121, 16], [128, 10], [133, 18], [118, 13]]); r(130, 9, 4, 4, '#f0f0d8'); r(132, 9, 2, 3, sky.sky); }
+    else if (env.season === 'winter') { for (let i = 0; i < 6; i++) r(114 + ((i * 9 + frame) % 22), 8 + ((i * 5 + frame * 2) % 12), 1, 1, '#f8f8f0'); r(113, 20, 24, 1, '#f8f8f0'); }
+    else if (env.season === 'fall') { r(115, 9, 4, 1, sky.cloud); for (let i = 0; i < 3; i++) r(116 + ((i * 8 + frame) % 20), 9 + ((i * 4 + frame) % 11), 2, 1, i % 2 ? '#d87830' : '#c84828'); }
+    else { r(115, 9, 4, 1, sky.cloud); r(128, 16, 5, 1, sky.cloud); if (env.season === 'summer' && env.ph === 'day') r(131, 8, 4, 4, '#f8e060'); }
+    r(124, 7, 1, 14, '#202040'); r(113, 13, 24, 1, '#202040');
+    // tire stack + toolbox
+    for (let i = 0; i < 3; i++) { r(142, 30 - i * 5 + 3, 14, 5, '#282838'); r(145, 30 - i * 5 + 5, 8, 1, STEEL); }
+    r(92, 30, 14, 8, '#d83838'); r(92, 30, 14, 1, '#202040'); r(92, 33, 14, 1, '#982028'); r(97, 34, 4, 1, '#f8f8f0');
+    if (o.cat) { // the shop cat naps on the toolbox some days
+      r(94, 27, 9, 3, '#505868'); r(101, 25, 3, 3, '#505868'); r(101, 24, 1, 1, '#505868'); r(103, 24, 1, 1, '#505868'); r(93, 28, 1, 2, '#505868');
+      if (frame % 6 < 3) { r(106, 22, 2, 1, '#202040'); r(107, 23, 1, 1, '#202040'); r(106, 24, 2, 1, '#202040'); } // z
+    }
+    if (showCar) {
+      r(14, 50, 54, 2, STEEL); // shadow
+      if ((o.hp ?? 100) < 35) { r(30, 51, 9, 1, '#202040'); r(32, 52, 5, 1, '#202040'); } // drip pan worth of trouble
+      vehicle(ctx, 14, 29, o);
+      if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
+      if (mood === 'great') sparkle(r, frame, [[60, 27], [22, 22], [44, 24]]);
+    }
+    decorate(r, env, frame, { lights: [2, 0, 160], prop: [110, 38], bunting: [0, 160], pot: [127, 17], ghost: [46, 10], web: true, hearts: [90, 26], sky: 36 });
+    if (showCar && env.event === 'xmas' && env.day >= 20 && o.style !== 'moto') r(65, (o.style === 'rv' ? 23 : 29) + (o.style === 'rv' ? 16 : 10), 2, 2, '#f83030'); // a red nose for the sleigh
+    r(74, 51, 14, 2, STEEL);
+    gusAt(ctx, r, 34, frame, mood, env);
   }
 
-  function gusAt(ctx, r, top, frame, mood) {
-    const gy = top + (frame % 2);
-    grid(ctx, GUS_BODY, 75, gy);
+  // Seasonal touches, placed by each scene.
+  function decorate(r, env, frame, at) {
+    if (env.event === 'xmas' && at.lights) {
+      const [y, x0, x1] = at.lights, cols = ['#d83838', '#38a058', '#f8e060', '#3868d0'];
+      r(x0, y, x1 - x0, 1, '#202040');
+      for (let x = x0 + 3, i = 0; x < x1; x += 7, i++) { r(x, y + 1 + (i % 2), 2, 2, (i + Math.floor(frame / 2)) % 3 ? cols[i % 4] : '#f8f8f0'); }
+    }
+    const ev = env.event, W = '#f8f8f0', K = '#202040';
+    if (at.prop) {
+      const [x, b] = at.prop; // x = left edge, b = the ground line it stands on
+      if (ev === 'xmas' && at.snowman) {
+        r(x + 1, b - 6, 8, 6, W); r(x + 2, b - 7, 6, 1, W); r(x + 3, b - 11, 4, 4, W);
+        r(x + 2, b - 12, 6, 1, K); r(x + 3, b - 14, 4, 2, K);
+        r(x + 4, b - 10, 1, 1, K); r(x + 6, b - 10, 1, 1, K); r(x + 7, b - 9, 2, 1, '#f08020');
+        r(x + 5, b - 5, 1, 1, K); r(x + 5, b - 3, 1, 1, K); r(x + 3, b - 8, 4, 1, '#d83838');
+        r(x - 1, b - 6, 2, 1, '#704028'); r(x + 9, b - 7, 2, 1, '#704028');
+      } else if (ev === 'xmas') {
+        r(x + 4, b - 4, 3, 2, '#704028');
+        r(x + 4, b - 14, 3, 3, '#206038'); r(x + 2, b - 11, 7, 3, '#206038'); r(x, b - 8, 11, 4, '#206038');
+        r(x + 5, b - 15, 1, 1, LAMP);
+        [[5, 13], [3, 10], [7, 9], [1, 6], [5, 7], [9, 6]].forEach(([dx, dy], i) => r(x + dx, b - dy, 1, 1, (i + Math.floor(frame / 2)) % 2 ? '#f84848' : LAMP));
+        r(x - 1, b - 3, 4, 3, '#d83838'); r(x, b - 3, 1, 3, LAMP); r(x + 8, b - 2, 4, 2, '#3868d0'); r(x + 9, b - 2, 1, 2, W);
+      } else if (ev === 'halloween') {
+        const y = b - 7;
+        r(x + 1, y, 8, 7, '#f08020'); r(x, y + 1, 10, 5, '#f08020'); r(x + 4, y - 2, 2, 2, '#206038');
+        const glow = frame % 4 ? '#f8e060' : '#f8a030';
+        r(x + 2, y + 2, 2, 1, glow); r(x + 6, y + 2, 2, 1, glow); r(x + 2, y + 4, 6, 1, glow); r(x + 3, y + 5, 1, 1, glow); r(x + 6, y + 5, 1, 1, glow);
+      } else if (ev === 'thanksgiving') {
+        ['#c84828', '#e0b030', '#d87830', '#c84828', '#e0b030', '#d87830', '#c84828'].forEach((c, i) => r(x + i, b - 9 + Math.abs(3 - i), 1, 6, c)); // tail fan
+        r(x + 3, b - 6, 6, 5, '#704028'); r(x + 8, b - 9, 2, 4, '#704028'); r(x + 9, b - 8, 1, 1, K);
+        r(x + 10, b - 8, 1, 1, LAMP); r(x + 10, b - 7, 1, 2, '#d83838'); r(x + 4, b - 1, 1, 1, '#f08020'); r(x + 7, b - 1, 1, 1, '#f08020');
+      } else if (ev === 'easter') {
+        [['#f868b0', 0], ['#88c8e8', 4], ['#f8e060', 8]].forEach(([c, dx], i) => { r(x + dx, b - 3, 3, 3, c); r(x + dx + 1, b - 4, 1, 1, c); r(x + dx, b - 2, 3, 1, i % 2 ? W : '#c8a8e8'); });
+      } else if (ev === 'stpat') {
+        r(x + 1, b - 5, 8, 5, K); r(x, b - 6, 10, 1, K); r(x + 2, b - 8, 6, 2, '#e0b030'); r(x + 3, b - 9, 3, 1, '#e0b030');
+        if (frame % 2) r(x + 7, b - 10, 1, 1, W);
+      } else if (ev === 'newyear') {
+        r(x + 2, b - 9, 3, 7, '#206038'); r(x + 3, b - 12, 1, 3, '#206038'); r(x + 2, b - 2, 3, 2, '#206038'); r(x + 2, b - 6, 3, 2, '#e0b030'); // bubbly
+        if (frame % 2) { r(x + 3, b - 14, 1, 1, W); r(x + 5, b - 15, 1, 1, W); r(x + 1, b - 15, 1, 1, W); }
+      }
+    }
+    if (ev === 'halloween' && at.ghost) {
+      const [x, y0] = at.ghost, y = y0 + [0, 1, 2, 1][frame % 4], gx = x + (Math.floor(frame / 4) % 6);
+      r(gx + 1, y, 5, 1, W); r(gx, y + 1, 7, 6, W); r(gx, y + 7, 1, 1, W); r(gx + 3, y + 7, 1, 1, W); r(gx + 6, y + 7, 1, 1, W);
+      r(gx + 2, y + 2, 1, 2, K); r(gx + 4, y + 2, 1, 2, K);
+      if (env.ph !== 'day') { const bx = 20 + ((frame * 3) % 120), by = 4 + (frame % 3); r(bx + 2, by, 2, 2, K); r(bx, by - (frame % 2), 2, 1, K); r(bx + 4, by - (frame % 2), 2, 1, K); }
+    }
+    if (ev === 'halloween' && at.web) { r(148, 0, 12, 1, W); r(159, 0, 1, 10, W); for (let i = 1; i < 9; i++) r(159 - i, i, 1, 1, W); r(153, 3, 4, 1, W); r(156, 3, 1, 4, W); r(151, 6, 1, 1, K); }
+    if (ev === 'valentine' && at.hearts) {
+      const [x, y] = at.hearts;
+      [[0, 0], [7, 5]].forEach(([dx, dy], i) => { const hx = x + dx, hy = y + dy - ((frame + i * 3) % 6); r(hx + 1, hy, 1, 1, '#f868b0'); r(hx + 3, hy, 1, 1, '#f868b0'); r(hx, hy + 1, 5, 1, '#f868b0'); r(hx + 1, hy + 2, 3, 1, '#f868b0'); r(hx + 2, hy + 3, 1, 1, '#f868b0'); });
+    }
+    if (ev === 'newyear' && at.sky) {
+      const cols = ['#f868b0', '#f8e060', '#88c8f8', '#38a058'];
+      for (let i = 0; i < 14; i++) r((i * 37 + frame * (1 + (i % 2))) % 160, (i * 11 + frame * 2) % at.sky, 1, 2, cols[i % 4]);
+    }
+    if (env.event === 'july4' && at.bunting) {
+      const [x0, x1] = at.bunting, cols = ['#d83838', '#f8f8f0', '#3868d0'];
+      for (let x = x0, i = 0; x < x1; x += 6, i++) { r(x, 0, 6, 1, '#202040'); r(x + 1, 1, 4, 2, cols[i % 3]); r(x + 2, 3, 2, 1, cols[i % 3]); }
+    }
+    if ((env.event === 'july4' || env.event === 'newyear') && at.fireworks && env.ph === 'night') {
+      const [x, y] = at.fireworks[Math.floor(frame / 6) % at.fireworks.length], k = frame % 6, c = ['#f86868', '#f8e060', '#88c8f8'][Math.floor(frame / 6) % 3];
+      if (k < 5) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) r(x + dx * (k + 1), y + dy * (k + 1), 1, 1, c);
+    }
+    if (env.season === 'spring' && !env.event && at.pot) {
+      const [x, y] = at.pot;
+      r(x, y + 2, 5, 2, '#c86838'); r(x + 2, y, 1, 2, '#38a058'); r(x + 1, y - 1, 3, 1, '#f868b0'); r(x + 2, y - 2, 1, 1, '#f8e060');
+    }
+  }
+
+  function sparkle(r, frame, spots) {
+    const [x, y] = spots[Math.floor(frame / 2) % spots.length];
+    if (frame % 2) { r(x, y - 2, 1, 5, '#f8f8f0'); r(x - 2, y, 5, 1, '#f8f8f0'); } else r(x, y, 1, 1, '#f8f8f0');
+  }
+
+  function gusAt(ctx, r, top, frame, mood, env) {
+    const gy = top + (frame % 2), pal = outfit(env);
+    grid(ctx, mood === 'great' && frame % 8 < 4 ? GUS_WAVE : GUS_BODY, 75, gy, pal);
+    if (pal.pom) r(82, gy - 1, 2, 2, pal.pom);
+    if (pal.ears) { r(78, gy - 3, 2, 4, '#f8f8f0'); r(82, gy - 3, 2, 4, '#f8f8f0'); r(78, gy - 2, 1, 2, '#f868b0'); r(83, gy - 2, 1, 2, '#f868b0'); }
     if (mood === 'bad') { r(80, gy - 9, 2, 5, '#d83030'); r(80, gy - 3, 2, 2, '#d83030'); } // "!"
   }
 
-  function dock(ctx, r, { color, frame, mood }) {
-    r(0, 0, 160, 56, '#a8dcf8');
-    r(132, 5, 10, 10, '#f8e060'); r(130, 7, 14, 6, '#f8e060'); r(134, 3, 6, 14, '#f8e060'); // sun
-    r(14, 7, 18, 3, '#f8f8f0'); r(18, 5, 10, 2, '#f8f8f0'); r(84, 11, 14, 3, '#f8f8f0'); r(88, 9, 7, 2, '#f8f8f0'); // clouds
-    r(0, 29, 160, 4, '#58a868'); r(20, 27, 30, 2, '#58a868'); r(96, 26, 44, 3, '#58a868'); // far shore
-    r(0, 33, 160, 23, '#3878c8');
+  function dock(ctx, r, o, env) {
+    const { frame = 0, mood = 'ok' } = o, c = SKY[env.ph];
+    r(0, 0, 160, 56, c.sky);
+    if (env.ph === 'night') stars(r, frame, [[10, 6], [30, 14], [52, 4], [70, 10], [96, 5], [120, 16], [150, 8]]);
+    skyBody(r, env.ph, 130, env.ph === 'dusk' ? 14 : 3);
+    r(14, 7, 18, 3, c.cloud); r(18, 5, 10, 2, c.cloud); r(84, 11, 14, 3, c.cloud); r(88, 9, 7, 2, c.cloud);
+    r(0, 29, 160, 4, c.hill); r(20, 27, 30, 2, c.hill); r(96, 26, 44, 3, c.hill); // far shore
+    r(0, 33, 160, 23, c.water);
     const bob = frame % 4 < 2 ? 0 : 1;
-    boat(ctx, 8, 15 + bob, color);
-    r(0, 35, 68, 21, '#3878c8'); // water in front of the hull
-    for (let x = 0; x < 160; x += 12) { r(x + (frame % 2 ? 2 : 6), 38, 5, 1, '#88b8f0'); r(x + (frame % 2 ? 8 : 3), 46, 4, 1, '#88b8f0'); r(x + 1, 52, 6, 1, '#2858a0'); }
+    vehicle(ctx, 8, 15 + bob, o);
+    r(0, 35, 68, 21, c.water); // water in front of the hull
+    for (let x = 0; x < 160; x += 12) { r(x + (frame % 2 ? 2 : 6), 38, 5, 1, c.ripple); r(x + (frame % 2 ? 8 : 3), 46, 4, 1, c.ripple); r(x + 1, 52, 6, 1, c.deep); }
+    if (frame % 40 > 34) { r(40, 44, 3, 1, '#f8f8f0'); r(41, 42, 1, 2, '#c8d0d8'); } // a fish jumps now and then
     // dock
     for (const x of [72, 100, 128, 154]) { r(x, 36, 4, 20, '#704028'); r(x, 36, 1, 20, '#202040'); }
     r(66, 36, 94, 5, '#c89858'); r(66, 36, 94, 1, '#202040'); r(66, 40, 94, 1, '#202040');
     for (let x = 76; x < 160; x += 10) r(x, 37, 1, 3, '#a07040');
     r(140, 26, 12, 10, '#d83838'); r(140, 26, 12, 1, '#202040'); r(140, 30, 12, 1, '#982028'); // cooler
     r(110, 22, 2, 14, '#704028'); r(104, 22, 14, 6, '#f8f8f0'); r(104, 22, 14, 1, '#202040'); r(104, 27, 14, 1, '#202040'); r(107, 24, 8, 1, '#3878c8'); // sign
-    if (mood === 'great' && frame % 2) { r(48, 10, 1, 5, '#f8f8f0'); r(46, 12, 5, 1, '#f8f8f0'); }
-    gusAt(ctx, r, 19, frame, mood);
+    r(124, 30, 1, 6, '#704028'); r(124, 28, 1, 2, '#202040'); if (env.ph !== 'day') r(123, 27, 3, 2, LAMP); // dock light
+    decorate(r, env, frame, { lights: [34, 66, 160], prop: [127, 36], fireworks: [[30, 10], [84, 8], [112, 12]], ghost: [50, 4], hearts: [90, 11], sky: 30 });
+    if (mood === 'great') sparkle(r, frame, [[48, 10], [20, 18]]);
+    gusAt(ctx, r, 19, frame, mood, env);
   }
 
-  function trail(ctx, r, { color, frame, mood }) {
-    r(0, 0, 160, 56, '#a8dcf8');
-    r(20, 6, 16, 3, '#f8f8f0'); r(24, 4, 8, 2, '#f8f8f0'); r(96, 9, 18, 3, '#f8f8f0');
-    for (let i = 0; i < 14; i++) { r(40 + i * 3, 37 - i, 90 - i * 6, 1, '#58a868'); } // big hill
-    for (let i = 0; i < 9; i++) { r(i * 3 - 10, 37 - i, 60 - i * 6, 1, '#489058'); r(112 + i * 3, 37 - i, 60 - i * 6, 1, '#489058'); }
+  function trail(ctx, r, o, env) {
+    const { frame = 0, mood = 'ok' } = o, c = SKY[env.ph];
+    r(0, 0, 160, 56, c.sky);
+    if (env.ph === 'night') stars(r, frame, [[8, 5], [44, 9], [66, 3], [90, 14], [118, 6], [150, 11]]);
+    skyBody(r, env.ph, 62, env.ph === 'dusk' ? 12 : 2);
+    r(20, 6, 16, 3, c.cloud); r(24, 4, 8, 2, c.cloud); r(96, 9, 18, 3, c.cloud);
+    for (let i = 0; i < 14; i++) { r(40 + i * 3, 37 - i, 90 - i * 6, 1, c.hill); } // big hill
+    for (let i = 0; i < 9; i++) { r(i * 3 - 10, 37 - i, 60 - i * 6, 1, c.hill2); r(112 + i * 3, 37 - i, 60 - i * 6, 1, c.hill2); }
+    if (env.season === 'winter') r(76, 24, 18, 1, '#f8f8f0'), r(79, 23, 12, 1, '#f8f8f0'); // snow cap
     r(0, 38, 160, 18, '#c89858'); r(0, 38, 160, 1, '#202040');
     for (let x = 0; x < 160; x += 10) { r(x + 3, 43, 3, 1, '#a07040'); r(x + 7, 49, 2, 1, '#e0b878'); r(x, 53, 4, 1, '#a07040'); }
     // pine tree
@@ -267,18 +599,25 @@ window.Sprites = (() => {
     for (let i = 0; i < 4; i++) { r(128 + i, 26 - i * 5, 13 - i * 2, 5, '#206038'); r(128 + i, 30 - i * 5, 13 - i * 2, 1, '#202040'); }
     // trail marker
     r(104, 26, 2, 12, '#704028'); r(98, 24, 14, 6, '#e0c088'); r(98, 24, 14, 1, '#202040'); r(98, 29, 14, 1, '#202040'); r(101, 26, 6, 1, '#202040'); r(106, 25, 1, 3, '#202040');
+    if (env.ph !== 'day') { r(149, 36, 5, 2, '#704028'); r(150, 33 - (frame % 2), 3, 3, '#f87840'); r(151, 31 - (frame % 2), 1, 2, LAMP); } // campfire
     r(14, 51, 54, 2, '#a07040');
-    atv(ctx, 14, 29, color);
+    vehicle(ctx, 14, 29, o);
     if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); }
-    if (mood === 'great' && frame % 2) { r(60, 24, 1, 5, '#f8f8f0'); r(58, 26, 5, 1, '#f8f8f0'); }
+    if (mood === 'great') sparkle(r, frame, [[60, 24], [24, 22]]);
+    if (env.event === 'xmas') { r(134, 8, 1, 3, LAMP); r(133, 9, 3, 1, LAMP); for (let i = 0; i < 5; i++) r(130 + (i * 3) % 9, 14 + i * 3, 1, 1, (i + Math.floor(frame / 2)) % 2 ? '#d83838' : LAMP); } // the pine gets a star
+    decorate(r, env, frame, { prop: [113, 38], snowman: true, fireworks: [[24, 12], [100, 6], [140, 4]], ghost: [46, 8], hearts: [90, 26], sky: 30 });
+    if (env.season === 'spring' && !env.event) for (const x of [6, 50, 92, 118]) { r(x, 36, 1, 2, '#38a058'); r(x - 1, 35, 3, 1, x % 4 ? '#f868b0' : '#f8e060'); }
     r(74, 51, 14, 2, '#a07040');
-    gusAt(ctx, r, 34, frame, mood);
+    gusAt(ctx, r, 34, frame, mood, env);
   }
 
-  function face(ctx, frame) {
+  /** frame: idle | talk | blink. mood: idle | happy | worried | think. */
+  function face(ctx, frame, mood, envOpts) {
+    const pal = outfit(envFor(envOpts));
     ctx.clearRect(0, 0, 16, 16);
-    grid(ctx, FACE[frame] || FACE.idle, 0, 0);
+    grid(ctx, withRows(withRows(GUS_FACE, MOODS[mood] || {}), mood === 'happy' && frame === 'blink' ? {} : FRAMES[frame] || {}), 0, 0, pal);
+    if (pal.pom) { ctx.fillStyle = pal.pom; ctx.fillRect(12, 0, 3, 3); }
   }
 
-  return { scene, face, drawVehicle, PAINT };
+  return { scene, face, vehicle, thumb, env: envFor, STYLES, PAINT };
 })();

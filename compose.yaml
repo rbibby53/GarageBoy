@@ -17,6 +17,7 @@ services:
       # OIDC_CLIENT_ID: paste-from-authentik
       # OIDC_CLIENT_SECRET: paste-from-authentik
       # OIDC_ALLOWED_GROUP: garage   # optional: only members of this group may sign in
+      # OIDC_NICKNAME_CLAIM: nickname   # optional: claim Gus reads your nickname from
       # Push reminders through your own ntfy server. Each person then picks a
       # topic under OPTIONS.
       # NTFY_URL: https://ntfy.example.com

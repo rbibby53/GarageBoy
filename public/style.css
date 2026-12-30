@@ -244,3 +244,9 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .inline .field { flex: 1; }
 .token { font-size: 0.8rem; }
 @media (max-width: 380px) { .trophies { grid-template-columns: 1fr; } }
+
+/* ---- vehicle portraits ---- */
+.thumb-car { display: inline-block; width: 56px; height: 34px; vertical-align: middle; margin-right: 4px; }
+.preview-box { display: flex; justify-content: center; padding: 8px; border: 2px solid var(--ink); background: var(--light); }
+.preview { width: 168px; height: 102px; }
+#portrait { cursor: pointer; }

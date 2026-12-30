@@ -2,7 +2,7 @@
 // Extra screens: FUEL, GLOVEBOX (renewals, spec sheet, recalls), TROPHIES, and the
 // background music. app.js hands in its helpers and merges the views it gets back.
 window.GBExtras = (c) => {
-  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G } = c;
 
   const ECON = { mi: 'MPG', km: 'L/100KM', hr: 'GAL/HR' };
   const econLabel = (v) => ECON[v.unit] || 'MPG';
@@ -39,7 +39,20 @@ window.GBExtras = (c) => {
         e.preventDefault();
         const d = formData(form);
         d.full = !!d.full;
-        if (await act(() => api('POST', `/api/vehicles/${v.id}/fuel`, d))) { snd.ok(); toast('FILL-UP LOGGED   +10 XP'); }
+        const out = await act(() => api('POST', `/api/vehicles/${v.id}/fuel`, d));
+        if (!out) return;
+        snd.ok(); toast('FILL-UP LOGGED   +10 XP');
+        // Gus has an opinion about the tank you just logged.
+        const nv = vehicle(), mine = nv.fuel.entries.find((e) => e.id === out.id), label = econLabel(nv);
+        const others = nv.fuel.entries.filter((e) => e.id !== out.id && e.economy != null).map((e) => e.economy);
+        const better = (a, b) => (nv.unit === 'mi' ? a > b : a < b);
+        if (nv.fuel.entries.length === 1) remark(G.pick(G.FUEL_FIRST, out.id), 'idle');
+        else if (mine?.economy != null && others.length >= 2) {
+          const avg = Math.round((others.reduce((t, e) => t + e, 0) / others.length) * 10) / 10, vars = { econ: mine.economy, label, avg, name: nv.name };
+          if (others.every((e) => better(mine.economy, e))) remark(G.line(G.FUEL_BEST, out.id, vars));
+          else if (better(mine.economy, avg * (nv.unit === 'mi' ? 1.07 : 0.93))) remark(G.line(G.FUEL_GOOD, out.id, vars));
+          else if (better(avg * (nv.unit === 'mi' ? 0.88 : 1.12), mine.economy)) remark(G.line(G.FUEL_BAD, out.id, vars), 'worried');
+        }
       });
       const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'stat-label', text: label }), h('span', { class: 'stat-value', text: value }));
       return h('div', {}, head('FUEL'),

@@ -32,6 +32,8 @@
   // Wording for the vehicle's meter: an odometer in miles or an hour meter.
   const HR = { u: 'hr', U: 'HR', meter: 'hour meter', METER: 'HOURS', word: 'hours', per: 'HOUR', stale: 30, jump: 500, mode: 'decimal' };
   const MI = { u: 'mi', U: 'MI', meter: 'odometer', METER: 'ODOMETER', word: 'miles', per: 'MILE', stale: 14, jump: 10000, mode: 'numeric' };
+  // "RYAN'S RAV4" for a vehicle someone else shared with you.
+  const ownerFirst = (x) => { const o = x.role !== 'owner' && x.members.find((m) => m.role === 'owner'); return o ? (o.first || o.name.split(' ')[0]).toUpperCase() : ''; };
   const KM = { u: 'km', U: 'KM', meter: 'odometer', METER: 'ODOMETER', word: 'kilometers', per: 'KM', stale: 14, jump: 16000, mode: 'numeric' };
   const unitOf = (v) => ({ hr: HR, km: KM }[v?.unit] || MI);
   const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
@@ -142,15 +144,17 @@
   }
 
   // ---------- Gus (dialog box) ----------
-  const gus = { key: null, lock: false, timer: null, talking: false, finish: null };
+  const G = window.GusLines;
+  const gus = { key: null, lock: false, timer: null, talking: false, finish: null, face: 'idle', pokes: 0 };
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const unlock = () => { gus.lock = false; gus.key = null; render(); };
 
-  /** say({ key, text, choices: [{label, fn, primary}], input: {placeholder, label, mode, button, fn}, lock }) */
+  /** say({ key, text, face, choices: [{label, fn, primary}], input: {placeholder, label, mode, button, fn}, lock }) */
   function say(o) {
     if (o.key && o.key === gus.key) return;
     gus.key = o.key || null;
     gus.lock = !!o.lock;
+    gus.face = o.face || 'idle';
     clearInterval(gus.timer);
     const textEl = $('#dlg-text'), box = $('#dlg-choices');
     box.replaceChildren();
@@ -190,38 +194,17 @@
     LS.set('snooze', all);
   }
 
-  const TIPS = {
-    car: [
-      'Check your tire pressure once a month. The right number is on the sticker inside the driver door, not on the tire.',
-      'Squealing when you brake? That is the wear indicator talking. Come see me.',
-      'Keep your receipts. A full service history is worth real money at trade-in time.',
-      'Wiper blades streaking? They are cheap. Swap them before the next big storm.',
-      'Short trips are hard on oil. If that is most of your driving, change it sooner.',
-      'A penny in the tread: if you can see all of Lincoln\'s head, it is time for tires.',
-      'Top off the washer fluid. Future you will be grateful.',
-      'Check your spare tire pressure too. Nobody ever does.',
-    ],
-    boat: [
-      'Flush the engine with fresh water after every salt or brackish run.',
-      'No steady stream from the tell-tale? Shut it down. That is your cooling water.',
-      'Put the drain plug in. Then check that you put the drain plug in.',
-      'Fuel with ethanol goes stale fast. Use stabilizer if she is going to sit.',
-      'Check the trailer lights and tire pressure before every tow, not after.',
-      'Flares and extinguishers have dates on them. Read them once a season.',
-      'Fishing line behind the prop will eat a seal. Pull the prop once a year and look.',
-    ],
-    offroad: [
-      'A dirty air filter is the fastest way to kill an engine in the dust. Clean it often.',
-      'Check lug nuts and axle nuts before a big ride. Vibration loosens everything.',
-      'Tire pressure is low on these, and a couple of PSI changes everything. Use a low-pressure gauge.',
-      'Mud holds water against bearings and seals. Wash it off before it bakes on.',
-      'Keep the battery on a tender when it sits.',
-      'A torn CV boot is a cheap fix today and a whole axle next month.',
-      'Stale fuel gums up small engines. Run stabilizer or drain it for storage.',
-    ],
-  };
   let tipIdx = 0;
-  const tipOffset = Math.floor(Math.random() * 97);
+  /** Gus says one thing and waits for OK. */
+  const remark = (text, face = 'happy') => { gus.key = null; say({ lock: true, text, face, choices: [{ label: 'OK', primary: true, fn: unlock }] }); };
+  // Tap Gus and he has something to say about it.
+  $('#portrait').addEventListener('click', () => {
+    if (gus.lock || !S.state) return;
+    snd.blip();
+    const text = G.POKE[gus.pokes++ % G.POKE.length];
+    gus.key = null;
+    say({ key: 'poke:' + gus.pokes, text, face: gus.pokes % 4 === 0 ? 'worried' : 'happy' });
+  });
 
   // Things Gus has noticed in the history. These come up before the generic tips.
   function insights(v, u) {
@@ -264,11 +247,11 @@
     if (!valid) { snd.bad(); return toast(u.u === 'hr' ? 'Type the hours as a number, like 212.4.' : 'Type the mileage as a whole number.'); }
     if (n < v.odometer) {
       snd.bad();
-      return say({ text: `Meters don't run backwards, friend. Last I saw was ${mi(v.odometer)}. If that one was a typo, fix it under GARAGE.`, lock: true, choices: [{ label: 'OK', fn: unlock }] });
+      return say({ text: G.line(G.BACKWARDS, n, { last: mi(v.odometer) }), face: 'think', lock: true, choices: [{ label: 'OK', fn: unlock }] });
     }
     if (!confirmed && v.odometer && n - v.odometer > u.jump) {
       return say({
-        text: `Whoa, that's ${mi(n - v.odometer)} ${u.word} since last time. You sure about ${mi(n)}?`, lock: true,
+        text: G.line(G.JUMP, n, { n: mi(n - v.odometer), word: u.word, now: mi(n) }), face: 'worried', lock: true,
         choices: [{ label: 'YEP', primary: true, fn: () => submitOdometer(n, true) }, { label: 'OOPS', fn: unlock }],
       });
     }
@@ -278,7 +261,38 @@
       snd.ok();
       toast(before ? `${u.METER} +${mi(n - before)} ${u.U}   +5 XP` : `${u.METER} SET   +5 XP`);
       if (S.view === 'odometer') go('home');
+      const big = G.milestone(before, n, v, u, mi);
+      if (big) { snd.fanfare(); remark(big); }
     }
+  }
+
+  // How far past due an item is, as a fraction of its interval.
+  const overBy = (s) => Math.max(
+    s.interval_miles && s.miles_left != null ? -s.miles_left / s.interval_miles : 0,
+    s.interval_months && s.days_left != null ? -s.days_left / (s.interval_months * 30.44) : 0);
+  // A reminder, sometimes with a word about why it matters.
+  function nag(pool, s, vars, seed) {
+    const why = G.NUDGE[G.kindOf(s.name)];
+    return G.line(pool, seed, vars) + (why && G.pick([0, 1], seed + 'why') ? ' ' + G.pick(why, seed) : '');
+  }
+
+  // Once a day Gus opens with a hello and where things stand.
+  function briefing(v, u, env) {
+    const today = S.state.today, hour = new Date().getHours();
+    const tod = hour < 5 || hour >= 22 ? 'night' : hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening';
+    const seed = today + ':' + v.id;
+    const me = S.state.me.call_me;
+    let hello = env.event ? G.line(G.HELLO_EVENT[env.event], seed, { ride: G.ride(v) }) : G.pick(G.HELLO[tod], seed);
+    // "Morning!" becomes "Morning, Bibby!" when Gus knows what to call you
+    if (me) hello = /^[\w ]+[!.]$/.test(hello) ? `${hello.slice(0, -1)}, ${me}${hello.slice(-1)}` : `${me}! ${hello}`;
+    const parts = [hello];
+    if (!env.event && G.pick([0, 1], seed + 'x')) parts.push(G.pick(G.HELLO_TYPE[v.type] || G.HELLO_SEASON[env.season], seed));
+    const last = LS.get('lastVisit', null), away = last ? daysApart(last, today) : 0;
+    if (away >= 14) parts.push(G.line(G.AWAY, seed, { days: away, ride: G.ride(v) }));
+    const over = v.schedule.filter((s) => s.status === 'overdue').length, soon = v.schedule.filter((s) => s.status === 'soon').length;
+    const which = over && soon ? 'both' : over ? 'over' : soon ? 'soon' : v.schedule.every((s) => s.status === 'ok') && v.schedule.length ? 'clean' : null;
+    if (which) parts.push(G.line(G.STATUS[which], seed, { name: v.name, over, soon }));
+    return { text: parts.join(' '), face: over ? 'worried' : which === 'clean' ? 'happy' : 'idle' };
   }
 
   // Decides what Gus says. Questions only come up on the home screen.
@@ -287,60 +301,60 @@
     const v = vehicle();
     if (!v) {
       if (S.view === 'options') return say({ key: 'view:options', text: 'Settings, backups and DLC packs live here.' });
-      if (S.view !== 'home') return say({ key: 'new-vehicle', text: 'Tell me about your ride. Only the name is required. The rest you can fill in later.' });
-      const hi = sso() && S.state.me.name ? `Hey ${S.state.me.name}!` : 'Hey there!';
+      if (S.view !== 'home') return say({ key: 'new-vehicle', text: G.pick(G.VIEW['vehicle-new'], S.state.today) });
+      const hi = S.state.me.call_me ? `Hey ${S.state.me.call_me}!` : 'Hey there!';
       return say({
-        key: 'welcome',
-        text: `${hi} Name's Gus. I keep track of your car so you don't have to. What are we working on?`,
+        key: 'welcome', face: 'happy',
+        text: `${hi} ${G.pick(G.WELCOME, S.state.today)}`,
         choices: [
           { label: 'ADD MY CAR', primary: true, fn: () => go('vehicle-form') },
           { label: 'TRY A DEMO RAV4', fn: () => act(() => api('POST', '/api/demo')) },
         ],
       });
     }
-    const u = unitOf(v), noun = NOUN[v.type] || 'car';
-    const lines = {
-      quests: `Here is everything on my list for this ${noun}, worst first.`,
-      log: S.arg?.log ? 'Fixing the paperwork? Go ahead.' : "What'd you get done? Check off everything from this visit.",
-      history: 'Every job on record. A paper trail is a beautiful thing.',
-      schedule: 'These are the intervals I go by. Your owner\'s manual has the final say, so tweak them to match.',
-      'schedule-form': `Leave ${u.word} or months blank if it only goes by one of them.`,
-      garage: 'Your garage. Pick what we are talking about, or add another.',
-      'vehicle-form': S.arg?.vehicle && sso() ? 'Change the details here. Share it with someone by their email and they can log work on it too.' : 'Tell me about your ride. Only the name is required.',
-      stats: 'Here is the damage. Cheaper than a new engine, I promise.',
-      options: 'Settings, backups and DLC packs. Back up now and then: I have seen hard drives die younger than timing belts.',
-      odometer: u.u === 'hr' ? 'Read me the hour meter.' : 'Read me the number on the dash.',
-      fuel: `Log every fill-up and I'll work out your ${X.econLabel(v)}. Each one counts as a meter reading too.`,
-      glovebox: 'The glovebox: dates you can\'t miss, the part numbers you always have to look up, and recalls.',
-      'date-form': 'Give it a repeat and I\'ll roll it forward each time you mark it done.',
-      'spec-form': 'Copy it off the box or out of the manual. I won\'t guess at part numbers.',
-      trophies: 'Your trophy shelf. Keep at it.',
-    };
-    if (S.view !== 'home') return say({ key: `view:${S.view}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`, text: lines[S.view] || '...' });
+    const u = unitOf(v), today = S.state.today, env = Sprites.env({ type: v.type });
+    const again = () => { gus.key = null; render(); };
+    if (S.view !== 'home') {
+      const which = S.view === 'log' && S.arg?.log ? 'log-edit'
+        : S.view === 'odometer' && u.u === 'hr' ? 'hours'
+        : S.view === 'vehicle-form' ? (!S.arg?.vehicle ? 'vehicle-new' : sso() ? 'vehicle-share' : 'vehicle-edit')
+        : S.view;
+      const pool = G.VIEW[which];
+      return say({
+        key: `view:${which}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`,
+        text: pool ? G.line(pool, today + which + v.id, { name: v.name, ride: G.ride(v), word: u.word, econ: X.econLabel(v) }) : '...',
+      });
+    }
 
+    // 0. the daily hello
+    if (LS.get('briefed', null) !== today) {
+      const b = briefing(v, u, env);
+      return say({ key: 'brief', text: b.text, face: b.face, choices: [{ label: "LET'S GO", primary: true, fn: () => { LS.set('briefed', today); LS.set('lastVisit', today); again(); } }] });
+    }
     // 1. stale meter reading
     const okey = `odo:${v.id}`;
     if ((v.odometer_date == null || v.odometer_age_days >= u.stale) && !snoozed(okey)) {
       const guess = v.estimate && v.estimate.miles > v.odometer ? ` By my math you're around ${mi(v.estimate.miles)}.` : '';
       return say({
-        key: okey,
+        key: okey, face: 'think',
         text: v.odometer_date == null
-          ? `I don't have ${u.u === 'hr' ? 'engine hours' : 'a mileage'} for ${v.name} yet. What does the ${u.meter} say?`
-          : `It's been ${v.odometer_age_days} days since you gave me a reading on ${v.name}.${guess} What's the ${u.meter} at now?`,
+          ? G.line(G.ODO_FIRST, today + okey, { what: u.u === 'hr' ? 'engine hours' : 'a mileage', name: v.name, meter: u.meter })
+          : G.line(G.ODO_STALE, today + okey, { days: v.odometer_age_days, name: v.name, guess, meter: u.meter }),
         input: { label: `${u.meter} reading`, placeholder: u.METER, mode: u.mode, button: 'UPDATE', fn: (val) => submitOdometer(val) },
-        choices: [{ label: 'LATER', fn: () => { snooze(okey, u.u === 'hr' ? 7 : 3); gus.key = null; render(); } }],
+        choices: [{ label: 'LATER', fn: () => { snooze(okey, u.u === 'hr' ? 7 : 3); again(); } }],
       });
     }
     // 2. overdue
     const pick = (status) => v.schedule.find((s) => s.status === status && !snoozed(`item:${s.id}`));
     const over = pick('overdue');
     if (over) {
+      const by = overBy(over);
       return say({
-        key: `over:${over.id}`,
-        text: `${over.name} is overdue (${dueText(over, u).join(', ')}). Did you get it done?`,
+        key: `over:${over.id}`, face: 'worried',
+        text: nag(by >= 0.5 ? G.OVER_SEVERE : by >= 0.1 ? G.OVER_BAD : G.OVER_MILD, over, { item: over.name, due: dueText(over, u).join(', ') }, today + over.id),
         choices: [
           { label: 'YEP, LOG IT', primary: true, fn: () => go('log', { items: [over.id] }) },
-          { label: 'NOT YET', fn: () => { snooze(`item:${over.id}`, 1); gus.key = null; render(); } },
+          { label: 'NOT YET', fn: () => { snooze(`item:${over.id}`, 1); again(); } },
         ],
       });
     }
@@ -349,12 +363,11 @@
     if (dd) {
       const late = dd.status === 'overdue';
       return say({
-        key: `date:${dd.id}:${dd.due_date}`,
-        text: late ? `${dd.name} was due ${fdate(dd.due_date)}. Did that get handled?`
-          : `${dd.name} is due ${fdate(dd.due_date)}, ${dd.days_left === 0 ? 'today' : 'in ' + plural(dd.days_left, 'day')}. Don't let it sneak up on you.`,
+        key: `date:${dd.id}:${dd.due_date}`, face: late ? 'worried' : 'idle',
+        text: G.line(late ? G.DATE_LATE : G.DATE_SOON, today + dd.id, { item: dd.name, date: fdate(dd.due_date), when: dd.days_left === 0 ? 'today' : 'in ' + plural(dd.days_left, 'day') }),
         choices: [
           { label: 'DONE', primary: late, fn: () => act(() => api('POST', `/api/dates/${dd.id}/done`)) },
-          { label: late ? 'NOT YET' : 'GOT IT', primary: !late, fn: () => { snooze(`date:${dd.id}`, late ? 1 : 7); gus.key = null; render(); } },
+          { label: late ? 'NOT YET' : 'GOT IT', primary: !late, fn: () => { snooze(`date:${dd.id}`, late ? 1 : 7); again(); } },
         ],
       });
     }
@@ -365,24 +378,20 @@
       const choices = [
         { label: 'LOG IT', primary: true, fn: () => go('log', { items: [unknown.id] }) },
         { label: 'NO CLUE', fn: () => act(() => api('POST', `/api/schedule/${unknown.id}/baseline`)) },
-        { label: 'ASK LATER', fn: () => { snooze(`item:${unknown.id}`, 1); gus.key = null; render(); } },
+        { label: 'ASK LATER', fn: () => { snooze(`item:${unknown.id}`, 1); again(); } },
       ];
       if (all.length >= 3) choices.splice(2, 0, { label: `NO CLUE ON ALL ${all.length}`, fn: () => act(async () => { for (const s of all) await api('POST', `/api/schedule/${s.id}/baseline`); }) });
-      return say({
-        key: `unk:${unknown.id}`,
-        text: `I've got no record of ${unknown.name}. Know when it was last done? If not, I'll just start counting from today.`,
-        choices,
-      });
+      return say({ key: `unk:${unknown.id}`, face: 'think', text: G.line(G.UNKNOWN, today + unknown.id, { item: unknown.name }), choices });
     }
     // 5. coming up
     const soon = pick('soon');
     if (soon) {
       return say({
         key: `soon:${soon.id}`,
-        text: `Heads up: ${soon.name} is coming due (${dueText(soon, u).join(' or ')} left). Might be time to book it.`,
+        text: nag(G.SOON, soon, { item: soon.name, due: dueText(soon, u).join(' or ') }, today + soon.id),
         choices: [
           { label: 'ALREADY DID IT', fn: () => go('log', { items: [soon.id] }) },
-          { label: 'GOT IT', primary: true, fn: () => { snooze(`item:${soon.id}`, 3); gus.key = null; render(); } },
+          { label: 'GOT IT', primary: true, fn: () => { snooze(`item:${soon.id}`, 3); again(); } },
         ],
       });
     }
@@ -391,38 +400,37 @@
       const rk = `recall:${v.id}`, model = [v.year, v.make, v.model].filter(Boolean).join(' ');
       if (v.recall.open && !snoozed(rk)) {
         return say({
-          key: rk + ':open',
-          text: `NHTSA has ${plural(v.recall.open, 'open recall')} on file for the ${model}. Recall work is free at a dealer.`,
-          choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(rk, 14); gus.key = null; render(); } }],
+          key: rk + ':open', face: 'worried',
+          text: G.line(G.RECALL_OPEN, today + rk, { n: plural(v.recall.open, 'open recall'), model }),
+          choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(rk, 14); again(); } }],
         });
       }
       if (!v.recall.checked && v.year && v.make && v.model && !snoozed(rk + ':ask')) {
         return say({
-          key: rk + ':ask',
-          text: `Want me to check NHTSA for safety recalls on your ${model}? Only the year, make and model get sent.`,
+          key: rk + ':ask', face: 'think',
+          text: G.line(G.RECALL_ASK, today + rk, { model }),
           choices: [
             { label: 'CHECK', primary: true, fn: async () => {
               const out = await act(() => api('POST', `/api/vehicles/${v.id}/recalls/check`));
               if (out) toast(out.count ? `${plural(out.count, 'RECALL')} ON FILE`.toUpperCase() : 'NO RECALLS ON FILE');
             } },
-            { label: 'NO THANKS', fn: () => { snooze(rk + ':ask', 3650); gus.key = null; render(); } },
+            { label: 'NO THANKS', fn: () => { snooze(rk + ':ask', 3650); again(); } },
           ],
         });
       }
     }
-    // 7. nothing to nag about: something from the history first, then general tips
+    // 7. nothing to nag about: something from the history first, then tips and shop talk
     const waiting = v.schedule.some((s) => s.status !== 'ok');
-    const base = TIPS[v.type] || TIPS.car;
-    const tips = [...insights(v, u), ...base.map((_, i) => base[(i + tipOffset) % base.length])];
+    const tips = [...insights(v, u), ...G.tipsFor(v, env)];
     say({
-      key: `tip:${tipIdx}:${v.id}`,
-      text: (waiting ? '' : `${v.name} is in great shape. `) + tips[tipIdx % tips.length],
-      choices: [{ label: 'ANOTHER TIP', fn: () => { tipIdx++; gus.key = null; render(); } }],
+      key: `tip:${tipIdx}:${v.id}`, face: waiting ? 'idle' : 'happy',
+      text: (waiting || tipIdx ? '' : G.line(G.STATUS.clean, today + v.id, { name: v.name }) + ' ') + tips[tipIdx % tips.length],
+      choices: [{ label: 'TELL ME MORE', fn: () => { tipIdx++; again(); } }],
     });
   }
 
   // ---------- HUD ----------
-  const TITLES = ['ROOKIE', 'GREASE MONKEY', 'WRENCH TURNER', 'DRIVEWAY PRO', 'GARAGE ACE', 'MASTER TECH', 'LEGEND'];
+  const TITLES = G.TITLES;
   const levelTitle = (lv) => TITLES[Math.min(lv, TITLES.length) - 1];
 
   function bar(frac, cls) {
@@ -450,7 +458,7 @@
       : null;
     box.replaceChildren(...[
       h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` })),
-      sub && sub.toUpperCase() !== v.name.toUpperCase() ? h('div', { class: 'hud-sub', text: sub }) : null,
+      sub && sub.toUpperCase() !== v.name.toUpperCase() || ownerFirst(v) ? h('div', { class: 'hud-sub', text: [ownerFirst(v) ? `${ownerFirst(v)}'S` : '', sub].filter(Boolean).join(' ') }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'XP' }), bar((st.xp - st.level_xp) / (st.next_level_xp - st.level_xp), 'xp'), h('span', { class: 'num', text: `${st.xp}/${st.next_level_xp}` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: u.u === 'hr' ? 'HRS' : 'ODO' }), h('span', { class: 'odo', text: v.odometer ? `${mi(v.odometer)} ${u.U}` : '------' })),
@@ -461,8 +469,13 @@
   function drawScene() {
     const v = S.state && vehicle();
     const mood = !v ? 'ok' : v.schedule.some((s) => s.status === 'overdue') ? 'bad' : v.schedule.every((s) => s.status === 'ok') ? 'great' : 'ok';
-    Sprites.scene($('#scene').getContext('2d'), { color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v });
-    Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle');
+    const st = S.state;
+    Sprites.scene($('#scene').getContext('2d'), {
+      color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v, hp: v?.hp,
+      level: st?.level, trophies: st ? st.trophies.filter((t) => t.earned).length : 0,
+      music: LS.get('music', false), cat: !!st && G.pick([1, 0, 0], 'cat' + st.today) === 1,
+    });
+    Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle', gus.face, { type: v?.type, showCar: !!v });
   }
   setInterval(() => { frame++; drawScene(); }, reduceMotion ? 1500 : 260);
 
@@ -582,11 +595,17 @@
         const gained = S.state.xp - before, lvUp = S.state.level > lvBefore;
         snd.fanfare();
         gus.key = null;
-        say({
-          lock: true,
-          text: `Nice work! That's in the books. +${gained} XP.` + (lvUp ? ` You made LEVEL ${S.state.level}: ${levelTitle(S.state.level)}!` : ''),
-          choices: [{ label: 'OK', primary: true, fn: unlock }],
-        });
+        const nv = vehicle(), done = nv.schedule.filter((x) => (d.item_ids || []).includes(x.id));
+        const seed = 'log' + ok.id, kinds = done.map((x) => G.kindOf(x.name)).filter((k) => G.PRAISE_KIND[k]);
+        const bits = [nv.logs.length === 1 ? G.line(G.PRAISE_FIRST, seed, { name: nv.name }) : G.pick(G.PRAISE, seed)];
+        if (kinds.length) bits.push(G.pick(G.PRAISE_KIND[kinds[0]], seed));
+        if (done.length >= 3) bits.push(G.line(G.PRAISE_BIG, seed, { n: done.length }));
+        if (/^(diy|me|myself|self|home)$/i.test(String(d.shop || '').trim())) bits.push(G.pick(G.PRAISE_DIY, seed));
+        else if (Number(d.cost) >= 400) bits.push(G.line(G.PRAISE_PRICEY, seed, { cost: money(Math.round(Number(d.cost) * 100)) }));
+        if (done.length && nv.schedule.length && nv.schedule.every((x) => x.status === 'ok')) bits.push(G.line(G.PRAISE_CLEAN, seed, { name: nv.name }));
+        bits.push(`+${gained} XP.`);
+        if (lvUp) bits.push(`LEVEL ${S.state.level}: ${G.LEVEL_UP[Math.min(S.state.level, G.LEVEL_UP.length) - 1] || levelTitle(S.state.level) + '!'}`);
+        say({ lock: true, face: 'happy', text: bits.join(' '), choices: [{ label: 'OK', primary: true, fn: unlock }] });
         window.scrollTo(0, 0);
       });
       return h('div', {}, head(log ? 'EDIT RECORD' : 'LOG SERVICE', log ? 'history' : 'home'), form);
@@ -679,7 +698,7 @@
 
     garage() {
       const v = vehicle(), me = S.state.me;
-      const swatch = (c) => { const s = h('span', { class: 'swatch' }); s.style.background = Sprites.PAINT[c]?.[0] || '#888'; return s; };
+      const thumb = (x) => { const c = h('canvas', { class: 'thumb-car', width: 56, height: 34, 'aria-hidden': 'true' }); Sprites.thumb(c, x); return c; };
       const typeLabel = (x) => (x.type !== 'car' ? S.state.types[x.type]?.label : null);
       const sharing = (x) => {
         if (x.members.length < 2 && !x.invites.length) return null;
@@ -689,7 +708,7 @@
       };
       return h('div', {}, head('GARAGE'),
         h('ul', { class: 'cards' }, S.state.vehicles.map((x) => h('li', { class: 'card' + (x.id === S.vid ? ' active' : '') },
-          h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, swatch(x.color), ' ' + x.name), x.id === S.vid ? h('span', { class: 'badge ok', text: 'ACTIVE' }) : null),
+          h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, thumb(x), ' ' + (ownerFirst(x) ? `${ownerFirst(x)}'S ` : '') + x.name), x.id === S.vid ? h('span', { class: 'badge ok', text: 'ACTIVE' }) : null),
           h('div', { class: 'card-meta', text: [typeLabel(x), [x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} ${unitOf(x).U}` : null, x.plate || null].filter(Boolean).join(' / ') }),
           x.vin ? h('div', { class: 'card-meta', text: (x.type === 'boat' ? 'HIN ' : 'VIN ') + x.vin }) : null,
           sharing(x) ? h('div', { class: 'card-meta', text: sharing(x) }) : null,
@@ -713,13 +732,14 @@
       const x = S.arg?.vehicle && S.state.vehicles.find((y) => y.id === S.arg.vehicle.id);
       const st = S.state;
       const UNIT_NAMES = { mi: 'MILES', km: 'KILOMETERS', hr: 'ENGINE HOURS' };
-      const BODIES = { suv: 'SUV / CROSSOVER', sedan: 'SEDAN', truck: 'PICKUP', moto: 'MOTORCYCLE' };
       // Types you can add: cars always, the rest only with their DLC pack switched on.
       const types = Object.entries(st.types).filter(([, t]) => !t.dlc || st.settings.dlc[t.dlc]);
       const typeSel = h('select', { name: 'type' }, types.map(([k, t]) => h('option', { value: k, text: t.label })));
       const unitSel = h('select', { name: 'unit' });
       const typeField = field('TYPE', typeSel), unitField = field('TRACK BY', unitSel);
-      const styleField = field('BODY', h('select', { name: 'style' }, Object.entries(BODIES).map(([k, l]) => h('option', { value: k, selected: (x?.style || 'suv') === k, text: l }))));
+      const styleSel = h('select', { name: 'style' });
+      const styleField = field('LOOKS LIKE', styleSel);
+      const preview = h('canvas', { class: 'preview', width: 56, height: 34, role: 'img', 'aria-label': 'Preview' });
       const odoLabel = h('span', { class: 'field-label', text: 'ODOMETER' });
       const odoInput = inp('odometer', '', { inputmode: 'decimal', placeholder: 'MILES' });
       const vinLabel = h('span', { class: 'field-label', text: 'VIN' });
@@ -734,14 +754,18 @@
           odoLabel.textContent = unitSel.value === 'hr' ? 'ENGINE HOURS' : 'ODOMETER';
           odoInput.placeholder = unitSel.value === 'hr' ? 'HOURS' : UNIT_NAMES[unitSel.value];
         }
-        styleField.hidden = t !== 'car';
+        if (typeChanged) styleSel.replaceChildren(...Sprites.STYLES[t].map(([k, l]) => h('option', { value: k, selected: x?.style === k, text: l })));
         decodeBtn.hidden = t !== 'car';
+        Sprites.thumb(preview, { type: t, style: styleSel.value, color: form?.querySelector('[name=color]')?.value || x?.color || 'red' });
         vinLabel.textContent = t === 'boat' ? 'HULL ID' : 'VIN';
         plateLabel.textContent = t === 'boat' ? 'REG NO.' : 'PLATE';
       };
       typeSel.addEventListener('change', () => sync(true));
       unitSel.addEventListener('change', () => sync(false));
-      const form = h('form', { class: 'form' },
+      styleSel.addEventListener('change', () => sync(false));
+      let form = null;
+      form = h('form', { class: 'form' },
+        h('div', { class: 'preview-box' }, preview),
         x ? null : h('div', { class: 'row2' }, typeField, unitField),
         field('NICKNAME', inp('name', x?.name, { required: true, maxlength: 24, placeholder: 'RAV4' })),
         h('div', { class: 'inline' }, h('label', { class: 'field' }, vinLabel, inp('vin', x?.vin, { maxlength: 17 })), decodeBtn),
@@ -755,7 +779,7 @@
         ),
         h('div', { class: 'row2' },
           h('label', { class: 'field' }, plateLabel, inp('plate', x?.plate, { maxlength: 12 })),
-          field('PAINT', h('select', { name: 'color' }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
+          field('PAINT', h('select', { name: 'color', onchange: () => sync(false) }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
         ),
         h('div', { class: 'row2' },
           styleField,
@@ -922,6 +946,15 @@
           h('div', { class: 'opt-row' }, h('span', { text: 'BACKUP (JSON)' }), h('a', { class: 'btn', href: '/api/export', download: '', text: 'DOWNLOAD' })),
           h('div', { class: 'opt-row' }, h('span', { text: 'RESTORE BACKUP' }), file, h('label', { class: 'btn', for: 'import-file', text: 'CHOOSE FILE' })),
         ),
+        h('h3', { text: 'GUS CALLS YOU' }),
+        (() => {
+          const name = h('input', { type: 'text', value: st.settings.call_me, maxlength: 24, 'aria-label': 'What Gus calls you', placeholder: (st.me.nickname || st.me.first || 'YOUR NAME').toUpperCase(), autocomplete: 'off' });
+          return h('div', { class: 'form' },
+            h('div', { class: 'share-row' }, name, h('button', { type: 'button', class: 'btn primary', text: 'SAVE', onclick: async () => {
+              if (await act(() => api('PUT', '/api/me/settings', { call_me: name.value.trim() }))) { snd.ok(); LS.set('briefed', null); toast(S.state.me.call_me ? `GUS: "GOT IT, ${S.state.me.call_me.toUpperCase()}."` : 'GUS WILL KEEP IT FORMAL'); }
+            } })),
+            sso() ? h('p', { class: 'hint', text: 'Leave it blank to use the nickname from your sign-in provider, or your first name.' }) : null);
+        })(),
         h('h3', { text: 'PUSH REMINDERS' }),
         reminders(),
         h('h3', { text: 'DASHBOARD TOKEN' }),
@@ -947,7 +980,7 @@
     },
   };
 
-  const X = window.GBExtras({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast });
+  const X = window.GBExtras({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
   Object.assign(views, X.views);
   // Browsers only allow audio after a click or key press, so the music waits for one.
   const startMusic = () => { if (LS.get('music', false)) X.music.start(); };
@@ -1002,7 +1035,8 @@
     const t = $('#title'), btn = $('#start');
     t.hidden = false;
     btn.textContent = S.signedOut ? 'SIGN IN' : 'PRESS START';
-    Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', frame: 0, mood: 'great', showCar: true });
+    Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', style: vehicle()?.style, type: vehicle()?.type, frame: 0, mood: 'great', showCar: true, level: S.state?.level });
+    $('#tagline').textContent = G.pick(G.TAGLINES, new Date().toDateString());
     btn.focus();
     if (titleBound) return;
     titleBound = true;

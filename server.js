@@ -117,7 +117,13 @@ PRAGMA user_version = 2;
 `;
 
 const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold'];
-const STYLES = ['suv', 'sedan', 'truck', 'moto']; // which sprite a car/truck is drawn with
+// Which sprite a vehicle is drawn with. The first of each list is the default.
+const STYLES = {
+  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto'],
+  boat: ['runabout', 'pontoon', 'sail', 'jetski'],
+  offroad: ['atv', 'utv', 'dirtbike'],
+};
+const styleFor = (type, style) => (STYLES[type].includes(style) ? style : STYLES[type][0]);
 const meterDecimals = (unit) => (unit === 'hr' ? 1 : 0);
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -148,6 +154,13 @@ function createApp(dbPath, config = {}) {
   if (db.prepare('PRAGMA user_version').get().user_version < 3) {
     db.exec('BEGIN');
     db.exec(MIGRATE_V3);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 4) {
+    db.exec('BEGIN');
+    db.exec(`ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT '';
+             ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT '';
+             PRAGMA user_version = 4;`);
     db.exec('COMMIT');
   }
 
@@ -193,12 +206,19 @@ function createApp(dbPath, config = {}) {
       const sub = 'oidc:' + claims.sub;
       const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase().slice(0, 200) : '';
       const name = String(claims.name || claims.preferred_username || email || 'PLAYER').trim().slice(0, 40);
+      // Real first name for labels ("RYAN'S RAV4"), nickname for what Gus calls you.
+      const word = (x) => (typeof x === 'string' ? x.trim().split(/\s+/)[0].slice(0, 24) : '');
+      const firstName = word(claims.given_name) || (claims.name ? word(claims.name) : '');
+      const custom = config.oidc.nicknameClaim;
+      let nickname = typeof claims[custom || 'nickname'] === 'string' ? claims[custom || 'nickname'].trim().slice(0, 24) : '';
+      // Many providers fill `nickname` with the login name by default. That is not a nickname.
+      if (!custom && nickname.toLowerCase() === String(claims.preferred_username || '').trim().toLowerCase()) nickname = '';
       let u = q('SELECT * FROM users WHERE sub = ?').get(sub);
       if (u) {
-        q('UPDATE users SET email = ?, name = ? WHERE id = ?').run(email, name, u.id);
+        q('UPDATE users SET email = ?, name = ?, first_name = ?, nickname = ? WHERE id = ?').run(email, name, firstName, nickname, u.id);
       } else {
         const first = !q("SELECT 1 FROM users WHERE sub != 'local'").get();
-        const id = Number(q('INSERT INTO users (sub, email, name, created_at) VALUES (?,?,?,?)').run(sub, email, name, due.today()).lastInsertRowid);
+        const id = Number(q('INSERT INTO users (sub, email, name, first_name, nickname, created_at) VALUES (?,?,?,?,?,?)').run(sub, email, name, firstName, nickname, due.today()).lastInsertRowid);
         if (first) {
           // First person to sign in inherits whatever was created before sign-in was turned on.
           const local = q("SELECT id FROM users WHERE sub = 'local'").get();
@@ -232,7 +252,7 @@ function createApp(dbPath, config = {}) {
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
     const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
-    return { dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
+    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
@@ -289,7 +309,7 @@ function createApp(dbPath, config = {}) {
       return { ...item, last, ...due.itemStatus(item, last, odometer, today, v.unit) };
     });
 
-    const members = q(`SELECT u.id, u.name, u.email, m.role FROM vehicle_members m JOIN users u ON u.id = m.user_id
+    const members = q(`SELECT u.id, u.name, u.first_name AS first, u.email, m.role FROM vehicle_members m JOIN users u ON u.id = m.user_id
                        WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id);
     return {
       ...v,
@@ -326,7 +346,8 @@ function createApp(dbPath, config = {}) {
     const level = due.levelFor(xp);
     return {
       today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
-      me: { id: user.id, name: user.name, email: user.email },
+      // call_me: what Gus says. Your own choice wins, then the provider's nickname, then your first name.
+      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '' },
       auth: { mode: oidc ? 'oidc' : 'none' },
       settings: settingsOf(user),
       trophies: extras.achievements(user, vehicles),
@@ -349,7 +370,7 @@ function createApp(dbPath, config = {}) {
       vin: str(b.vin, 'VIN / hull ID', { max: 17 }).toUpperCase(),
       plate: str(b.plate, 'plate', { max: 12 }).toUpperCase(),
       color,
-      style: STYLES.includes(b.style) ? b.style : 'suv',
+      style: typeof b.style === 'string' ? b.style : '', // checked against the vehicle's type when saved
     };
   }
 
@@ -406,7 +427,7 @@ function createApp(dbPath, config = {}) {
 
   function insertVehicle(f, kind, userId) {
     const { lastInsertRowid } = q('INSERT INTO vehicles (name, year, make, model, trim, vin, plate, color, style, type, unit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-      .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, f.style, kind.type, kind.unit, due.today());
+      .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, styleFor(kind.type, f.style), kind.type, kind.unit, due.today());
     const id = Number(lastInsertRowid);
     q("INSERT INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'owner')").run(id, userId);
     return id;
@@ -436,6 +457,7 @@ function createApp(dbPath, config = {}) {
     ['PUT', /^\/api\/me\/settings$/, (m, b, user) => {
       const s = settingsOf(user);
       for (const k of Object.keys(s.dlc)) if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      if (b.call_me != null) s.call_me = str(b.call_me, 'name', { max: 24 });
       if (b.notify && typeof b.notify === 'object') {
         if (b.notify.topic != null) {
           const topic = str(b.notify.topic, 'topic', { max: 64 });
@@ -463,7 +485,7 @@ function createApp(dbPath, config = {}) {
       vehicleFor(user, m[1], true);
       const f = vehicleFields(b);
       q('UPDATE vehicles SET name=?, year=?, make=?, model=?, trim=?, vin=?, plate=?, color=?, style=? WHERE id=?')
-        .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, f.style, m[1]);
+        .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, styleFor(vehicleFor(user, m[1]).type, f.style), m[1]);
       return { ok: true };
     }],
     ['DELETE', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
@@ -842,7 +864,7 @@ function configFromEnv(env = process.env) {
     }
     config.oidc = {
       issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET,
-      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined,
+      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined, nicknameClaim: env.OIDC_NICKNAME_CLAIM || undefined,
     };
   }
   if (env.NTFY_URL) {

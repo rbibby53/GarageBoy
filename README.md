@@ -48,8 +48,12 @@ the owner's manual and edit them under SCHEDULE.**
   - *Recalls*: looks up open safety recalls at NHTSA for cars and trucks (see below).
 - **Receipts and photos.** Attach JPEG, PNG, WebP, HEIC or PDF files (10 MB each, 12 per record) to any service record. They live in `DATA_DIR/files`.
 - **Kilometres.** Cars can be tracked in miles or kilometres, off-road machines in hours, miles or kilometres. The standard schedule is converted when the vehicle is created.
-- **Body styles.** SUV, sedan, pickup or motorcycle sprite, per vehicle.
+- **Sprites for what you actually own.** Cars: SUV, sedan, hatchback, coupe, wagon, minivan, pickup, 4x4, RV, motorcycle. Boats: runabout, pontoon, sailboat, jet ski. Off-road: ATV, UTV, dirt bike. Pick one per vehicle, with a live preview.
+- **A shop that changes.** The window and sky follow the time of day and season. The pegboard, shelf and a neon sign fill in as you level up, trophies show up on the shelf, the calendar shows today's date, and the shop cat drops by some days.
+- **Gus dresses for the job.** Overalls in the garage, captain's cap and life vest at the dock, helmet on the trail, a beanie in winter and a straw hat in summer.
+- **Holidays.** New Year, Valentine's Day, St. Patrick's Day, Easter, the Fourth of July, Halloween (from Oct 15), US Thanksgiving and Christmas (Dec 1-26) each redecorate the scene, change Gus's hat and get their own greeting.
 - **TROPHIES.** Fourteen achievements, worked out from your records.
+- **Gus has a lot to say.** A daily hello with where things stand, different wording each day, reactions to what you log (odometer milestones, a best-ever tank, a DIY job), tips for your kind of vehicle and season, and the occasional shop joke. Tap his portrait.
 - **Gus notices things.** Spending against last year, an item you habitually run past its interval, a long gap with nothing logged, a tank that came in under your usual economy.
 - **Music.** A short chiptune loop, off by default (OPTIONS).
 
@@ -140,6 +144,16 @@ How accounts behave:
 - Sessions last 30 days. SIGN OUT (under OPTIONS) ends the GarageBoy session, not the Authentik one.
 - It is a standard authorization-code flow with PKCE. ID tokens signed with RS256, ES256 or HS256 are accepted.
 
+### Names and nicknames
+
+GarageBoy reads three things from the ID token:
+
+- `name`: shown in sharing lists and on records ("BY RYAN BIBBY").
+- `given_name` (or the first word of `name`): used for labels on shared vehicles, like "RYAN'S RAV4".
+- `nickname`: what Gus calls you. If it is just a copy of `preferred_username` it is ignored and Gus uses your first name, because some providers fill `nickname` with the login name by default.
+
+If your nickname lives in a different claim, set `OIDC_NICKNAME_CLAIM` to its name (that claim is then always used as given). Anyone can also override it for themselves under **OPTIONS → GUS CALLS YOU**, which works without sign-in too.
+
 ### Limiting who can sign in
 
 Set `OIDC_ALLOWED_GROUP` to a group name and only people whose ID token carries that name in its `groups` claim get in; everyone else sees a 403. Authentik's default `profile` scope mapping includes `groups`. You can also (or instead) bind a group to the application in Authentik itself, which stops people before they ever reach GarageBoy.
@@ -167,6 +181,7 @@ The owner opens GARAGE > EDIT / SHARE and enters the other person's email addres
 | `OIDC_CLIENT_SECRET` |         | From the provider                                              |
 | `OIDC_SCOPES`        | `openid profile email` | Scopes to request                               |
 | `OIDC_ALLOWED_GROUP` |         | Only members of this group may sign in                         |
+| `OIDC_NICKNAME_CLAIM` | `nickname` | ID token claim holding what Gus should call you             |
 | `NTFY_URL`           |         | Your ntfy server. Setting it turns push reminders on           |
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
