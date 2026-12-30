@@ -14,6 +14,7 @@ const { HttpError, bad, str, num, dateStr, cents } = require('./lib/validate');
 const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
 const { createObd, MIGRATE_V7, MIGRATE_V11 } = require('./lib/obd');
+const { createMore, partsFor } = require('./lib/more');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
@@ -417,6 +418,13 @@ function createApp(dbPath, config = {}) {
     filesDir: config.filesDir || (dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'garageboy-files-')) : path.join(path.dirname(dbPath), 'files')),
   });
 
+  const more = createMore({
+    q, tx, config, vehicleFor, can,
+    vehiclesFor: (user) => vehiclesFor(user),
+    insertLog: (...a) => insertLog(...a),
+    insertFuel: (...a) => extras.insertFuel(...a),
+  });
+
   const obd = createObd({
     q, tx, vehicleFor, vehicleOfRow,
     onNews: (vehicleId) => { extras.pushObd(vehicleId).catch((e) => console.error('OBD alert failed:', e.message)); },
@@ -456,6 +464,8 @@ function createApp(dbPath, config = {}) {
                        WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id)
       .map((m) => ({ ...m, avatar: avatarOf(m), perms: m.role === 'owner' ? PERMS : permsOf(m.perms) }));
     const invites = can(v, 'share') ? q('SELECT email, perms FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id) : [];
+    const extra = extras.vehicleExtra(v, logs, today);
+    for (const s of schedule) s.parts = partsFor(s.name, extra.specs); // spec sheet rows this job calls for
     return {
       ...v,
       odometer,
@@ -470,7 +480,7 @@ function createApp(dbPath, config = {}) {
       perms: v.role === 'owner' ? PERMS : permsOf(v.perms), // what you may do here
       invites: invites.map((r) => r.email),
       invite_perms: Object.fromEntries(invites.map((r) => [r.email, permsOf(r.perms)])),
-      ...extras.vehicleExtra(v, logs, today),
+      ...extra,
       obd: obd.vehicleObd(v),
       recalls: undefined, recalls_done: undefined, // raw columns; see `recall`
     };
@@ -501,7 +511,7 @@ function createApp(dbPath, config = {}) {
       instance: instance(),
       trophies: extras.achievements(user, vehicles),
       obd: obd.userObd(user),
-      features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), directory: directory.enabled },
+      features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
   }
@@ -929,6 +939,7 @@ function createApp(dbPath, config = {}) {
       if (u.id === user.id) throw bad('you cannot delete yourself');
       const owned = q("SELECT COUNT(*) AS n FROM vehicle_members WHERE user_id = ? AND role = 'owner'").get(u.id).n;
       if (owned) throw bad(`give away or delete their ${owned === 1 ? 'vehicle' : owned + ' vehicles'} first`);
+      more.dropCalendar(u.id);
       q('DELETE FROM users WHERE id = ?').run(u.id);
       adminLog(user, `deleted ${u.email || u.name}`);
       return { ok: true };
@@ -980,6 +991,7 @@ function createApp(dbPath, config = {}) {
       return s;
     }],
     ...extras.routes,
+    ...more.routes,
     ...obd.routes,
     ...directory.routes,
   ];
@@ -1101,14 +1113,17 @@ function createApp(dbPath, config = {}) {
         console.error('sign-in failed:', e.message);
         throw new HttpError(400, 'sign-in failed: ' + e.message);
       }
+      // The token's groups claim usually lists direct groups only, so the directory is asked about nested ones.
       const group = config.oidc.allowedGroup, groups = claims[config.oidc.groupsClaim || 'groups'];
-      if (group && !(Array.isArray(groups) && groups.includes(group))) {
+      const has = (name) => Array.isArray(groups) && groups.includes(name);
+      const viaNested = directory.nested(String(claims.sub));
+      if (group && !has(group) && !viaNested.allowed) {
         if (!config.quiet) console.log(`sign-in refused, not in group "${group}": ${claims.email || claims.sub}`);
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
       const user = userFromClaims(claims);
       // Admin status follows the admin group, and is looked at again at every sign-in.
-      const admin = config.oidc.adminGroup && Array.isArray(groups) && groups.includes(config.oidc.adminGroup) ? 1 : 0;
+      const admin = config.oidc.adminGroup && (has(config.oidc.adminGroup) || viaNested.admin) ? 1 : 0;
       if (admin !== user.admin) q('UPDATE users SET admin = ? WHERE id = ?').run(admin, user.id);
       directory.link(user);
       const token = crypto.randomBytes(32).toString('base64url');
@@ -1154,6 +1169,14 @@ function createApp(dbPath, config = {}) {
       if (isAuth) return await handleAuth(req, res, url);
       if (!pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
+        // Calendar apps cannot sign in, so the feed's address carries its own key.
+        const cal = /^\/calendar\/([\w-]+)\.ics$/.exec(pathname);
+        if (cal) {
+          const ics = more.calendar(cal[1]);
+          if (!ics) throw new HttpError(404, 'not found');
+          res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, no-store', 'Content-Disposition': 'inline; filename="garageboy.ics"' });
+          return res.end(req.method === 'HEAD' ? undefined : ics);
+        }
         return serveStatic(req, res, pathname);
       }
       // A dongle's token can post reports and nothing else, and reports need one even when sign-in is off.
@@ -1281,6 +1304,7 @@ if (require.main === module) {
       if (!r) return;
       console.log(`Directory: ${r.people} people${r.revoked.length ? `, access ended for ${r.revoked.join(', ')}` : ''}`);
       if (!r.nested) console.log(`Directory: AUTHENTIK_TOKEN may not view groups, so only direct members of "${config.oidc.allowedGroup}" count. Nested groups need that permission.`);
+      if (!r.nested && config.oidc.adminGroup) console.log(`Directory: for the same reason, only direct members of "${config.oidc.adminGroup}" are admins unless OIDC_GROUPS_CLAIM carries nested groups.`);
     }).catch((e) => console.error('directory sync failed:', e.message));
   };
   setInterval(tick, 10 * 60 * 1000).unref();

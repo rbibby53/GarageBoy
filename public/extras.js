@@ -40,7 +40,7 @@ window.GBExtras = (c) => {
         const d = formData(form);
         d.full = !!d.full;
         const out = await act(() => api('POST', `/api/vehicles/${v.id}/fuel`, d));
-        if (!out) return;
+        if (!out || out.queued) return;
         snd.ok(); toast('FILL-UP LOGGED   +10 XP');
         // Gus has an opinion about the tank you just logged.
         const nv = vehicle(), mine = nv.fuel.entries.find((e) => e.id === out.id), label = econLabel(nv);

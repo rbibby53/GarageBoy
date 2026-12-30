@@ -288,3 +288,12 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .rows.sys li { flex-wrap: wrap; }
 .rows.sys li > span:first-child { flex: none; }
 .rows.sys li > .hint { flex: 1; text-align: right; min-width: 0; overflow-wrap: anywhere; }
+
+/* parts a job needs, garage costs, import, offline notice */
+.parts { color: var(--ink); }
+.hint.parts:empty { display: none; }
+.summary-actions { display: flex; gap: 6px; }
+.yearbars.costs li { flex-wrap: wrap; }
+.yearbars.costs .lbl { flex: none; width: 9em; max-width: 40%; overflow-wrap: anywhere; }
+.yearbars.costs .split { flex-basis: 100%; font-size: 0.7rem; color: var(--mid); margin: -2px 0 4px; }
+.notice.offline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -1527,3 +1527,192 @@ test('link preview: the page names the card image by its full address, and the i
   const page2 = await (await fetch(base2 + '/', { headers: { 'X-Forwarded-Proto': 'http' } })).text();
   assert.ok(page2.includes('content="https://garage.example.com/og.png"'));
 });
+
+test('calendar feed: services and renewals as dated events, behind its own key', async (t) => {
+  const server = createApp(':memory:', { baseUrl: 'https://garage.example.com' });
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: made } = await call('POST', '/api/vehicles', { name: 'RAV4', year: 2019, make: 'Toyota', model: 'RAV4', odometer: 50000 });
+  let v = (await call('GET', '/api/state')).body.vehicles[0];
+  const oil = v.schedule.find((s) => s.name.startsWith('OIL'));
+  const today = (await call('GET', '/api/state')).body.today;
+  const due = require('../lib/due');
+  // 60 days of readings at 50 a day, an oil change 30 days ago, and the filter's part number on the spec sheet
+  await call('POST', `/api/vehicles/${made.id}/odometer`, { miles: 47000, date: due.addDays(today, -60) });
+  await call('POST', `/api/vehicles/${made.id}/logs`, { odometer: 48500, date: due.addDays(today, -30), item_ids: [oil.id] });
+  await call('POST', `/api/vehicles/${made.id}/specs`, { label: 'OIL FILTER', value: '04152-YZZA1' });
+  await call('POST', `/api/vehicles/${made.id}/specs`, { label: 'CABIN AIR FILTER', value: 'CF10285' });
+  await call('POST', `/api/vehicles/${made.id}/dates`, { name: 'Tag renewal; Cobb, GA', due_date: due.addDays(today, 45) });
+  await call('POST', `/api/vehicles/${made.id}/dates`, { name: 'Emissions', due_date: due.addDays(today, -3) });
+
+  v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.deepEqual(v.schedule.find((s) => s.id === oil.id).parts, [{ label: 'OIL FILTER', value: '04152-YZZA1' }]);
+  assert.deepEqual(v.schedule.find((s) => /CABIN/.test(s.name))?.parts ?? [{ label: 'CABIN AIR FILTER', value: 'CF10285' }], [{ label: 'CABIN AIR FILTER', value: 'CF10285' }]);
+
+  assert.equal((await call('GET', '/api/state')).body.features.calendar, false);
+  const { body: made1 } = await call('POST', '/api/me/calendar', {});
+  assert.match(made1.path, /^\/calendar\/gbc_[\w-]+\.ics$/);
+  assert.equal((await call('GET', '/api/state')).body.features.calendar, true);
+
+  const res = await fetch(base + made1.path); // no cookie: the key in the address is enough
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^text\/calendar/);
+  const raw = await res.text();
+  assert.ok(raw.startsWith('BEGIN:VCALENDAR\r\n') && raw.endsWith('END:VCALENDAR\r\n'));
+  assert.ok(raw.split('\r\n').every((l) => Buffer.byteLength(l) <= 75), 'lines are folded');
+  const ics = raw.replace(/\r\n /g, ''); // unfold
+  const events = ics.split('BEGIN:VEVENT').slice(1);
+  const ev = (re) => events.find((e) => re.test(e));
+  // the oil change: 10,000 mi interval from 48,500, now at 50,000, about 50 a day -> 8,500 / 50 = 170 days out
+  const oilEv = ev(/SUMMARY:RAV4: OIL/);
+  assert.ok(oilEv, 'oil change is on the calendar');
+  const rate = v.estimate.per_day;
+  assert.ok(oilEv.includes(`DTSTART;VALUE=DATE:${due.addDays(today, Math.ceil(8500 / rate)).replace(/-/g, '')}`) || oilEv.includes(`DTSTART;VALUE=DATE:${v.schedule.find((s) => s.id === oil.id).due_date?.replace(/-/g, '')}`));
+  assert.match(oilEv, /You will need: OIL FILTER 04152-YZZA1/);
+  assert.match(oilEv, /URL:https:\/\/garage\.example\.com/);
+  assert.match(ev(/Tag renewal/), /SUMMARY:RAV4: Tag renewal\\; Cobb\\, GA/);
+  assert.ok(ev(/Tag renewal/).includes(`DTSTART;VALUE=DATE:${due.addDays(today, 45).replace(/-/g, '')}`));
+  assert.match(ev(/Emissions/), /SUMMARY:OVERDUE: RAV4: Emissions/);
+  assert.ok(ev(/Emissions/).includes(`DTSTART;VALUE=DATE:${today.replace(/-/g, '')}`), 'overdue things sit on today');
+  assert.ok(!events.some((e) => /BRAKE/.test(e) && !/OVERDUE/.test(e) && v.schedule.find((s) => /BRAKE/.test(s.name))?.status === 'unknown'), 'jobs with no record have no date');
+
+  // a wrong key, a replaced key and a revoked key all get nothing
+  assert.equal((await fetch(base + '/calendar/gbc_' + 'x'.repeat(32) + '.ics')).status, 404);
+  const { body: made2 } = await call('POST', '/api/me/calendar', {});
+  assert.equal((await fetch(base + made1.path)).status, 404);
+  assert.equal((await fetch(base + made2.path)).status, 200);
+  await call('DELETE', '/api/me/calendar');
+  assert.equal((await fetch(base + made2.path)).status, 404);
+  assert.equal((await fetch(base + made2.path, { method: 'POST' })).status, 405);
+});
+
+test('history import from a spreadsheet: preview, commit, matching, no doubles', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: made } = await call('POST', '/api/vehicles', { name: 'Truck', year: 2006, make: 'Chevrolet', model: 'Silverado', odometer: 180000 });
+  const url = `/api/vehicles/${made.id}/import-csv`;
+  let v = (await call('GET', '/api/state')).body.vehicles[0];
+  const oil = v.schedule.find((s) => s.name.startsWith('OIL'));
+  const csv = [
+    '\uFEFFDate,Mileage,Description,Total,Vendor,Notes,Gallons',
+    `3/14/2019,"120,500",${oil.name},$64.99,Quick Lube,"said ""fine"", twice",`,
+    `11/2/2020,"141,200 mi","${oil.name} + New tires","1,204.10",Tire Barn,,`,
+    '2021-06-01,150000,Alignment,89,,,',
+    '6/15/2021,151000,,52.10,,,21.4',
+    'not a date,1,Thing,,,,',
+    '1/1/2022,,No reading,,,,',
+    '1/1/2999,200000,From the future,,,,',
+    '',
+  ].join('\r\n');
+
+  const preview = (await call('POST', url, { csv })).body;
+  assert.equal(preview.committed, false);
+  assert.equal(preview.services, 3);
+  assert.equal(preview.fuel, 1);
+  assert.equal(preview.matched, 2);
+  assert.equal(preview.skipped, 3);
+  assert.deepEqual(preview.skipped_rows.map((r) => r.line), [6, 7, 8]);
+  assert.deepEqual(preview.columns, { date: 'Date', odometer: 'Mileage', title: 'Description', cost: 'Total', shop: 'Vendor', notes: 'Notes', volume: 'Gallons' });
+  assert.equal(preview.from, '2019-03-14');
+  assert.equal((await call('GET', '/api/state')).body.vehicles[0].logs.length, 0, 'a preview writes nothing');
+
+  assert.equal((await call('POST', url, { csv, commit: true })).body.committed, true);
+  v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(v.logs.length, 3);
+  const first = v.logs.find((l) => l.date === '2019-03-14');
+  assert.equal(first.odometer, 120500);
+  assert.equal(first.cost_cents, 6499);
+  assert.equal(first.shop, 'Quick Lube');
+  assert.equal(first.notes, 'said "fine", twice');
+  assert.deepEqual(first.item_ids, [oil.id]);
+  const tires = v.logs.find((l) => l.date === '2020-11-02');
+  assert.equal(tires.cost_cents, 120410);
+  assert.deepEqual(tires.item_ids, [oil.id]);
+  assert.equal(v.schedule.find((s) => s.id === oil.id).last.date, '2020-11-02', 'imported history counts toward the schedule');
+  assert.equal(v.fuel.entries.length, 1);
+  assert.equal(v.fuel.entries[0].volume, 21.4);
+
+  // the same file again adds nothing, and the app's own export comes back in
+  const again = (await call('POST', url, { csv, commit: true })).body;
+  assert.equal(again.services + again.fuel, 0);
+  assert.equal(again.skipped, 7);
+  const exported = await (await fetch(base + `/api/vehicles/${made.id}/logs.csv`)).text();
+  const { body: other } = await call('POST', '/api/vehicles', { name: 'Copy', odometer: 1 });
+  const round = (await call('POST', `/api/vehicles/${other.id}/import-csv`, { csv: exported, commit: true })).body;
+  assert.equal(round.services, 3);
+
+  // day-first dates, semicolons, and the errors
+  const eu = (await call('POST', url, { csv: 'Datum;date;odometer;service\nx;25/12/2018;100000;Timing belt\nx;05/01/2019;101000;Wipers' })).body;
+  assert.equal(eu.day_first, true);
+  assert.equal(eu.from, '2018-12-25');
+  assert.equal(eu.to, '2019-01-05');
+  assert.equal((await call('POST', url, { csv: 'when?,what\n1,2' })).status, 400);
+  assert.equal((await call('POST', url, { csv: 'date,odometer,service' })).status, 400);
+  assert.equal((await call('POST', url, {})).status, 400);
+});
+
+test('offline support: the worker and every file it keeps are served', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const sw = await fetch(base + '/sw.js');
+  assert.equal(sw.status, 200);
+  assert.match(sw.headers.get('content-type'), /javascript/);
+  assert.equal(sw.headers.get('cache-control'), 'no-cache', 'a new worker is picked up straight away');
+  const src = await sw.text();
+  const files = JSON.parse(/const FILES = (\[[^\]]+\])/.exec(src)[1].replace(/'/g, '"'));
+  assert.ok(files.includes('/app.js') && files.includes('/more.js'));
+  for (const f of files) assert.equal((await fetch(base + f)).status, 200, f);
+  // every script the page loads is on the worker's list
+  const page = await (await fetch(base + '/')).text();
+  for (const m of page.matchAll(/<script src="([^"]+)"/g)) assert.ok(files.includes('/' + m[1]), m[1]);
+});
+
+test('nested groups without a custom claim: the directory answers for the allowed and the admin group', async (t) => {
+  const { idp, server, signIn } = await ssoApp(t, { OIDC_ALLOWED_GROUP: 'garage', OIDC_ADMIN_GROUP: 'garage-admins', AUTHENTIK_TOKEN: 'dir-token' });
+  const person = (uid, name, groups) => ({ uid, username: name, name, email: name + '@example.com', groups });
+  idp.people = [person('u-1', 'boss', ['garage', 'garage-admins']), person('u-2', 'tech', ['family', 'it-staff']), person('u-3', 'kid', ['family']), person('u-4', 'stranger', ['users'])];
+  idp.groups = [
+    { pk: 'pk-garage', name: 'garage', parents: [] }, { pk: 'pk-family', name: 'family', parents: ['pk-garage'] },
+    { pk: 'pk-garage-admins', name: 'garage-admins', parents: [] }, { pk: 'pk-it-staff', name: 'it-staff', parents: ['pk-garage-admins'] },
+    { pk: 'pk-users', name: 'users', parents: [] },
+  ];
+  // the default claim: only the groups someone is in directly
+  const claims = (p) => ({ sub: p.uid, name: p.name, email: p.email, groups: p.groups });
+  const [bossP, techP, kidP, strangerP] = idp.people;
+  const admin = async (who) => (await who.call('GET', '/api/state')).body.me.admin;
+
+  // before the directory has been read, only direct members get in
+  assert.equal((await signIn(claims(techP))).done.status, 403);
+  const boss = await signIn(claims(bossP));
+  assert.equal(await admin(boss), true);
+  assert.deepEqual(await server.directory.sync(), { people: 4, revoked: [], nested: true });
+
+  const tech = await signIn(claims(techP)), kid = await signIn(claims(kidP));
+  assert.equal(tech.done.status, 302, 'in the allowed group through a nested one');
+  assert.equal(await admin(tech), true, 'in the admin group through a nested one');
+  assert.equal(kid.done.status, 302);
+  assert.equal(await admin(kid), false);
+  assert.equal((await signIn(claims(strangerP))).done.status, 403);
+  assert.equal((await tech.call('GET', '/api/admin/garages')).status, 200);
+
+  // taking the nested group out of the admin group ends admin at the next read, without a new sign-in
+  idp.groups.find((g) => g.name === 'it-staff').parents = [];
+  await server.directory.sync();
+  assert.equal(await admin(tech), false);
+  assert.equal((await tech.call('GET', '/api/admin/garages')).status, 403);
+  assert.equal(await admin(boss), true);
+  // and putting the kid's group into it grants it
+  idp.groups.find((g) => g.name === 'family').parents = ['pk-garage', 'pk-garage-admins'];
+  await server.directory.sync();
+  assert.equal(await admin(kid), true);
+
+  // a token that cannot view groups sees direct members only, and leaves admins as they were
+  idp.groups = null;
+  assert.equal((await server.directory.sync()).nested, false);
+  assert.equal(await admin(boss), true);
+  assert.equal((await signIn(claims(techP))).done.status, 403);
+});
