@@ -182,9 +182,37 @@ The owner opens GARAGE > EDIT / SHARE and enters the other person's email addres
 | `OIDC_SCOPES`        | `openid profile email` | Scopes to request                               |
 | `OIDC_ALLOWED_GROUP` |         | Only members of this group may sign in                         |
 | `OIDC_NICKNAME_CLAIM` | `nickname` | ID token claim holding what Gus should call you             |
+| `SESSION_DAYS`       | `30`    | How long a sign-in lasts. Removing someone from the group takes effect when their session ends |
+| `BACKUP_KEEP`        | `14`    | Daily database snapshots to keep in `DATA_DIR/backups`. `0` turns them off |
 | `NTFY_URL`           |         | Your ntfy server. Setting it turns push reminders on           |
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
+
+## Before you put real data in it
+
+1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
+2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
+3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
+4. **Pin the image.** CI tags every build with its commit (`ghcr.io/rbibby53/garageboy:sha-...`). Use that tag instead of `latest` so an update happens when you choose.
+5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
+6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
+
+## Backups and restore
+
+- **Automatic.** Once a day GarageBoy writes a complete copy of the database to `DATA_DIR/backups/garageboy-YYYY-MM-DD.db` and keeps the newest 14 (`BACKUP_KEEP`; `0` turns it off). It also writes `garageboy-before-vN.db` before it upgrades an existing database to a new schema version.
+- **Attached files** are ordinary files in `DATA_DIR/files`. They are not inside the snapshots, so back up the whole volume.
+- **Restore a snapshot.** Stop the container, then inside the volume replace `garageboy.db` with the snapshot and delete `garageboy.db-wal` and `garageboy.db-shm` if they exist. Start the container.
+
+  ```sh
+  docker compose stop
+  docker run --rm -v garageboy-data:/data alpine sh -c \
+    'cd /data && cp backups/garageboy-2027-01-15.db garageboy.db && rm -f garageboy.db-wal garageboy.db-shm && chown 1000:1000 garageboy.db'
+  docker compose start
+  ```
+
+  The volume is named `<project>_garageboy-data` if you started it from a folder with a different name; `docker volume ls` shows it.
+- **BACKUP (JSON)** under OPTIONS is a per-person export for moving vehicles between installs. It is not a substitute for the above.
+- **Bind mounts.** If you mount a host folder at `/data` instead of the named volume, it must be writable by UID 1000.
 
 ## Security
 

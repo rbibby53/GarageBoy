@@ -368,7 +368,7 @@ test('OIDC_ALLOWED_GROUP keeps everyone else out', async (t) => {
   const probe = http.createServer();
   const appBase = await listen(probe);
   await new Promise((r) => probe.close(r));
-  const server = createApp(':memory:', { baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', allowedGroup: 'garage' } });
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', allowedGroup: 'garage' } });
   await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
   t.after(() => { server.close(); idp.server.close(); });
   const signIn = async (person) => {
@@ -587,7 +587,7 @@ test('nickname and first name come from the identity provider; your own choice w
   const probe = http.createServer();
   const appBase = await listen(probe);
   await new Promise((r) => probe.close(r));
-  const server = createApp(':memory:', { baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
   await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
   t.after(() => { server.close(); idp.server.close(); });
   const signIn = async (person) => {
@@ -622,4 +622,46 @@ test('nickname and first name come from the identity provider; your own choice w
   // styles are checked against the vehicle type
   await ryan.call('PUT', `/api/vehicles/${car.id}`, { name: 'RAV4', style: 'pontoon' });
   assert.equal((await ryan.call('GET', '/api/state')).body.vehicles[0].style, 'suv');
+});
+
+test('daily backups, pruning, and a snapshot before a schema upgrade', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-data-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbFile = path.join(dir, 'garageboy.db'), backups = path.join(dir, 'backups');
+  const close = (srv) => new Promise((r) => srv.close(r));
+
+  let server = createApp(dbFile, { backupKeep: 2 });
+  const base = await listen(server);
+  const { call } = client(base);
+  await call('POST', '/api/vehicles', { name: 'KEEPER', odometer: 1234 });
+  assert.equal((await call('GET', '/healthz')).status, 200);
+  assert.equal(fs.existsSync(backups), false); // a brand-new database is not "upgraded"
+
+  // old snapshots get pruned, today's is written once
+  for (const d of ['2020-01-01', '2020-01-02', '2020-01-03']) fs.mkdirSync(backups, { recursive: true }), fs.writeFileSync(path.join(backups, `garageboy-${d}.db`), 'old');
+  fs.writeFileSync(path.join(backups, 'notes.txt'), 'mine');
+  const file = server.backup();
+  assert.equal(path.basename(file), `garageboy-${due.today()}.db`);
+  assert.equal(server.backup(), null);
+  assert.deepEqual(fs.readdirSync(backups).sort(), ['garageboy-2020-01-03.db', path.basename(file), 'notes.txt'].sort());
+
+  // the snapshot is a complete, readable database
+  const copy = new DatabaseSync(file);
+  assert.equal(copy.prepare('SELECT name FROM vehicles').get().name, 'KEEPER');
+  assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  copy.close();
+  await close(server);
+
+  // wind the schema back one version; opening it again snapshots first, then upgrades
+  const raw = new DatabaseSync(dbFile);
+  raw.exec('ALTER TABLE users DROP COLUMN nickname; ALTER TABLE users DROP COLUMN first_name; PRAGMA user_version = 3;');
+  raw.close();
+  server = createApp(dbFile, { backupKeep: 0 });
+  const base2 = await listen(server);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v4.db')), true);
+  assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
+  assert.equal(server.backup(), null); // turned off
+  await close(server);
 });

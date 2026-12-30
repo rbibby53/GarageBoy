@@ -16,6 +16,7 @@ const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const SESSION_DAYS = 30;
+const SCHEMA_VERSION = 4;
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -144,7 +145,38 @@ function parseCookies(req) {
  */
 function createApp(dbPath, config = {}) {
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;'); // no temp files: the container's root is read-only
+
+  // ---- backups: whole-database snapshots next to the database ---------------
+  const backupDir = dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'backups');
+  function snapshot(label) {
+    if (!backupDir) return null;
+    fs.mkdirSync(backupDir, { recursive: true });
+    const file = path.join(backupDir, `garageboy-${label}.db`);
+    fs.rmSync(file, { force: true });
+    db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); // a consistent copy, safe while the app is running
+    return file;
+  }
+  /** One snapshot a day, keeping the newest `backupKeep` (default 14, 0 turns it off). Returns the new file or null. */
+  function dailyBackup() {
+    const keep = config.backupKeep ?? 14;
+    if (!backupDir || keep <= 0) return null;
+    const dated = /^garageboy-\d{4}-\d{2}-\d{2}\.db$/;
+    const name = `garageboy-${due.today()}.db`;
+    const have = fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => dated.test(f)) : [];
+    if (have.includes(name)) return null;
+    const file = snapshot(due.today());
+    for (const old of [...have, name].sort().reverse().slice(keep)) fs.rmSync(path.join(backupDir, old), { force: true });
+    return file;
+  }
+
+  // An existing database gets a snapshot before its schema is changed.
+  const before = db.prepare('PRAGMA user_version').get().user_version;
+  const existing = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vehicles'").get();
+  if (existing && before < SCHEMA_VERSION) {
+    const file = snapshot(`before-v${SCHEMA_VERSION}`);
+    if (file) console.log(`Database upgrade v${before || 1} -> v${SCHEMA_VERSION}. Snapshot of the old one: ${file}`);
+  }
   db.exec(SCHEMA);
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec('BEGIN');
@@ -773,14 +805,16 @@ function createApp(dbPath, config = {}) {
       }
       const group = config.oidc.allowedGroup;
       if (group && !(Array.isArray(claims.groups) && claims.groups.includes(group))) {
+        if (!config.quiet) console.log(`sign-in refused, not in group "${group}": ${claims.email || claims.sub}`);
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
       const user = userFromClaims(claims);
       const token = crypto.randomBytes(32).toString('base64url');
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(Date.now() / 1000), life = (config.sessionDays || SESSION_DAYS) * 86400;
       q('DELETE FROM sessions WHERE expires_at <= ?').run(now);
-      q('INSERT INTO sessions (id, user_id, expires_at) VALUES (?,?,?)').run(sha256(token), user.id, now + SESSION_DAYS * 86400);
-      return redirect(res, '/', [cookie('gb_session', token, SESSION_DAYS * 86400), cookie('gb_flow', '', 0)]);
+      q('INSERT INTO sessions (id, user_id, expires_at) VALUES (?,?,?)').run(sha256(token), user.id, now + life);
+      if (!config.quiet) console.log(`signed in: ${user.email || user.name} (user ${user.id})`);
+      return redirect(res, '/', [cookie('gb_session', token, life), cookie('gb_flow', '', 0)]);
     }
     if (req.method === 'POST' && url.pathname === '/auth/logout') {
       requireJson(req);
@@ -801,7 +835,7 @@ function createApp(dbPath, config = {}) {
     const { pathname } = url;
     const isAuth = pathname.startsWith('/auth/');
     try {
-      if (pathname === '/healthz') return sendJson(res, 200, { ok: true });
+      if (pathname === '/healthz') { q('SELECT 1').get(); return sendJson(res, 200, { ok: true }); } // fails if the database does
       if (isAuth) return await handleAuth(req, res, url);
       if (!pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
@@ -853,6 +887,7 @@ function createApp(dbPath, config = {}) {
 
   server.on('close', () => db.close());
   server.reminders = { tick: extras.tick, run: extras.runNotifications };
+  server.backup = dailyBackup;
   return server;
 }
 
@@ -873,6 +908,13 @@ function configFromEnv(env = process.env) {
     const hour = Number(env.NOTIFY_HOUR ?? 8);
     config.notifyHour = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 8;
   }
+  const whole = (v, name, min) => {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < min) throw new Error(`${name} must be a whole number, ${min} or more`);
+    return n;
+  };
+  if (env.BACKUP_KEEP != null && env.BACKUP_KEEP !== '') config.backupKeep = whole(env.BACKUP_KEEP, 'BACKUP_KEEP', 0);
+  if (env.SESSION_DAYS != null && env.SESSION_DAYS !== '') config.sessionDays = whole(env.SESSION_DAYS, 'SESSION_DAYS', 1);
   return config;
 }
 
@@ -887,10 +929,26 @@ if (require.main === module) {
   server.listen(port, '0.0.0.0', () => {
     console.log(`GarageBoy listening on :${port} (data in ${dataDir})`);
     console.log(config.ntfy ? `Reminders: ntfy at ${config.ntfy.url}, checked daily from ${config.notifyHour}:00` : 'Reminders: off. Set NTFY_URL to turn them on.');
+    console.log((config.backupKeep ?? 14) > 0 ? `Backups: daily snapshot in ${path.join(dataDir, 'backups')}, newest ${config.backupKeep ?? 14} kept` : 'Backups: off (BACKUP_KEEP=0)');
     console.log(config.oidc ? `Sign-in: OIDC via ${config.oidc.issuer} (redirect URI ${config.baseUrl}/auth/callback)` : 'Sign-in: off (single local user). Set OIDC_* to turn it on.');
   });
-  const tick = () => server.reminders.tick().catch((e) => console.error('reminder run failed:', e.message));
+  const tick = () => {
+    try {
+      const file = server.backup();
+      if (file) console.log(`Daily backup written: ${file}`);
+    } catch (e) {
+      console.error('BACKUP FAILED:', e.message);
+    }
+    server.reminders.tick().catch((e) => console.error('reminder run failed:', e.message));
+  };
   setInterval(tick, 10 * 60 * 1000).unref();
   setTimeout(tick, 15 * 1000).unref();
-  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
+  // Stop cleanly: finish requests in flight, drop idle keep-alive connections, close the database.
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      server.close(() => process.exit(0));
+      server.closeIdleConnections();
+      setTimeout(() => server.closeAllConnections(), 3000).unref();
+    });
+  }
 }
