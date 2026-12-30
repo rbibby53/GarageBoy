@@ -1,0 +1,343 @@
+// Tests for components/core on a PC. Run with ./run.sh
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+
+#include "gb/drive.h"
+#include "gb/store.h"
+#include "sim_can.h"
+
+using namespace gb;
+
+static int failed = 0, checks = 0;
+#define CHECK(x) do { checks++; if (!(x)) { failed++; printf("FAILED %s:%d  %s\n", __FILE__, __LINE__, #x); } } while (0)
+static bool near(double a, double b, double by = 0.01) { return std::fabs(a - b) <= by; }
+static bool has(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+static int ids = 0;
+struct Rig {
+  SimBus bus;
+  SimCar car;
+  ObdClient obd{bus};
+  std::vector<Record> events;
+  int64_t clock = 1800000000;
+  explicit Rig(bool ext = false) : car(bus, ext) {}
+  Env env() {
+    return {[this] { return clock; }, [] { char s[40]; snprintf(s, sizeof s, "test-id-%08d", ++ids); return std::string(s); }, [this](Record r) { events.push_back(std::move(r)); }};
+  }
+  void drive(Drive& d, int seconds, double kmh, float volts = 14.2f) {
+    for (int i = 0; i < seconds; i++) { car.second(kmh); d.tick(1, volts); if (clock) clock++; }
+  }
+};
+static std::string temp_dir() { char t[] = "/tmp/gbstore-XXXXXX"; return mkdtemp(t); }
+
+static void decoding() {
+  const uint8_t rpm[] = {0x1A, 0xF8}, temp[] = {0x7B}, trim[] = {0x80}, maf[] = {0x04, 0xB0};
+  CHECK(near(decode_pid(0x0C, rpm, 2), 1726));
+  CHECK(near(decode_pid(0x05, temp, 1), 83));
+  CHECK(near(decode_pid(0x06, trim, 1), 0));
+  CHECK(near(decode_pid(0x10, maf, 2), 12));
+  CHECK(std::isnan(decode_pid(0x0C, rpm, 1)));
+  CHECK(std::isnan(decode_pid(0xEE, rpm, 2)));
+  CHECK(decode_dtc(0x03, 0x01) == "P0301");
+  CHECK(decode_dtc(0xC1, 0x23) == "U0123");
+  CHECK(decode_dtc(0x5A, 0xBC) == "C1ABC");
+  const uint8_t r[] = {0x81, 0x07, 0xE5, 0x04};
+  Readiness out;
+  CHECK(decode_readiness(r, 4, out) && out.mil && out.monitors.size() == 8 && !out.monitors["evap"] && out.monitors["catalyst"]);
+  CHECK(!decode_readiness(r, 3, out));
+  CHECK(valid_vin("JTMS1M00000000001") && !valid_vin("JTMSIM00000000001") && !valid_vin("SHORT"));
+}
+
+static void transport() {
+  for (bool ext : {false, true}) {
+    Rig r(ext);
+    CHECK(r.obd.connect());
+    CHECK(r.obd.extended() == ext);
+    CHECK(r.obd.ecu() == (ext ? 0x18DAF110u : 0x7E8u));
+    CHECK(r.obd.supports(0x0D) && r.obd.supports(0xA6) && !r.obd.supports(0x5E));
+    CHECK(r.obd.vin() == "JTMS1M00000000001");  // three frames
+    r.bus.noise = true;                         // the rest of the car talking
+    CHECK(r.obd.vin() == "JTMS1M00000000001");
+    CHECK(near(r.obd.value(0x0F), 25));
+  }
+  Rig r;
+  r.obd.connect();
+  r.bus.drop_frame = 0;
+  CHECK(r.obd.vin() == "");  // never half a VIN
+  CHECK(r.obd.vin() == "JTMS1M00000000001");
+  r.bus.ecus[0].pending_first = 2;
+  CHECK(near(r.obd.value(0x0F), 25));  // waited as asked
+  r.bus.ecus[0].pending_first = 0;
+  const uint32_t t = r.bus.now;
+  CHECK(r.obd.read(0x5E).empty());
+  CHECK(r.bus.now - t < 50);  // "not supported" is an answer, no need to sit out the timeout
+  r.bus.plugged = false;
+  CHECK(!r.obd.connect());
+}
+
+// Whatever the code above asks for, nothing that could change the car goes out.
+static void read_only() {
+  Rig r;
+  r.obd.connect();
+  r.bus.sent.clear();
+  for (int mode = 0; mode < 256; mode++) {
+    if (mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 9) continue;
+    CHECK(r.obd.ask({static_cast<uint8_t>(mode)}).empty());
+    r.obd.ask({static_cast<uint8_t>(mode), 0x01}, r.obd.ecu());
+  }
+  CHECK(r.bus.sent.empty());
+}
+
+static void codes() {
+  Rig r;
+  r.obd.connect();
+  std::vector<std::string> list;
+  CHECK(r.obd.codes(3, list) && list.empty());
+  r.car.stored = {{0x03, 0x01}, {0x04, 0x20}, {0x01, 0x71}, {0x04, 0x42}};  // long answer
+  r.car.gearbox_stored = {{0x07, 0x00}, {0x03, 0x01}};
+  CHECK(r.obd.codes(3, list) && list.size() == 5);  // P0301 once
+  r.bus.ecus[1].mute = true;
+  CHECK(!r.obd.codes(3, list));  // the gearbox answered before, so this list has a hole in it
+  r.bus.ecus[1].mute = false;
+  r.bus.ecus[0].mute = true;
+  CHECK(!r.obd.codes(3, list));
+}
+
+static void a_drive() {
+  Rig r;
+  r.obd.connect();
+  Drive d(r.obd, r.env(), 12.61f);
+  r.drive(d, 60, 0);
+  CHECK(d.summary().size() == 1);  // no trip yet, only a check
+  r.drive(d, 600, 72);
+  const auto s = d.summary();
+  CHECK(s.size() == 2 && s[0].kind == 'c' && s[1].kind == 't');
+  const std::string &c = s[0].json, &t = s[1].json;
+  CHECK(has(c, "\"vin\":\"JTMS1M00000000001\",\"at\":\"2027-01-15T"));
+  CHECK(has(c, "\"battery_rest_v\":12.61,\"battery_run_v\":14.2"));
+  CHECK(has(c, "\"codes\":[]"));
+  CHECK(has(c, "\"evap\":false"));
+  CHECK(has(t, "\"duration_s\":660,\"distance_km\":12,\"idle_s\":60,\"max_kmh\":72"));
+  CHECK(d.summary()[0].id == s[0].id);  // a checkpoint and the final version are the same record
+  CHECK(r.events.empty());
+  r.drive(d, 30, 72);
+  r.drive(d, 1, 0);
+  CHECK(has(d.summary()[0].json, "\"odometer_km\":93857.8"));  // read again on stopping
+  CHECK(d.ran());
+  // The car goes silent: gaps, not frozen values, and no distance.
+  r.bus.ecus[0].mute = true;
+  CHECK(!d.tick(1, 14.2f));
+  CHECK(std::isnan(d.speed()));
+  CHECK(has(d.summary()[1].json, "\"distance_km\":12.6,"));
+}
+
+static void faults() {
+  Rig r;
+  r.car.stored = {{0x04, 0x42}};  // old news
+  r.obd.connect();
+  Drive d(r.obd, r.env(), NAN);
+  r.drive(d, 200, 50);
+  CHECK(r.events.empty());
+  r.car.stored.insert(r.car.stored.begin(), {0x03, 0x01});
+  r.drive(d, 150, 50);
+  CHECK(r.events.size() == 1);
+  if (!r.events.empty()) {
+    const std::string& e = r.events[0].json;
+    CHECK(has(e, "\"reason\":\"code\",\"detail\":\"P0301\""));
+    CHECK(has(e, "\"rows\":[[-120,50,1800,"));
+    CHECK(has(e, "],[60,50,"));
+    CHECK(has(e, "\"id\":\"" + r.events[0].id + "\""));
+  }
+  const std::string c = d.summary()[0].json;
+  CHECK(has(c, "{\"code\":\"P0301\",\"state\":\"stored\"") && has(c, "\"code\":\"P0442\""));
+  CHECK(has(c, "\"battery_rest_v\":null"));
+
+  // Cranking or a window motor dips for a moment; a dead alternator does not come back.
+  r.drive(d, 2, 50, 11.0f);
+  r.drive(d, 5, 50);
+  d.finish();
+  CHECK(r.events.size() == 1);
+  r.drive(d, 20, 50, 11.5f);
+  d.finish();
+  CHECK(r.events.size() == 2 && has(r.events[1].json, "\"reason\":\"voltage\""));
+  r.car.coolant = 120;
+  r.drive(d, 30, 50);
+  d.finish();
+  CHECK(r.events.size() == 3 && has(r.events[2].json, "\"reason\":\"overheat\",\"detail\":\"120 C\""));
+
+  // A code list that cannot be read is null, never "none".
+  Rig q;
+  q.car.refresh();
+  q.obd.connect();
+  q.bus.on_request = nullptr;
+  q.bus.ecus[0].answers.erase({3});
+  Drive e(q.obd, q.env(), NAN);
+  q.clock = 0;
+  for (int i = 0; i < 70; i++) e.tick(1, 14);
+  CHECK(has(e.summary()[0].json, "\"codes\":null"));
+}
+
+static void no_clock_no_vin() {
+  Rig r;
+  r.clock = 0;
+  r.obd.connect();
+  Drive d(r.obd, r.env(), NAN);
+  r.drive(d, 5, 10);
+  CHECK(has(d.summary()[0].json, "\"at\":null"));
+  Rig n;
+  n.car.vin = "";
+  n.obd.connect();
+  Drive x(n.obd, n.env(), NAN);
+  n.drive(x, 5, 10);
+  CHECK(x.summary().empty());
+  Drive y(n.obd, n.env(), NAN, "JTMS1M00000000002");
+  n.drive(y, 5, 10);
+  CHECK(has(y.summary()[0].json, "JTMS1M00000000002"));
+}
+
+static void engine_rules() {
+  EngineRules r;
+  CHECK(!may_ask(r, 12.6f) && may_ask(r, 14.1f) && !may_ask(r, NAN));
+  auto run = [&](EngineRules rules, bool answered, float rpm, float speed, float volts) {
+    EndWatch w(rules);
+    for (int i = 1; i <= 1000; i++) if (w.over(answered, rpm, speed, volts, 1)) return i;
+    return 0;
+  };
+  CHECK(run(r, false, NAN, NAN, 14.0f) == 10);  // silence
+  CHECK(run(r, true, 0, 0, 12.5f) == 30);       // key off, car still answering
+  CHECK(run(r, true, 0, 0, 14.1f) == 300);      // a hybrid at a light has five minutes; so has a charger
+  CHECK(run(r, true, 0, 60, 12.9f) == 0);       // a hybrid on battery
+  CHECK(run(r, true, 750, 0, 12.8f) == 0);      // idling with a lazy alternator
+  EngineRules bench;
+  bench.has_sense = false;
+  Backoff b;
+  b.reset();
+  float total = 0;
+  for (int i = 0; i < 3; i++) { b.failed(); total += b.wait_s; }
+  CHECK(total == 30);  // the car may still be starting up
+  for (int i = 0; i < 20; i++) b.failed();
+  CHECK(b.wait_s == 3600 && !b.ready(10) && b.ready(3600));
+
+  RestVolts v;
+  v.reset();
+  for (int i = 0; i < 100; i++) v.add(12.9f, 10);
+  CHECK(std::isnan(v.value()));  // still settling after the drive
+  for (int i = 0; i < 400; i++) v.add(12.5f, 10);
+  v.add(9.8f, 10);  // caught it cranking
+  CHECK(near(v.value(), 12.5));
+  CHECK(may_ask(bench, NAN) && run(bench, true, 0, 0, NAN) == 300);
+}
+
+static Record rec(const char* id, char kind = 'c', size_t pad = 0) {
+  return {kind, id, std::string("{\"id\":\"") + id + "\",\"pad\":\"" + std::string(pad, 'x') + "\"}"};
+}
+static void store() {
+  const std::string dir = temp_dir();
+  std::vector<std::string> sent;
+  {
+    Store s(dir);
+    CHECK(s.batch("t", sent).empty());
+    CHECK(s.put(rec("record-aaaa")) && s.put(rec("record-bbbb")) && s.put(rec("record-cccc")));
+  }
+  Store s(dir);  // after a restart
+  CHECK(s.count() == 3);
+  std::string body = s.batch("1.0", sent, 2);
+  CHECK(body == "{\"v\":1,\"fw\":\"1.0\",\"records\":[" + rec("record-aaaa").json + "," + rec("record-bbbb").json + "]}");
+  CHECK(s.settle(sent, "") == 0 && s.count() == 3);
+  CHECK(s.settle(sent, "{\"error\":\"record-aaaa\"}") == 0);  // not a list of results
+  CHECK(s.settle(sent, "{\"time\":\"x\",\"results\": [ { \"id\": \"record-bbbb\", \"status\":\"ok\"}]}") == 1);
+  CHECK(s.count() == 2);
+
+  // power fails mid-drive, and once more between queueing and cleaning up
+  CHECK(s.checkpoint({rec("drive-check"), rec("drive-trip", 't')}));
+  CHECK(s.checkpoint({rec("drive-check", 'c', 5), rec("drive-trip", 't')}));
+  CHECK(s.put(rec("drive-check", 'c', 5)));
+  Store again(dir);
+  CHECK(again.recover() == 1);
+  CHECK(again.count() == 4 && again.recover() == 0);
+
+  // stamped by a clock that ran fast
+  const std::string fast = temp_dir();
+  Store q(fast);
+  q.put({'c', "fast-clock", "{\"id\":\"fast-clock\",\"at\":\"2027-01-15T10:00:00Z\"}"});
+  CHECK(has(q.batch("t", sent, 20, 1800000000), "\"at\":\"2027-01-15T08:00:00Z\""));
+  CHECK(has(q.batch("t", sent, 20, 1900000000), "\"at\":\"2027-01-15T10:00:00Z\""));
+  CHECK(has(q.batch("t", sent), "T10:00:00Z"));
+
+  // half-written and damaged files do not get in the way
+  std::ofstream(dir + "/0000000099-c-halfhalf.json.tmp") << "{";
+  std::ofstream(dir + "/0000000000-c-damaged1.json") << "{\"id\":";
+  Store third(dir);
+  CHECK(third.count() == 5);
+  third.batch("t", sent);
+  CHECK(sent.size() == 4 && third.count() == 4);
+
+  // full: recordings go before anything else
+  const std::string small = temp_dir();
+  Store f(small, 3);
+  f.put(rec("first-check"));
+  f.put(rec("first-event", 'e', 100));
+  f.put(rec("second-check"));
+  f.put(rec("third-check"));
+  f.batch("t", sent);
+  CHECK((sent == std::vector<std::string>{"first-check", "second-check", "third-check"}));
+  f.put(rec("fourth-check"));
+  f.batch("t", sent);
+  CHECK(sent[0] == "second-check" && f.count() == 3);
+}
+
+// For the end-to-end test: one drive with a fault, queued in `dir`.
+static int demo(const std::string& dir, int64_t start, bool odometer) {
+  srandom(static_cast<unsigned>(start));
+  Rig r;
+  r.car.has_odometer = odometer;
+  r.clock = start;
+  r.obd.connect();
+  Store s(dir);
+  Env env = r.env();
+  env.new_id = [] { char x[40]; snprintf(x, sizeof x, "%08lx%08lx%08lx", random(), random(), random()); return std::string(x); };
+  env.emit = [&](Record e) { s.put(e); };
+  Drive d(r.obd, env, 12.5f);
+  r.drive(d, 60, 0);
+  r.drive(d, 600, 72);
+  r.car.stored = {{0x03, 0x01}};
+  r.drive(d, 230, 50);
+  r.drive(d, 10, 0);
+  d.finish();
+  for (const auto& x : d.summary()) s.put(x);
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  const std::string cmd = argc > 2 ? argv[1] : "";
+  if (cmd == "drive" && argc == 5) return demo(argv[2], atoll(argv[3]), argv[4][0] == '1');
+  if (cmd == "batch") {
+    std::vector<std::string> x;
+    printf("%s", Store(argv[2]).batch("host", x).c_str());
+    return 0;
+  }
+  if (cmd == "settle") {  // answer on stdin
+    Store s(argv[2]);
+    std::vector<std::string> x;
+    s.batch("host", x);
+    std::string answer;
+    for (int c; (c = getchar()) != EOF;) answer += static_cast<char>(c);
+    s.settle(x, answer);
+    printf("%zu", s.count());
+    return 0;
+  }
+  decoding();
+  transport();
+  read_only();
+  codes();
+  a_drive();
+  faults();
+  no_clock_no_vin();
+  engine_rules();
+  store();
+  printf("%d checks, %d failed\n", checks, failed);
+  return failed ? 1 : 0;
+}

@@ -18,6 +18,7 @@ jobs:
         with:
           node-version: 26
       - run: npm test
+      - run: firmware/host/run.sh
 
   image:
     # Publishes ghcr.io/<owner>/garageboy (amd64 + arm64) once tests pass:

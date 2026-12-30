@@ -79,7 +79,7 @@ It checks once a day, from `NOTIFY_HOUR` onward, and sends one message per perso
 
 ### OBD dongle
 
-A small dongle in the car's OBD-II port can keep GarageBoy up to date by itself. **The server side is finished; the hardware and its firmware are not built yet.** Until then `dev/sim-dongle.js` plays the part of a car and a dongle.
+A small dongle in the car's OBD-II port can keep GarageBoy up to date by itself. **The server side is finished. The [firmware](firmware/README.md) is written but has not been in a real car yet**; the [parts list](docs/obd-hardware.md) says what to buy. `dev/sim-dongle.js` plays the part of a car and a dongle until then.
 
 What it brings in:
 
@@ -104,7 +104,7 @@ Try it without hardware:
 node dev/sim-dongle.js --token gbd_... --trips 3 --odometer 58300 --fault misfire
 ```
 
-The other switches are listed at the top of that file. The wire format for the firmware is in [docs/obd-protocol.md](docs/obd-protocol.md).
+The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
 
 ### Home Assistant and other dashboards
 
@@ -308,7 +308,7 @@ npm test
 ```
 
 The backend is `server.js` plus `lib/` (Node's built-in `http` and `sqlite` modules). `dev/mock-idp.js`
-is a stand-in identity provider used by the tests, and `dev/sim-dongle.js` a stand-in car and OBD dongle. The front end
+is a stand-in identity provider used by the tests, and `dev/sim-dongle.js` a stand-in car and OBD dongle. `firmware/` is the dongle itself (C++, ESP-IDF); `firmware/host/run.sh` tests it on a PC. The front end
 is plain HTML, CSS and JavaScript in `public/`. Sprites are drawn in code in `public/sprites.js`.
 
 The font is [Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P), bundled under the
