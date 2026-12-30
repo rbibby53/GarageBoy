@@ -18,7 +18,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
+const VERSION = require('./package.json').version;
+const ADMIN_EDIT_PERMS = 'meter,log,schedule,glovebox'; // what an admin in edit mode may change on someone else's vehicle
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -241,6 +243,12 @@ function createApp(dbPath, config = {}) {
     db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 8;');
     db.exec('COMMIT');
   }
+  if (db.prepare('PRAGMA user_version').get().user_version < 9) {
+    db.exec('BEGIN');
+    // What admins did: every change made in someone else's garage, and every admin action.
+    db.exec('CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL); PRAGMA user_version = 9;');
+    db.exec('COMMIT');
+  }
 
   const q = (sql) => db.prepare(sql);
   const tx = (fn) => {
@@ -326,11 +334,29 @@ function createApp(dbPath, config = {}) {
       .get(sha256(token), Math.floor(Date.now() / 1000)) || null;
   }
 
+  // Settings for the whole instance, set by admins.
+  const instance = () => {
+    let s = {};
+    try { s = JSON.parse(q("SELECT value FROM meta WHERE key = 'instance'").get()?.value || '{}') || {}; } catch { /* keep defaults */ }
+    return {
+      unit: s.unit === 'km' ? 'km' : 'mi',
+      packs: { boats: s.packs?.boats !== false, offroad: s.packs?.offroad !== false },
+      share_perms: Array.isArray(s.share_perms) ? PERMS.filter((p) => s.share_perms.includes(p)) : permsOf(DEFAULT_PERMS),
+    };
+  };
+  const adminLog = (user, action) => {
+    q('INSERT INTO admin_log (at, who, action) VALUES (?,?,?)').run(new Date().toISOString(), user.email || user.name, action);
+    q('DELETE FROM admin_log WHERE id <= (SELECT MAX(id) FROM admin_log) - 500').run();
+    if (!config.quiet) console.log(`admin: ${user.email || user.name}: ${action}`);
+  };
+  const adminOnly = (user) => { if (!user.admin) throw new HttpError(403, 'admins only'); };
+
   const settingsOf = (user) => {
+    const packs = instance().packs;
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
     const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
-    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
+    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
@@ -343,7 +369,8 @@ function createApp(dbPath, config = {}) {
     // An admin may look at any vehicle, and change none they have not been given.
     if (!v && user.admin) {
       v = q('SELECT * FROM vehicles WHERE id = ?').get(id);
-      if (v) Object.assign(v, { role: 'admin', perms: '' });
+      if (v) Object.assign(v, { role: 'admin', perms: user.adminEdit ? ADMIN_EDIT_PERMS : '' });
+      if (v) user.adminOn = v; // so a change made here can be logged
     }
     if (!v) throw new HttpError(404, 'vehicle not found');
     if (need === true && v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
@@ -453,6 +480,7 @@ function createApp(dbPath, config = {}) {
       me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '', avatar: avatarOf(user), admin: !!user.admin },
       auth: { mode: oidc ? 'oidc' : 'none' },
       settings: settingsOf(user),
+      instance: instance(),
       trophies: extras.achievements(user, vehicles),
       features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
@@ -481,7 +509,7 @@ function createApp(dbPath, config = {}) {
   function kindFields(b) {
     const type = str(b.type, 'type') || 'car';
     if (!TYPES[type]) throw bad('unknown vehicle type');
-    const unit = str(b.unit, 'meter') || TYPES[type].unit;
+    const unit = str(b.unit, 'meter') || (TYPES[type].units.includes(instance().unit) ? instance().unit : TYPES[type].unit);
     if (!TYPES[type].units.includes(unit)) throw bad(`a ${TYPES[type].label.toLowerCase()} cannot be tracked that way`);
     return { type, unit };
   }
@@ -566,7 +594,10 @@ function createApp(dbPath, config = {}) {
     }],
     ['PUT', /^\/api\/me\/settings$/, (m, b, user) => {
       const s = settingsOf(user);
-      for (const k of Object.keys(s.dlc)) if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      for (const k of Object.keys(s.dlc)) {
+        if (b.dlc?.[k] === true && !instance().packs[k]) throw bad('that DLC pack is switched off on this server');
+        if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      }
       if (b.call_me != null) s.call_me = str(b.call_me, 'name', { max: 24 });
       if (b.notify && typeof b.notify === 'object') {
         if (b.notify.topic != null) {
@@ -629,7 +660,7 @@ function createApp(dbPath, config = {}) {
     ['POST', /^\/api\/vehicles\/(\d+)\/share$/, (m, b, user) => tx(() => {
       if (!oidc) throw bad('sharing needs sign-in (SSO) to be turned on');
       const v = vehicleFor(user, m[1], 'share');
-      const perms = grantable(v, b.perms, DEFAULT_PERMS);
+      const perms = grantable(v, b.perms, instance().share_perms.join(','));
       // Either someone picked from the directory (uid) or a typed email address.
       const picked = b.uid != null ? directory.resolve(b.uid) : null;
       const email = picked ? picked.email : str(b.email, 'email', { max: 200, required: true }).toLowerCase();
@@ -810,9 +841,11 @@ function createApp(dbPath, config = {}) {
     })],
     // ---- admin: look at everyone's garage, change nothing ----
     ['GET', /^\/api\/admin\/garages$/, (m, b, user) => {
-      if (!user.admin) throw new HttpError(403, 'admins only');
+      adminOnly(user);
       const today = due.today();
-      const people = q("SELECT * FROM users WHERE sub != 'local' ORDER BY name COLLATE NOCASE, id").all().map((u) => ({
+      const people = q("SELECT u.*, d.active AS d_active, d.in_group AS d_in FROM users u LEFT JOIN directory_users d ON d.uid = u.dir_uid AND u.dir_uid != '' WHERE u.sub != 'local' ORDER BY u.name COLLATE NOCASE, u.id").all().map((u) => ({
+        locked: u.d_active === 0 || u.d_in === 0, // authentik says they can no longer sign in
+        has_token: extras.hasToken(u),
         id: u.id, name: u.name, email: u.email, avatar: avatarOf(u), admin: !!u.admin, signed_in: !!q('SELECT 1 FROM sessions WHERE user_id = ? AND expires_at > ?').get(u.id, Math.floor(Date.now() / 1000)),
         vehicles: q("SELECT v.* FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? AND m.role = 'owner' ORDER BY v.id").all(u.id).map((row) => {
           const v = vehicleState({ ...row, role: 'admin', perms: '' }, today);
@@ -826,11 +859,103 @@ function createApp(dbPath, config = {}) {
       return { people };
     }],
     ['GET', /^\/api\/admin\/vehicles\/(\d+)$/, (m, b, user) => {
-      if (!user.admin) throw new HttpError(403, 'admins only');
+      adminOnly(user);
       const row = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
       if (!row) throw new HttpError(404, 'vehicle not found');
       if (!config.quiet) console.log(`admin view: ${user.email || user.name} opened vehicle ${row.id} (${row.name})`);
-      return { vehicle: vehicleState({ ...row, role: 'admin', perms: '' }, due.today()) };
+      return { vehicle: vehicleState({ ...row, role: 'admin', perms: user.adminEdit ? ADMIN_EDIT_PERMS : '' }, due.today()) };
+    }],
+    // Hand a vehicle to someone else, for when its owner has gone. The old owner stays on it as a member.
+    ['POST', /^\/api\/admin\/vehicles\/(\d+)\/owner$/, (m, b, user) => tx(() => {
+      adminOnly(user);
+      const v = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
+      if (!v) throw new HttpError(404, 'vehicle not found');
+      const to = q("SELECT * FROM users WHERE id = ? AND sub != 'local'").get(num(b.user_id, 'user', { required: true }));
+      if (!to) throw new HttpError(404, 'no such person');
+      const old = q("SELECT u.* FROM vehicle_members m JOIN users u ON u.id = m.user_id WHERE m.vehicle_id = ? AND m.role = 'owner'").get(v.id);
+      if (old?.id === to.id) throw bad('they already own it');
+      q("UPDATE vehicle_members SET role = 'member', perms = ? WHERE vehicle_id = ? AND role = 'owner'").run(DEFAULT_PERMS, v.id);
+      q("INSERT INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'owner') ON CONFLICT (vehicle_id, user_id) DO UPDATE SET role = 'owner'").run(v.id, to.id);
+      adminLog(user, `gave vehicle ${v.id} (${v.name}) to ${to.email || to.name}, from ${old ? old.email || old.name : 'nobody'}`);
+      return { ok: true };
+    })],
+    ['DELETE', /^\/api\/admin\/vehicles\/(\d+)$/, (m, b, user) => {
+      adminOnly(user);
+      const v = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
+      if (!v) throw new HttpError(404, 'vehicle not found');
+      const files = extras.attachmentIds('vehicle_id', v.id);
+      q('DELETE FROM vehicles WHERE id = ?').run(v.id);
+      extras.removeFiles(files);
+      adminLog(user, `deleted vehicle ${v.id} (${v.name})`);
+      return { ok: true };
+    }],
+    // Sign someone out everywhere and cancel their API token.
+    ['POST', /^\/api\/admin\/users\/(\d+)\/revoke$/, (m, b, user) => {
+      adminOnly(user);
+      const u = q("SELECT * FROM users WHERE id = ? AND sub != 'local'").get(m[1]);
+      if (!u) throw new HttpError(404, 'no such person');
+      const sessions = q('DELETE FROM sessions WHERE user_id = ?').run(u.id).changes;
+      const tokens = q('DELETE FROM api_tokens WHERE user_id = ?').run(u.id).changes;
+      adminLog(user, `signed out ${u.email || u.name} (${sessions} sessions, ${tokens} API tokens)`);
+      return { sessions: Number(sessions), tokens: Number(tokens) };
+    }],
+    // Remove a person. Their vehicles must be given away or deleted first, so nothing is lost by accident.
+    ['DELETE', /^\/api\/admin\/users\/(\d+)$/, (m, b, user) => {
+      adminOnly(user);
+      const u = q("SELECT * FROM users WHERE id = ? AND sub != 'local'").get(m[1]);
+      if (!u) throw new HttpError(404, 'no such person');
+      if (u.id === user.id) throw bad('you cannot delete yourself');
+      const owned = q("SELECT COUNT(*) AS n FROM vehicle_members WHERE user_id = ? AND role = 'owner'").get(u.id).n;
+      if (owned) throw bad(`give away or delete their ${owned === 1 ? 'vehicle' : owned + ' vehicles'} first`);
+      q('DELETE FROM users WHERE id = ?').run(u.id);
+      adminLog(user, `deleted ${u.email || u.name}`);
+      return { ok: true };
+    }],
+    ['GET', /^\/api\/admin\/system$/, (m, b, user) => {
+      adminOnly(user);
+      const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+      const backups = backupDir && fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.db')).map((f) => ({ name: f, at: fs.statSync(path.join(backupDir, f)).mtime.toISOString(), size: size(path.join(backupDir, f)) })).sort((a, z) => (a.at < z.at ? 1 : -1)) : [];
+      const meta = (k) => q('SELECT value FROM meta WHERE key = ?').get(k)?.value || null;
+      const count = (sql) => q(sql).get().n;
+      return {
+        version: VERSION, schema: SCHEMA_VERSION, node: process.version, uptime_s: Math.round(process.uptime()),
+        db_bytes: dbPath === ':memory:' ? 0 : size(dbPath), files_bytes: count('SELECT COALESCE(SUM(size), 0) AS n FROM attachments'),
+        people: count("SELECT COUNT(*) AS n FROM users WHERE sub != 'local'"), vehicles: count('SELECT COUNT(*) AS n FROM vehicles'), records: count('SELECT COUNT(*) AS n FROM service_logs'),
+        backups: { on: !!backupDir, keep: config.backupKeep ?? 14, count: backups.length, last: backups[0] || null },
+        directory: { enabled: directory.enabled, synced_at: meta('directory_synced'), error: directory.enabled ? meta('directory_error') : null },
+        reminders: extras.ntfyOn, admin_group: config.oidc?.adminGroup || null, allowed_group: config.oidc?.allowedGroup || null,
+        instance: instance(),
+        log: q('SELECT at, who, action FROM admin_log ORDER BY id DESC LIMIT 50').all(),
+      };
+    }],
+    ['POST', /^\/api\/admin\/backup$/, (m, b, user) => {
+      adminOnly(user);
+      if (!backupDir) throw bad('this database is in memory, so there is nothing to back up to');
+      const file = snapshot(due.today());
+      adminLog(user, `took a backup: ${path.basename(file)}`);
+      return { file: path.basename(file) };
+    }],
+    ['POST', /^\/api\/admin\/sync$/, async (m, b, user) => {
+      adminOnly(user);
+      if (!directory.enabled) throw bad('the authentik directory is not set up (AUTHENTIK_TOKEN)');
+      let r;
+      try { r = await directory.sync(); } catch (e) { throw new HttpError(502, e.message); }
+      adminLog(user, 'ran a directory sync');
+      return r || { ok: true };
+    }],
+    // Defaults for everyone on this server.
+    ['PUT', /^\/api\/admin\/settings$/, (m, b, user) => {
+      adminOnly(user);
+      const s = instance();
+      if (b.unit != null) { if (!['mi', 'km'].includes(b.unit)) throw bad('unit must be mi or km'); s.unit = b.unit; }
+      for (const k of Object.keys(s.packs)) if (typeof b.packs?.[k] === 'boolean') s.packs[k] = b.packs[k];
+      if (b.share_perms != null) {
+        if (!Array.isArray(b.share_perms) || b.share_perms.some((p) => !PERMS.includes(p))) throw bad(`permissions must be a list of: ${PERMS.join(', ')}`);
+        s.share_perms = PERMS.filter((p) => b.share_perms.includes(p));
+      }
+      q("INSERT OR REPLACE INTO meta (key, value) VALUES ('instance', ?)").run(JSON.stringify(s));
+      adminLog(user, `changed server defaults: ${JSON.stringify(s)}`);
+      return s;
     }],
     ...extras.routes,
     ...directory.routes,
@@ -1014,7 +1139,9 @@ function createApp(dbPath, config = {}) {
           requireJson(req);
           body = await readBody(req);
         }
+        if (user.admin && req.headers['x-admin-edit'] === '1') user.adminEdit = true;
         const out = await handler(m, body, user, req);
+        if (user.adminOn && user.adminEdit && method !== 'GET' && !pathname.startsWith('/api/admin/')) adminLog(user, `edit mode: ${method} ${pathname} on vehicle ${user.adminOn.id} (${user.adminOn.name})`);
         if (out && out.raw != null) {
           const safeName = out.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
           res.writeHead(200, {

@@ -278,3 +278,13 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .admin-bar { justify-content: space-between; background: var(--warn); color: var(--ink); padding: 2px 6px; margin-bottom: 4px; font-size: 0.8rem; }
 .admin-person { margin-bottom: 14px; }
 .admin-person h3 .badge { margin-left: 8px; }
+.admin-bar { gap: 6px; }
+.admin-bar > span { flex: 1; }
+.admin-bar.editing { background: var(--bad); color: var(--on-accent); }
+.admin-bar .btn { font-size: 0.7rem; padding: 2px 6px; }
+.give { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.give select { flex: 1; min-width: 0; }
+.rows.log li { flex-direction: column; align-items: flex-start; gap: 0; }
+.rows.sys li { flex-wrap: wrap; }
+.rows.sys li > span:first-child { flex: none; }
+.rows.sys li > .hint { flex: 1; text-align: right; min-width: 0; overflow-wrap: anywhere; }

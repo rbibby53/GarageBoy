@@ -212,10 +212,28 @@ What to know:
 Set `OIDC_ADMIN_GROUP` to an authentik group and its members get an ADMIN item on the main menu.
 
 - It lists every person who has signed in, with the vehicles they own: odometer, HP, overdue and due-soon counts, last job, and who each is shared with.
-- LOOK opens any vehicle with every screen visible and every control off. Admin status grants no write access: the server refuses changes to a vehicle an admin has not been given a share on.
+- LOOK opens any vehicle with every screen visible and every control off.
 - Admin status is read from the groups claim at sign-in, so adding or removing someone takes effect the next time they sign in.
-- Each vehicle an admin opens is written to the container log.
 - Not available without SSO.
+
+What an admin can do from there:
+
+| Action | Where | What it does |
+|---|---|---|
+| GIVE TO | on a vehicle | Makes someone else the owner, for when the owner has left. The old owner stays on it as a member. |
+| DELETE | on a vehicle | Deletes the vehicle, its records and its attachments. |
+| SIGN OUT | on a person | Ends all their sessions and cancels their API token. They can sign in again unless authentik stops them. |
+| DELETE PERSON | on a person | Removes the account. Refused while they still own a vehicle: give it away or delete it first. Records they logged on other vehicles stay, without a name. If authentik still lets them in, signing in creates a fresh, empty account. |
+| EDIT | while looking at a vehicle | Edit mode, off until switched on. Lets the admin change readings, fuel, service records, the schedule and the glovebox on that vehicle. Not its details, sharing or ownership. |
+| SYSTEM | bottom of the list | Version, sizes, last backup (BACKUP NOW), last directory sync (SYNC NOW), reminders, groups, the defaults below, and the admin log. |
+
+Defaults for everyone, under SYSTEM:
+
+- **New vehicles track in** miles or kilometres. Only the starting choice; each vehicle can still pick.
+- **New shares start as** one of the sharing presets.
+- **Offer the boat / off-road pack.** Switching one off hides it for everyone; vehicles already added stay.
+
+The admin log records every action above and every change made in edit mode, with who and when (the newest 500 are kept, the newest 50 shown). The same lines go to the container log, along with each vehicle an admin opens. People marked LOCKED OUT are ones the authentik directory says can no longer sign in.
 
 ## Releases
 

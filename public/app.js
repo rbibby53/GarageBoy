@@ -84,10 +84,12 @@
   const vehicle = () => S.inspect || S.state?.vehicles.find((v) => v.id === S.vid) || null;
   const sso = () => S.state?.auth.mode === 'oidc';
 
+  // An admin who has switched edit mode on, while looking at someone else's vehicle.
+  const adminHeader = () => (S.inspect && S.adminEdit ? { 'X-Admin-Edit': '1' } : {});
   async function api(method, url, body) {
     const res = await fetch(url, {
       method,
-      headers: method === 'GET' || method === 'DELETE' ? {} : { 'Content-Type': 'application/json' },
+      headers: { ...(method === 'GET' || method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }), ...adminHeader() },
       body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
@@ -98,6 +100,8 @@
 
   async function load() {
     S.state = await api('GET', '/api/state');
+    if (S.inspect) S.inspect = await api('GET', `/api/admin/vehicles/${S.inspect.id}`).then((d) => d.vehicle, () => null);
+    S.adminData = null; S.sys = null; // the admin screens are fetched again when next shown
     // Announce trophies earned since this browser last looked (not on the very first load).
     const key = 'trophies:' + S.state.me.id, seen = LS.get(key, null);
     const fresh = seen ? S.state.trophies.filter((t) => t.earned && !seen.includes(t.id)) : [];
@@ -136,7 +140,7 @@
     let ok = 0;
     for (const f of files) {
       if (!ATTACH.includes(f.type)) { snd.bad(); toast(`${f.name}: PHOTOS AND PDFS ONLY`); continue; }
-      const res = await fetch(`/api/logs/${logId}/attachments`, { method: 'POST', headers: { 'Content-Type': f.type, 'X-Filename': encodeURIComponent(f.name) }, body: f }).catch(() => null);
+      const res = await fetch(`/api/logs/${logId}/attachments`, { method: 'POST', headers: { 'Content-Type': f.type, 'X-Filename': encodeURIComponent(f.name), ...adminHeader() }, body: f }).catch(() => null);
       if (res?.ok) ok++;
       else { snd.bad(); toast((res && (await res.json().catch(() => ({}))).error) || 'UPLOAD FAILED'); }
     }
@@ -317,8 +321,9 @@
     if (gus.lock) return;
     if (S.inspect && S.view === 'home') {
       const x = S.inspect, bad = x.schedule.filter((s) => s.status === 'overdue').length;
-      return say({ key: 'admin:' + x.id, face: bad ? 'worried' : 'idle', text: `Admin view. This is ${ownerFirst(x) || 'someone'}'s ${x.name}: ${bad ? plural(bad, 'job') + ' overdue' : 'nothing overdue'}. Look all you like, but the tools stay on the wall.` });
+      return say({ key: 'admin:' + x.id, face: bad ? 'worried' : 'idle', text: `Admin view. This is ${ownerFirst(x) || 'someone'}'s ${x.name}: ${bad ? plural(bad, 'job') + ' overdue' : 'nothing overdue'}. ${S.adminEdit ? 'Edit mode is on. Whatever you change goes in the log with your name on it.' : 'Look all you like, but the tools stay on the wall.'}` });
     }
+    if (S.view === 'admin-system') return say({ key: 'view:admin-system', text: 'The back office. Backups, the directory, and the house rules for everyone.' });
     if (S.view === 'admin') return say({ key: 'view:admin', text: 'Every garage in the shop. Pick a ride to look it over. Looking only.' });
     if (S.view === 'look') {
       const text = S.lookLine || G.pick(S.state.me.avatar ? G.LOOK.again : G.LOOK.intro, S.state.today);
@@ -483,9 +488,12 @@
         h('button', { type: 'button', class: 'btn mini', text: '<', 'aria-label': 'Previous vehicle', onclick: step(-1) }),
         h('button', { type: 'button', class: 'btn mini', text: '>', 'aria-label': 'Next vehicle', onclick: step(1) }))
       : null;
-    const exitAdmin = () => { S.inspect = null; gus.key = null; go('admin'); };
+    const exitAdmin = () => { S.inspect = null; S.adminEdit = false; gus.key = null; go('admin'); };
+    const setEdit = async (on) => { S.adminEdit = on; gus.key = null; await act(() => {}); };
     box.replaceChildren(...[
-      S.inspect ? h('div', { class: 'hud-row admin-bar' }, h('span', { text: 'ADMIN VIEW: LOOK ONLY' }), h('button', { type: 'button', class: 'btn mini', text: 'EXIT', onclick: exitAdmin })) : null,
+      S.inspect ? h('div', { class: 'hud-row admin-bar' + (S.adminEdit ? ' editing' : '') }, h('span', { text: S.adminEdit ? 'ADMIN EDIT MODE: LOGGED' : 'ADMIN VIEW: LOOK ONLY' }),
+        S.adminEdit ? h('button', { type: 'button', class: 'btn mini', text: 'LOCK', onclick: () => setEdit(false) }) : dangerBtn('EDIT', () => setEdit(true)),
+        h('button', { type: 'button', class: 'btn mini', text: 'EXIT', onclick: exitAdmin })) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` }), meBtn),
       sub && sub.toUpperCase() !== v.name.toUpperCase() || ownerFirst(v) ? h('div', { class: 'hud-sub', text: [ownerFirst(v) ? `${ownerFirst(v)}'S` : '', sub].filter(Boolean).join(' ') }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
@@ -573,9 +581,54 @@
   }
 
   const views = {
+    // Admins: the server itself, and the defaults everyone gets.
+    'admin-system'() {
+      if (!S.sys && !S.sysBusy) {
+        S.sysBusy = true;
+        api('GET', '/api/admin/system').then((d) => { S.sys = d; }).catch((e) => { S.sys = { error: e.message }; })
+          .finally(() => { S.sysBusy = false; if (S.view === 'admin-system') render(); });
+      }
+      const d = S.sys;
+      if (!d) return h('div', {}, head('ADMIN: SYSTEM', 'admin'), h('p', { class: 'hint', text: 'LOADING...' }));
+      if (d.error) return h('div', {}, head('ADMIN: SYSTEM', 'admin'), h('p', { class: 'notice', text: d.error.toUpperCase() }));
+      const mb = (n) => (n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`);
+      const when = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() : 'NEVER');
+      const row = (k, v, extra) => h('li', {}, h('span', { text: k }), h('span', { class: 'hint', text: v }), extra || null);
+      const run = async (fn, done) => { try { const r = await fn(); S.sys = null; snd.ok(); toast(done(r)); await load(); render(); } catch (e) { snd.bad(); toast(e.message); } };
+      const unit = h('select', { 'aria-label': 'Default distance unit' }, [['mi', 'MILES'], ['km', 'KILOMETRES']].map(([k, t]) => h('option', { value: k, text: t, selected: d.instance.unit === k })));
+      const preset = h('select', { 'aria-label': 'Default sharing level' }, PRESETS.map(([name, p]) => h('option', { value: p.join(','), text: name, selected: presetName(d.instance.share_perms) === name })),
+        presetName(d.instance.share_perms) === 'CUSTOM' ? h('option', { value: d.instance.share_perms.join(','), text: 'CUSTOM', selected: true }) : null);
+      const pack = (k, label) => h('label', { class: 'check' }, h('input', { type: 'checkbox', name: k, checked: d.instance.packs[k] }), h('span', { text: label }));
+      const boats = pack('boats', 'OFFER THE BOAT PACK'), offroad = pack('offroad', 'OFFER THE OFF-ROAD PACK');
+      const save = () => run(() => api('PUT', '/api/admin/settings', {
+        unit: unit.value, share_perms: preset.value.split(',').filter(Boolean),
+        packs: { boats: boats.querySelector('input').checked, offroad: offroad.querySelector('input').checked },
+      }), () => 'SERVER DEFAULTS SAVED');
+      return h('div', {}, head('ADMIN: SYSTEM', 'admin'),
+        h('ul', { class: 'rows sys' },
+          row('GARAGEBOY', `${d.version} / SCHEMA ${d.schema} / NODE ${d.node.replace('v', '')}`),
+          row('IN THE GARAGE', `${plural(d.people, 'PERSON').replace('PERSONs', 'PEOPLE')}, ${plural(d.vehicles, 'VEHICLE').replace('VEHICLEs', 'VEHICLES')}, ${plural(d.records, 'RECORD').replace('RECORDs', 'RECORDS')}`),
+          row('DATABASE', `${mb(d.db_bytes)} + ${mb(d.files_bytes)} OF FILES`),
+          row('BACKUPS', !d.backups.on ? 'OFF (IN MEMORY)' : `${d.backups.count} KEPT${d.backups.keep ? '' : ', DAILY OFF'} / LAST ${when(d.backups.last?.at)}`,
+            d.backups.on ? h('button', { type: 'button', class: 'btn mini', text: 'BACKUP NOW', onclick: () => run(() => api('POST', '/api/admin/backup'), (r) => `SAVED ${r.file}`) }) : null),
+          row('DIRECTORY', !d.directory.enabled ? 'OFF (NO AUTHENTIK_TOKEN)' : d.directory.error ? `FAILED: ${d.directory.error}`.toUpperCase() : `SYNCED ${when(d.directory.synced_at)}`,
+            d.directory.enabled ? h('button', { type: 'button', class: 'btn mini', text: 'SYNC NOW', onclick: () => run(() => api('POST', '/api/admin/sync'), () => 'DIRECTORY SYNCED') }) : null),
+          row('REMINDERS', d.reminders ? 'NTFY IS SET UP' : 'OFF (NO NTFY_URL)'),
+          row('GROUPS', `SIGN-IN: ${(d.allowed_group || 'ANYONE').toUpperCase()} / ADMIN: ${(d.admin_group || 'NONE').toUpperCase()}`)),
+        h('h3', { text: 'DEFAULTS FOR EVERYONE' }),
+        h('div', { class: 'form' },
+          field('NEW VEHICLES TRACK IN', unit, 'ONLY THE STARTING CHOICE. EACH VEHICLE CAN STILL PICK.'),
+          field('NEW SHARES START AS', preset),
+          boats, offroad,
+          h('p', { class: 'hint', text: 'SWITCHING A PACK OFF HIDES IT FOR EVERYONE. VEHICLES ALREADY ADDED STAY.' }),
+          h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: 'SAVE DEFAULTS', onclick: save }))),
+        h('h3', { text: 'ADMIN LOG' }),
+        d.log.length ? h('ul', { class: 'rows log' }, d.log.map((l) => h('li', {}, h('span', { text: l.action }), h('span', { class: 'hint', text: `${when(l.at)} ${l.who}` }))))
+          : h('p', { class: 'hint', text: 'NOTHING YET. ADMIN ACTIONS AND EDIT-MODE CHANGES SHOW UP HERE.' }));
+    },
     // Admins: every person's garage, to look at.
     admin() {
-      S.inspect = null;
+      S.inspect = null; S.adminEdit = false;
       if (!S.adminData && !S.adminBusy) {
         S.adminBusy = true;
         api('GET', '/api/admin/garages').then((d) => { S.adminData = d; }).catch((e) => { S.adminData = { people: [], error: e.message }; })
@@ -591,21 +644,35 @@
         } catch (e) { snd.bad(); toast(e.message); }
       };
       const cars = d ? d.people.reduce((n, p) => n + p.vehicles.length, 0) : 0;
+      const adminDo = async (fn, done) => { if (await act(fn)) { snd.ok(); toast(done); } };
+      // Hand a vehicle to someone else: for when its owner has left.
+      const giveTo = (p, x) => {
+        const others = d.people.filter((o) => o.id !== p.id && !o.locked);
+        if (!others.length) return null;
+        const sel = h('select', { 'aria-label': `New owner for ${x.name}` }, others.map((o) => h('option', { value: o.id, text: o.name.toUpperCase() })));
+        return h('div', { class: 'give' }, h('span', { class: 'hint', text: 'GIVE TO' }), sel,
+          dangerBtn('GIVE', () => adminDo(() => api('POST', `/api/admin/vehicles/${x.id}/owner`, { user_id: Number(sel.value) }), `${x.name} NOW BELONGS TO ${sel.selectedOptions[0].text}`)));
+      };
       return h('div', {}, head('ADMIN: ALL GARAGES'),
         ...(!d ? [h('p', { class: 'hint', text: 'LOADING...' })] : [
           d.error ? h('p', { class: 'notice', text: d.error.toUpperCase() }) : h('p', { class: 'hint', text: `${plural(d.people.length, 'PERSON').replace('PERSONs', 'PEOPLE')}, ${plural(cars, 'VEHICLE').replace('VEHICLEs', 'VEHICLES')}. YOU CAN LOOK AT ANY OF THEM AND CHANGE NONE.` }),
           ...d.people.map((p) => h('section', { class: 'admin-person' },
-            h('h3', {}, faceOf(p.avatar, p.name), p.name.toUpperCase(), p.admin ? h('span', { class: 'badge', text: 'ADMIN' }) : null),
-            p.email ? h('div', { class: 'hint', text: p.email }) : null,
+            h('h3', {}, faceOf(p.avatar, p.name), p.name.toUpperCase(), p.admin ? h('span', { class: 'badge', text: 'ADMIN' }) : null, p.locked ? h('span', { class: 'badge bad', text: 'LOCKED OUT' }) : null),
+            h('div', { class: 'hint', text: [p.email, p.signed_in ? 'SIGNED IN' : 'NOT SIGNED IN', p.has_token ? 'HAS API TOKEN' : null].filter(Boolean).join(' / ') }),
+            h('div', { class: 'card-actions' },
+              p.signed_in || p.has_token ? dangerBtn('SIGN OUT', () => adminDo(() => api('POST', `/api/admin/users/${p.id}/revoke`), `${p.name.toUpperCase()} SIGNED OUT EVERYWHERE`)) : null,
+              p.id === S.state.me.id ? null : dangerBtn('DELETE PERSON', () => adminDo(() => api('DELETE', `/api/admin/users/${p.id}`), `${p.name.toUpperCase()} DELETED`))),
             p.vehicles.length
               ? h('ul', { class: 'cards' }, p.vehicles.map((x) => h('li', { class: 'card' },
                 h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, thumb(x), ' ' + x.name),
                   x.overdue ? h('span', { class: 'badge bad', text: `${x.overdue} OVERDUE` }) : x.soon ? h('span', { class: 'badge warn', text: `${x.soon} SOON` }) : h('span', { class: 'badge ok', text: 'OK' })),
                 h('div', { class: 'card-meta', text: [[x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} ${unitOf(x).U}` : null, `HP ${x.hp}`, x.last_log ? 'LAST JOB ' + fdate(x.last_log) : 'NO JOBS LOGGED'].filter(Boolean).join(' / ') }),
                 x.shared_with.length ? h('div', { class: 'card-meta', text: 'SHARED WITH ' + x.shared_with.join(', ').toUpperCase() }) : null,
-                h('div', { class: 'card-actions' }, h('button', { type: 'button', class: 'btn', text: 'LOOK', 'aria-label': `Look at ${p.name}'s ${x.name}`, onclick: () => open(x) })))))
+                h('div', { class: 'card-actions' }, h('button', { type: 'button', class: 'btn', text: 'LOOK', 'aria-label': `Look at ${p.name}'s ${x.name}`, onclick: () => open(x) }),
+                  dangerBtn('DELETE', () => adminDo(() => api('DELETE', `/api/admin/vehicles/${x.id}`), `${x.name} DELETED`))),
+                giveTo(p, x))))
               : h('p', { class: 'hint', text: 'NO VEHICLES OF THEIR OWN.' }))),
-          h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn', text: 'REFRESH', onclick: () => { S.adminData = null; render(); } })),
+          h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: 'SYSTEM', onclick: () => go('admin-system') }), h('button', { type: 'button', class: 'btn', text: 'REFRESH', onclick: () => { S.adminData = null; render(); } })),
         ]));
     },
     // The character creator. Shown once to a new player, and from OPTIONS after that.
@@ -892,7 +959,7 @@
       const sync = (typeChanged) => {
         const t = x ? x.type : typeSel.value;
         if (!x) {
-          if (typeChanged) unitSel.replaceChildren(...st.types[t].units.map((k) => h('option', { value: k, text: UNIT_NAMES[k] })));
+          if (typeChanged) unitSel.replaceChildren(...st.types[t].units.map((k) => h('option', { value: k, text: UNIT_NAMES[k], selected: k === st.instance.unit })));
           typeField.hidden = types.length < 2;
           unitField.hidden = st.types[t].units.length < 2;
           odoLabel.textContent = unitSel.value === 'hr' ? 'ENGINE HOURS' : 'ODOMETER';
@@ -966,7 +1033,7 @@
       // Sharing (needs sign-in). Each person gets their own set of permissions; only the owner can delete or hand the vehicle over.
       let share = null;
       if (x && sso() && can(x, 'share')) {
-        const preset = h('select', { 'aria-label': 'What a new person may do' }, PRESETS.map(([name, p]) => h('option', { value: p.join(','), text: `${name}${p.length ? '' : ' (LOOK, NOT TOUCH)'}` })));
+        const preset = h('select', { 'aria-label': 'What a new person may do' }, PRESETS.map(([name, p]) => h('option', { value: p.join(','), text: `${name}${p.length ? '' : ' (LOOK, NOT TOUCH)'}`, selected: presetName(S.state.instance.share_perms) === name })));
         S.sharePerms = () => preset.value.split(',').filter((p) => p && can(x, p));
         // One switch per permission. You cannot hand out, or take away, what you do not hold yourself.
         const chips = (perms, target, locked) => h('div', { class: 'perms', role: 'group', 'aria-label': 'Permissions' }, Object.keys(PERM_LABEL).map((p) => {
@@ -1132,7 +1199,7 @@
           st.features.api_token ? dangerBtn('REVOKE', async () => { S.token = null; await act(() => api('DELETE', '/api/me/token')); }) : null,
         ),
         h('h3', { text: 'DLC PACKS' }),
-        h('ul', { class: 'cards' }, packs.map((p) => {
+        h('ul', { class: 'cards' }, packs.filter((p) => st.instance.packs[p.key]).map((p) => {
           const on = st.settings.dlc[p.key];
           return h('li', { class: 'card' + (on ? ' active' : '') },
             h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: p.name }),
@@ -1153,8 +1220,8 @@
 
   function render() {
     if (!S.state) return;
-    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'admin'].includes(S.view);
-    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look'].includes(S.view)) S.inspect = null; // those screens are about you
+    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'admin', 'admin-system'].includes(S.view);
+    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
     // A new player makes their sprite first (LATER puts it off until the next visit).
     let later = false;
     try { later = sessionStorage.getItem('gb.lookLater') === '1'; } catch { /* ignore */ }
