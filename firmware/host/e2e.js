@@ -25,8 +25,9 @@ const { createApp } = require('../../server');
       assert.equal(res.status, 200, text);
       return { left: Number(run(['settle', dir], answer ? text : '')), results: JSON.parse(text).results };
     };
+    const start = String(Math.floor(Date.now() / 1000) - 3600);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gbe2e-'));
-    run(['drive', dir, String(Math.floor(Date.now() / 1000) - 3600), '1']);
+    run(['drive', dir, start, '1']);
     let out = await upload(dir, false); // the answer never arrives
     assert.deepEqual([out.left, ...out.results.map((r) => r.status + (r.error || ''))], [3, 'ok', 'ok', 'ok']);
     out = await upload(dir);
@@ -45,7 +46,7 @@ const { createApp } = require('../../server');
     // A 2013 RAV4, answering with frames captured from 2014 and 2015 cars.
     await call('POST', '/api/vehicles', { name: 'RAV4', year: 2013, vin: '2T3DFREV0DW000001' });
     const own = fs.mkdtempSync(path.join(os.tmpdir(), 'gbe2e-'));
-    run(['drive', own, String(Math.floor(Date.now() / 1000) - 3600), 't']);
+    run(['drive', own, start, 't']);
     out = await upload(own);
     assert.equal(out.left, 0);
     assert.ok(out.results.every((r) => r.status === 'ok' || r.status === 'ignored'), JSON.stringify(out.results));

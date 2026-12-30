@@ -351,7 +351,7 @@ static void store() {
 
 // For the end-to-end test: one drive with a fault, queued in `dir`.
 static int demo(const std::string& dir, int64_t start, char kind) {
-  srandom(static_cast<unsigned>(start));
+  srandom(static_cast<unsigned>(start) * 31 + static_cast<unsigned>(kind));  // two cars started in the same second must not share ids
   Rig r;
   r.car.has_odometer = kind != '0';
   if (kind == 't') r.car.make_rav4();
