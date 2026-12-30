@@ -3,6 +3,7 @@
 // With the 12 V divider (`set sense on`): asleep, waking every 10 s for a look at the battery voltage.
 // Only when that says the engine is running does anything go out on the car's bus.
 // Without it (on the bench, on USB power): never sleeps, and asks the car every 10 s.
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -145,7 +146,11 @@ static void scan() {
       gb::Extras x;
       maker.probe(car, known_as);
       printf("Beyond the standard:\n");
-      for (const auto& i : *items) printf("  %s: %s\n", i.name, maker.read(car, i.what, x) ? "yes" : "no");
+      for (int e = 0; e < static_cast<int>(gb::Extra::kCount); e++) {
+        const auto what = static_cast<gb::Extra>(e);
+        if (std::any_of(items->begin(), items->end(), [&](const gb::ExtraItem& i) { return i.what == what; }))
+          printf("  %s: %s\n", gb::extra_name(what), maker.read(car, what, x) ? "yes" : "no");
+      }
       if (maker.has(gb::Extra::kOdometer)) printf("Odometer %.0f km = %.0f miles. COMPARE IT WITH THE DASH.\n", x.odometer_km, x.odometer_km / 1.609344);
       if (maker.has(gb::Extra::kTank)) printf("Tank %.1f l = %.1f gal\n", x.tank_l, x.tank_l / 3.785412f);
       if (maker.has(gb::Extra::kGearboxTemp)) printf("Transmission fluid %.0f C\n", x.gearbox_c);
@@ -170,11 +175,11 @@ static void sweep() {
     if (!units) printf("Nothing beyond the standard is known for this car.\n");
     else for (const auto& u : *units) {
       printf("%s\n", u.name);
-      for (uint8_t id : u.ids) {
+      for (uint16_t id : u.ids) {
         esp_task_wdt_reset();
-        const auto r = car.ask({0x21, id}, u.unit);
+        const auto r = car.ask(gb::maker_request(u.service, id), u.unit);
         if (r.empty()) continue;
-        printf("  21%02X:", id);
+        printf("  %02X %0*X:", u.service, u.service == 0x22 ? 4 : 2, id);
         for (uint8_t b : r[0].data) printf(" %02X", b);
         printf("\n");
       }

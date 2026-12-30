@@ -89,9 +89,13 @@ Rules for the dongle:
 2. On no answer, or any status other than 200, keep everything and try again later. `401` means the key was revoked.
 3. `time` can set the clock if NTP is not available.
 
-## Toyota RAV4, 2013 to 2018
+## Readings beyond the standard
 
-Read with service `21`, which can only read. The requests and scalings come from the community database [OBDb/Toyota-RAV4](https://github.com/OBDb/Toyota-RAV4) (CC BY-SA 4.0). `d` is the answer after `61` and the identifier.
+For the cars below the dongle asks more than the standard offers, with services `21` and `22`, which can only read. It recognises the car by VIN, tries each request and uses only those that give a believable answer. **Other cars are never asked**, and brake, steering, airbag and driver-assistance units are left alone in all of them.
+
+Requests and scalings come from the community database [OBDb](https://github.com/OBDb): [Toyota-RAV4](https://github.com/OBDb/Toyota-RAV4), [Hyundai-Sonata](https://github.com/OBDb/Hyundai-Sonata), [Infiniti-QX60](https://github.com/OBDb/Infiniti-QX60) and [Buick-Enclave](https://github.com/OBDb/Buick-Enclave) (CC BY-SA 4.0). `d` is the answer after the service and identifier. "Captured from" is the model year of the cars whose answers are in the database.
+
+### Toyota RAV4, 2013 to 2018
 
 | Reading | Ask | Answers | Request | Value | Captured from |
 |---|---|---|---|---|---|
@@ -103,7 +107,38 @@ Read with service `21`, which can only read. The requests and scalings come from
 | Misfires, cylinder 1 to 4 | `7E0` | `7E8` | `21 45` | `d3`..`d6` | 2014, 2015, 2017, always 0 |
 | Since oil reminder reset | `7C0` | `7C8` | `21 41` | `d0 * 100` miles | 2017 only |
 
-**Nobody has published these for a 2013 car.** The dongle tries each one and uses only those that give a believable answer. Other cars are never asked. The brake unit is left alone.
+Nobody has published these for a 2013.
+
+### Hyundai Sonata, 2015 to 2017, not the hybrid
+
+| Reading | Ask | Answers | Request | Value | Captured from |
+|---|---|---|---|---|---|
+| Fuel in tank | `7C6` | `7CE` | `22 B002` | `d4 / 2` l | 2015, 2016, 2017 |
+| Transmission fluid | `7E1` | `7E9` | `21 A0` | `d13 - 40` C | 2015, 2016 |
+| Engine oil | `7E0` | `7E8` | `22 E001` | `d34 * 0.75 - 48` C | 2015, 2016, 2017 |
+| Tire pressures | `7D6` | `7DE` | `21 06` | `d4 d12 d20 d28`, each `/ 5` psi | 2015, 2016, 2017 |
+
+The odometer field in `22 B002` stays empty on these years, so GarageBoy asks for the dash reading once and counts from there.
+
+### Infiniti QX60, 2014 to 2020
+
+| Reading | Ask | Answers | Request | Value | Captured from |
+|---|---|---|---|---|---|
+| Odometer | `743` | `763` | `21 01` | `d7 d8 d9`, km | 2014 |
+| Tire pressures | `743` | `763` | `22 0E25` to `0E28` | `d0 / 4` psi each | 2023 and later; a 2014 refused |
+
+The CVT fluid temperature is known too, but only answers after switching the gearbox computer to another diagnostic mode. The dongle does not do that.
+
+### Buick Enclave, 2010 to 2017, and Silverado 2500HD / 3500 diesel, 2006 and 2007 (old body)
+
+| Reading | Ask | Answers | Request | Value | Captured from |
+|---|---|---|---|---|---|
+| Transmission fluid | `7E2`, `7E1` or `7E0` | 8 higher | `22 1940` | `d0 - 40` C | nobody |
+| Engine oil, Enclave only | `7E0` | `7E8` | `22 1154` | `d0 - 40` C | nobody |
+
+These are listed for General Motors in general. The diesel's fuel use per trip is left out: the estimate from airflow is only right for petrol engines.
+
+The 2006 truck has two diagnostic networks, CAN and the older J1850 VPW. The dongle speaks only CAN. Owners say the LBZ engine (8th VIN character `D`) answers scan tools on CAN; that is not confirmed for the LLY (`2`).
 
 ## Not verified yet
 

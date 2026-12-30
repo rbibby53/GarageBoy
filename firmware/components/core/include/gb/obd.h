@@ -35,10 +35,12 @@ struct Reply {
 struct Unit {
   uint32_t reply_id = 0;  // 0: all of them
   int address = -1;
+  uint32_t request_id = 0;  // where to ask; 0: 8 below the answer, as the standard has it
 };
 
 struct Readiness {
   bool mil = false;
+  bool diesel = false;
   std::map<std::string, bool> monitors;  // only the ones this car has; true = finished
 };
 
@@ -77,7 +79,7 @@ class ObdClient {
 
  private:
   bool send_single(uint32_t id, const Bytes& payload, int address);
-  uint32_t request_id(uint32_t reply_id) const;
+  uint32_t request_id(uint32_t reply_id, const Unit& unit) const;
   bool is_reply(const Frame& f) const;
 
   CanBus& bus_;

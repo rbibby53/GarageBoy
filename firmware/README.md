@@ -47,7 +47,7 @@ upload
 |---|---|
 | `status` | Settings (never the password or key), records waiting, clock, battery |
 | `scan` | What the car supports, its VIN and codes |
-| `sweep` | Toyota RAV4 2013 to 2018: print the raw answer to every known maker-specific request |
+| `sweep` | For the cars below: print the raw answer to every known maker-specific request |
 | `upload` | Join Wi-Fi, check the key, send what is waiting |
 | `set vin <vin>` | For a car that does not report its VIN |
 | `volts <reading>` | Calibrate the 12 V reading against a multimeter |
@@ -62,7 +62,7 @@ The Wi-Fi password and key are stored unencrypted on the chip. Anyone who takes 
 - **It only reads.** The code refuses to send any request that could change the car, clearing codes included. It listens for the bus speed before it transmits.
 - **Asleep when parked** (`sense on`). It looks at the battery voltage every 10 seconds and leaves the car's bus alone until that says the engine is running, 13.2 V. If the voltage is up but the car is not running, a battery charger for instance, it asks less and less often, down to once an hour.
 - **While driving**: speed, rpm, load, throttle and airflow every second; temperatures and fuel trims every 10; odometer, codes, readiness and fuel level every minute.
-- **2013 to 2018 Toyota RAV4**: also the odometer, fuel in the tank, tire pressures, transmission fluid and engine oil temperature, and misfires per cylinder, where the car answers. See [the table](../docs/obd-protocol.md#toyota-rav4-2013-to-2018).
+- **More from some cars**, such as tire pressures, fuel in the tank, transmission fluid temperature or the odometer, where the car answers: Toyota RAV4 2013 to 2018, Hyundai Sonata 2015 to 2017, Infiniti QX60 2014 to 2020, Buick Enclave 2010 to 2017 and the 2006 and 2007 Silverado HD diesel. See [the tables](../docs/obd-protocol.md#readings-beyond-the-standard).
 - **Saved every 10 seconds**, so pulling the plug costs at most that. A recording of a fault in progress is lost.
 - **When the engine stops** it looks for home Wi-Fi for three minutes, uploads and sleeps. If it is not home, the records wait for the next drive. A record is deleted only once GarageBoy has confirmed it.
 - **4 MB queue, at most 1000 records or 3 MB.** When full, the oldest fault recording goes first.
@@ -72,7 +72,7 @@ Without `sense` it never sleeps and asks the car every 10 seconds. That is for t
 
 Not kept: the second-by-second readings of an ordinary drive. GarageBoy has no place for them; only the three minutes around a fault are sent.
 
-## First time in a RAV4
+## First time in one of those cars
 
 Parked, ignition on:
 
