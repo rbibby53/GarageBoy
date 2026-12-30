@@ -1037,6 +1037,15 @@ function createApp(dbPath, config = {}) {
     res.end();
   };
 
+  // Where this site is reached from outside: BASE_URL if set, otherwise what the request says, checked strictly
+  // because it ends up inside the page.
+  function originOf(req) {
+    if (config.baseUrl) return config.baseUrl.replace(/\/+$/, '');
+    const host = String(req.headers.host || '');
+    if (!/^[A-Za-z0-9.-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:]+\](:\d{1,5})?$/.test(host)) return '';
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https' ? 'https' : 'http';
+    return `${proto}://${host}`;
+  }
   function serveStatic(req, res, pathname) {
     let rel;
     try {
@@ -1049,9 +1058,11 @@ function createApp(dbPath, config = {}) {
     if (!file.startsWith(PUBLIC_DIR + path.sep)) return sendJson(res, 404, { error: 'not found' });
     fs.readFile(file, (err, buf) => {
       if (err) return sendJson(res, 404, { error: 'not found' });
+      // Link previews need full addresses for the card image, so the page is told where it lives.
+      if (file === path.join(PUBLIC_DIR, 'index.html')) buf = Buffer.from(buf.toString('utf8').replaceAll('__ORIGIN__', originOf(req)));
       res.writeHead(200, {
         'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-        'Cache-Control': file.includes(`${path.sep}fonts${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Cache-Control': file.includes(`${path.sep}fonts${path.sep}`) ? 'public, max-age=31536000, immutable' : /\.png$/.test(file) ? 'public, max-age=86400' : 'no-cache',
       });
       res.end(req.method === 'HEAD' ? undefined : buf);
     });

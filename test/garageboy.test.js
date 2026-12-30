@@ -1501,3 +1501,29 @@ test('OBD and permissions: a dongle needs its owner to hold the meter permission
   assert.equal((await d.upload())[0].status, 'ok');
   assert.ok((await ann.call('GET', '/api/state')).body.vehicles[0].odometer > 58300);
 });
+
+test('link preview: the page names the card image by its full address, and the icons are served', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const page = await (await fetch(base + '/')).text();
+  assert.ok(page.includes(`<meta property="og:image" content="${base}/og.png">`), 'falls back to the address the request came to');
+  assert.ok(!page.includes('__ORIGIN__'));
+  const proxied = await (await fetch(base + '/', { headers: { 'X-Forwarded-Proto': 'https' } })).text();
+  assert.ok(proxied.includes(`content="${base.replace('http:', 'https:')}/og.png"`), 'https behind a proxy');
+  for (const f of ['og.png', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'favicon-32.png']) {
+    const res = await fetch(`${base}/${f}`);
+    assert.equal(res.status, 200, f);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    assert.equal(Buffer.from(await res.arrayBuffer()).subarray(1, 4).toString(), 'PNG');
+  }
+  const manifest = await (await fetch(base + '/manifest.webmanifest')).json();
+  assert.ok(manifest.icons.some((i) => i.purpose === 'maskable'));
+
+  // BASE_URL wins over whatever the request claims.
+  const fixed = createApp(':memory:', { baseUrl: 'https://garage.example.com' });
+  const base2 = await listen(fixed);
+  t.after(() => fixed.close());
+  const page2 = await (await fetch(base2 + '/', { headers: { 'X-Forwarded-Proto': 'http' } })).text();
+  assert.ok(page2.includes('content="https://garage.example.com/og.png"'));
+});
