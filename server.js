@@ -123,10 +123,10 @@ ALTER TABLE odometer_readings ADD COLUMN user_id INTEGER REFERENCES users(id) ON
 PRAGMA user_version = 2;
 `;
 
-const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold', 'charcoal', 'iceblue', 'burgundy'];
+const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold', 'charcoal', 'iceblue', 'burgundy', 'wrblue'];
 // Which sprite a vehicle is drawn with. The first of each list is the default.
 const STYLES = {
-  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto', 'rav4', 'qx60', 'enclave', 'mustang68', 'silverado', 'sonata', 'ram', 'k5'],
+  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto', 'rav4', 'qx60', 'enclave', 'mustang68', 'silverado', 'sonata', 'ram', 'k5', 'wrx'],
   boat: ['runabout', 'pontoon', 'sail', 'jetski', 'bowrider'],
   offroad: ['atv', 'utv', 'dirtbike'],
 };
