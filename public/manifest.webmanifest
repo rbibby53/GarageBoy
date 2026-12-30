@@ -1,0 +1,10 @@
+{
+  "name": "GarageBoy",
+  "short_name": "GarageBoy",
+  "description": "Retro car maintenance tracker",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#3d2a73",
+  "theme_color": "#202040",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
