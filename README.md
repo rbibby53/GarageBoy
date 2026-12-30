@@ -213,7 +213,21 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 
 - If they have signed in before, they get the vehicle immediately. Otherwise it is waiting for them at first sign-in.
 - Matching is by the email address your identity provider reports, so the provider is trusted to get that right.
-- Members can log services, update the meter and edit the schedule. Only the owner can rename, share or delete.
+- Everyone a vehicle is shared with can see all of it. What they can change is set per person with six switches:
+
+  | Switch | Lets them |
+  |---|---|
+  | METER | add and remove meter readings and fuel fill-ups |
+  | LOG | add, edit and delete service records and their attachments |
+  | SCHEDULE | add, edit and delete schedule items |
+  | GLOVEBOX | change specs and renewal dates, check and mark recalls |
+  | EDIT | change the vehicle's details |
+  | SHARE | add and remove people and set their switches |
+
+- New people join with a preset: MECHANIC (meter, log, schedule, glovebox; what every member had before 1.0.2), VIEW ONLY, DRIVER (meter) or MANAGER (everything). Change the switches afterwards at any time; they apply immediately, and to invites that have not been taken up yet.
+- Only the owner can delete the vehicle or hand it over. Someone with SHARE cannot give out, take away or remove a person holding a permission they do not have themselves.
+- Screens a person cannot change are shown with the controls switched off, and Gus does not ask them for things they cannot do.
+- Upgrading: existing members and invites keep exactly what they could do before.
 - Members can leave a shared vehicle from GARAGE. History shows who logged each record.
 - The owner can hand the vehicle to a member with MAKE OWNER, and becomes a member themselves.
 
@@ -245,7 +259,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.0.1` (and `1.0`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.0.2` (and `1.0`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 

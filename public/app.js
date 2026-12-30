@@ -34,6 +34,14 @@
   const MI = { u: 'mi', U: 'MI', meter: 'odometer', METER: 'ODOMETER', word: 'miles', per: 'MILE', stale: 14, jump: 10000, mode: 'numeric' };
   // "RYAN'S RAV4" for a vehicle someone else shared with you.
   const ownerFirst = (x) => { const o = x.role !== 'owner' && x.members.find((m) => m.role === 'owner'); return o ? (o.first || o.name.split(' ')[0]).toUpperCase() : ''; };
+  // What you may do on a vehicle shared with you. The owner can do all of it.
+  const can = (v, perm) => !!v && (v.role === 'owner' || (v.perms || []).includes(perm));
+  const PERM_LABEL = { meter: 'METER', log: 'LOG', schedule: 'SCHEDULE', glovebox: 'GLOVEBOX', edit: 'EDIT', share: 'SHARE' };
+  const PERM_HELP = { meter: 'add readings and fuel', log: 'add and change service records', schedule: 'change the schedule', glovebox: 'change specs, dates and recalls', edit: 'edit the vehicle', share: 'manage who it is shared with' };
+  const PRESETS = [['MECHANIC', ['meter', 'log', 'schedule', 'glovebox']], ['VIEW ONLY', []], ['DRIVER', ['meter']], ['MANAGER', ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share']]];
+  const presetName = (perms) => (PRESETS.find(([, p]) => p.length === perms.length && p.every((k) => perms.includes(k))) || ['CUSTOM'])[0];
+  // The permission a screen needs before anything on it can be changed.
+  const VIEW_NEEDS = { log: 'log', history: 'log', quests: 'log', odometer: 'meter', fuel: 'meter', schedule: 'schedule', 'schedule-form': 'schedule', glovebox: 'glovebox', 'date-form': 'glovebox', 'spec-form': 'glovebox' };
   const KM = { u: 'km', U: 'KM', meter: 'odometer', METER: 'ODOMETER', word: 'kilometers', per: 'KM', stale: 14, jump: 16000, mode: 'numeric' };
   const unitOf = (v) => ({ hr: HR, km: KM }[v?.unit] || MI);
   const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
@@ -345,7 +353,7 @@
     }
     // 1. stale meter reading
     const okey = `odo:${v.id}`;
-    if ((v.odometer_date == null || v.odometer_age_days >= u.stale) && !snoozed(okey)) {
+    if ((v.odometer_date == null || v.odometer_age_days >= u.stale) && !snoozed(okey) && can(v, 'meter')) {
       const guess = v.estimate && v.estimate.miles > v.odometer ? ` By my math you're around ${mi(v.estimate.miles)}.` : '';
       return say({
         key: okey, face: 'think',
@@ -359,7 +367,7 @@
     // 2. overdue
     const pick = (status) => v.schedule.find((s) => s.status === status && !snoozed(`item:${s.id}`));
     const over = pick('overdue');
-    if (over) {
+    if (over && can(v, 'log')) {
       const by = overBy(over);
       return say({
         key: `over:${over.id}`, face: 'worried',
@@ -372,7 +380,7 @@
     }
     // 3. renewal dates
     const dd = v.dates.find((d) => d.status !== 'ok' && !snoozed(`date:${d.id}`));
-    if (dd) {
+    if (dd && can(v, 'glovebox')) {
       const late = dd.status === 'overdue';
       return say({
         key: `date:${dd.id}:${dd.due_date}`, face: late ? 'worried' : 'idle',
@@ -385,7 +393,7 @@
     }
     // 4. never recorded
     const unknown = pick('unknown');
-    if (unknown) {
+    if (unknown && can(v, 'schedule')) {
       const all = v.schedule.filter((s) => s.status === 'unknown');
       const choices = [
         { label: 'LOG IT', primary: true, fn: () => go('log', { items: [unknown.id] }) },
@@ -397,7 +405,7 @@
     }
     // 5. coming up
     const soon = pick('soon');
-    if (soon) {
+    if (soon && can(v, 'log')) {
       return say({
         key: `soon:${soon.id}`,
         text: nag(G.SOON, soon, { item: soon.name, due: dueText(soon, u).join(' or ') }, today + soon.id),
@@ -417,7 +425,7 @@
           choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(rk, 14); again(); } }],
         });
       }
-      if (!v.recall.checked && v.year && v.make && v.model && !snoozed(rk + ':ask')) {
+      if (!v.recall.checked && v.year && v.make && v.model && !snoozed(rk + ':ask') && can(v, 'glovebox')) {
         return say({
           key: rk + ':ask', face: 'think',
           text: G.line(G.RECALL_ASK, today + rk, { model }),
@@ -537,7 +545,7 @@
     if (!S.dir) { if (!S.dirBusy) loadDirectory(false); return h('p', { class: 'hint', text: 'LOADING PEOPLE...' }); }
     const people = S.dir.people.filter((p) => !x.members.some((m) => m.id === p.id) && !(p.email && x.invites.includes(p.email)));
     const add = async (p) => {
-      const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { uid: p.uid }));
+      const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { uid: p.uid, perms: S.sharePerms ? S.sharePerms() : undefined }));
       if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${p.name.toUpperCase()}` : `${p.name.toUpperCase()} WILL GET IT WHEN THEY FIRST SIGN IN`); }
     };
     const when = S.dir.synced_at ? new Date(S.dir.synced_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() : 'NEVER';
@@ -606,9 +614,9 @@
       const n = v.schedule.filter((s) => s.status === 'overdue' || s.status === 'soon').length;
       return h('nav', { class: 'menu', 'aria-label': 'Main menu' },
         item('QUESTS', 'quests', n || null),
-        item('LOG SERVICE', 'log'),
+        can(v, 'log') ? item('LOG SERVICE', 'log') : null,
         item('FUEL', 'fuel'),
-        item(unitOf(v).METER, 'odometer'),
+        can(v, 'meter') ? item(unitOf(v).METER, 'odometer') : null,
         item('HISTORY', 'history'),
         item('SCHEDULE', 'schedule'),
         item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open || null),
@@ -792,7 +800,7 @@
       const typeLabel = (x) => (x.type !== 'car' ? S.state.types[x.type]?.label : null);
       const sharing = (x) => {
         if (x.members.length < 2 && !x.invites.length) return null;
-        if (x.role !== 'owner') return 'OWNER: ' + (x.members.find((m) => m.role === 'owner')?.name || '?').toUpperCase();
+        if (x.role !== 'owner') return 'OWNER: ' + (x.members.find((m) => m.role === 'owner')?.name || '?').toUpperCase() + ' / YOU: ' + (presetName(x.perms) === 'CUSTOM' ? x.perms.map((p) => PERM_LABEL[p]).join(', ') : presetName(x.perms));
         const names = [...x.members.filter((m) => m.id !== me.id).map((m) => m.name), ...x.invites.map((e) => e + ' (invited)')];
         return 'SHARED WITH ' + names.join(', ').toUpperCase();
       };
@@ -804,9 +812,10 @@
           sharing(x) ? h('div', { class: 'card-meta', text: sharing(x) }) : null,
           h('div', { class: 'card-actions' },
             x.id !== S.vid ? h('button', { type: 'button', class: 'btn primary', text: 'SELECT', onclick: () => selectVehicle(x.id) }) : null,
-            x.role === 'owner'
-              ? h('button', { type: 'button', class: 'btn', text: sso() ? 'EDIT / SHARE' : 'EDIT', 'aria-label': `Edit ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x }) })
-              : dangerBtn('LEAVE', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: me.id }))),
+            can(x, 'edit') || can(x, 'share')
+              ? h('button', { type: 'button', class: 'btn', text: !sso() ? 'EDIT' : can(x, 'edit') && can(x, 'share') ? 'EDIT / SHARE' : can(x, 'edit') ? 'EDIT' : 'SHARE', 'aria-label': `Edit ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x }) })
+              : null,
+            x.role !== 'owner' ? dangerBtn('LEAVE', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: me.id }))) : null,
           ),
         ))),
         h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: '+ ADD VEHICLE', onclick: () => go('vehicle-form', {}) })),
@@ -878,7 +887,7 @@
         x ? null : h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'std', checked: true }), h('span', { text: 'START WITH THE STANDARD SCHEDULE' })),
         h('div', { class: 'form-actions' },
           h('button', { type: 'submit', class: 'btn primary', text: x ? 'SAVE' : 'ADD TO GARAGE' }),
-          x ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
+          x && x.role === 'owner' ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
         ),
       );
       sync(true);
@@ -909,35 +918,51 @@
         if (!x) toast(`${d.name.toUpperCase()} JOINED YOUR GARAGE!`);
       });
 
-      // Sharing (needs sign-in): members can log work and readings, only the owner can edit, share or delete.
+      // Sharing (needs sign-in). Each person gets their own set of permissions; only the owner can delete or hand the vehicle over.
       let share = null;
-      if (x && sso()) {
+      if (x && sso() && can(x, 'share')) {
+        const preset = h('select', { 'aria-label': 'What a new person may do' }, PRESETS.map(([name, p]) => h('option', { value: p.join(','), text: `${name}${p.length ? '' : ' (LOOK, NOT TOUCH)'}` })));
+        S.sharePerms = () => preset.value.split(',').filter((p) => p && can(x, p));
+        // One switch per permission. You cannot hand out, or take away, what you do not hold yourself.
+        const chips = (perms, target, locked) => h('div', { class: 'perms', role: 'group', 'aria-label': 'Permissions' }, Object.keys(PERM_LABEL).map((p) => {
+          const on = perms.includes(p);
+          return h('button', {
+            type: 'button', class: 'chip' + (on ? ' on' : ''), text: PERM_LABEL[p], role: 'switch', 'aria-checked': String(on), title: `Can ${PERM_HELP[p]}`,
+            disabled: locked || !can(x, p),
+            onclick: () => act(() => api('PUT', `/api/vehicles/${x.id}/perms`, { ...target, perms: on ? perms.filter((k) => k !== p) : [...perms, p] })),
+          });
+        }));
         const email = h('input', { type: 'email', placeholder: 'THEIR EMAIL', 'aria-label': 'Email to share with', autocomplete: 'off' });
         const send = async () => {
           if (!email.value.trim()) return;
           const who = email.value.trim();
-          const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { email: who }));
+          const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { email: who, perms: S.sharePerms() }));
           if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${who.toUpperCase()}` : `${who.toUpperCase()} WILL GET IT WHEN THEY FIRST SIGN IN`); }
         };
         email.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
         share = h('div', {}, h('h3', { text: 'SHARED WITH' }),
           h('ul', { class: 'rows' },
-            x.members.map((m) => h('li', {}, h('span', {}, faceOf(m.avatar, m.name), `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}`),
-              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : [
-                dangerBtn('MAKE OWNER', async () => {
+            x.members.map((m) => h('li', { class: 'person' }, h('span', {}, faceOf(m.avatar, m.name), `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}`),
+              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER: EVERYTHING' }) : [
+                h('span', { class: 'hint', text: m.id === S.state.me.id ? 'YOU' : presetName(m.perms) }),
+                x.role !== 'owner' ? null : dangerBtn('MAKE OWNER', async () => {
                   S.view = 'garage';
                   if (await act(() => api('POST', `/api/vehicles/${x.id}/transfer`, { user_id: m.id }))) { snd.ok(); toast(`${m.name.toUpperCase()} NOW OWNS ${x.name.toUpperCase()}`); } else S.view = 'vehicle-form';
                 }),
-                dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))),
+                m.id === S.state.me.id ? null : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))),
+                chips(m.perms, { user_id: m.id }, m.id === S.state.me.id),
               ])),
-            x.invites.map((em) => h('li', {}, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
-              dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))))),
+            x.invites.map((em) => h('li', { class: 'person' }, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
+              dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))),
+              chips(x.invite_perms[em] || [], { email: em }, false))),
           ),
+          h('p', { class: 'hint', text: 'EVERYONE CAN LOOK. SWITCHES ADD: METER (READINGS, FUEL), LOG (SERVICE RECORDS), SCHEDULE, GLOVEBOX, EDIT (VEHICLE DETAILS), SHARE (THIS LIST).' }),
+          field('NEW PEOPLE JOIN AS', preset),
           directoryPicker(x),
           h('div', { class: 'share-row' }, email, h('button', { type: 'button', class: 'btn primary', text: 'SHARE', onclick: send })),
         );
       }
-      return h('div', {}, head(x ? 'EDIT VEHICLE' : 'NEW VEHICLE', S.state.vehicles.length ? 'garage' : 'home'), form, share);
+      return h('div', {}, head(!x ? 'NEW VEHICLE' : can(x, 'edit') ? 'EDIT VEHICLE' : 'SHARE ' + x.name.toUpperCase(), S.state.vehicles.length ? 'garage' : 'home'), !x || can(x, 'edit') ? form : null, share);
     },
 
     stats() {
@@ -1091,6 +1116,12 @@
     if (needsVehicle && !vehicle()) S.view = 'home';
     renderHud();
     $('#view').replaceChildren((views[S.view] || views.home)());
+    // On a shared vehicle you may only look at: say so, and switch the controls off.
+    const need = VIEW_NEEDS[S.view], cur = vehicle();
+    if (need && cur && !can(cur, need)) {
+      for (const el of $('#view').querySelectorAll('button:not(.back), input, select, textarea')) el.disabled = true;
+      $('#view').querySelector('.view-head')?.after(h('p', { class: 'notice', text: `LOOK ONLY: ${(cur.members.find((m) => m.role === 'owner')?.name || 'THE OWNER').toUpperCase()} HAS NOT LET YOU ${PERM_HELP[need].toUpperCase()}.` }));
+    }
     gusBrain();
     drawScene();
   }

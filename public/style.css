@@ -263,3 +263,13 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .look-body { width: 72px; height: 102px; }
 .stepper { display: inline-flex; align-items: center; gap: 6px; }
 .look-val { display: inline-block; min-width: 6.5em; text-align: center; }
+
+/* sharing permissions */
+.rows li.person { flex-wrap: wrap; }
+.perms { display: flex; flex-wrap: wrap; gap: 4px; flex-basis: 100%; }
+.chip { font: inherit; font-size: 0.7rem; padding: 3px 6px; border: 2px solid var(--mid); background: var(--panel); color: var(--mid); cursor: pointer; }
+.chip.on { border-color: var(--ink); background: var(--ok); color: var(--on-accent); }
+.chip:disabled { opacity: 0.55; cursor: default; }
+.chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.notice { border: 2px solid var(--warn); padding: 6px 8px; margin: 0 0 8px; font-size: 0.8rem; }
+#view :disabled { opacity: 0.5; cursor: default; }

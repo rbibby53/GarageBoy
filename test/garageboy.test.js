@@ -656,11 +656,11 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
 
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
-  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; PRAGMA user_version = 4;');
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v6.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v7.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -864,4 +864,104 @@ test('nested groups: the claim can be chosen, and the directory follows parents'
   idp.groups.find((g) => g.name === 'family').parent = null;
   assert.deepEqual((await server.directory.sync()).revoked, ['grandchild@example.com']);
   assert.deepEqual([await direct.status(), await grandchild.status()], [200, 401]);
+});
+
+test('sharing permissions: each person can do only what they were given', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (name) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com` };
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return { ...u, id: (await u.call('GET', '/api/state')).body.me.id };
+  };
+  const owner = await signIn('owner'), viewer = await signIn('viewer'), driver = await signIn('driver'), manager = await signIn('manager'), other = await signIn('other');
+  const { body: car } = await owner.call('POST', '/api/vehicles', { name: 'RAV4', odometer: 100 });
+  const V = `/api/vehicles/${car.id}`;
+  const share = (who, body) => who.call('POST', V + '/share', body);
+  const mine = async (who) => (await who.call('GET', '/api/state')).body.vehicles[0];
+
+  assert.equal((await share(owner, { email: 'viewer@example.com', perms: [] })).status, 200);
+  assert.equal((await share(owner, { email: 'driver@example.com', perms: ['meter'] })).status, 200);
+  assert.equal((await share(owner, { email: 'manager@example.com', perms: ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share'] })).status, 200);
+  assert.equal((await share(owner, { email: 'x@example.com', perms: ['fly'] })).status, 400);
+  assert.equal((await share(owner, { email: 'x@example.com', perms: 'meter' })).status, 400);
+
+  // view only: sees everything, changes nothing
+  let v = await mine(viewer);
+  assert.deepEqual(v.perms, []);
+  assert.equal(v.schedule.length > 0, true);
+  assert.deepEqual(v.invites, []); // the guest list is for people who manage sharing
+  const item = v.schedule[0].id;
+  const { body: log } = await owner.call('POST', V + '/logs', { odometer: 120, title: 'OIL', item_ids: [item] });
+  const { body: spec } = await owner.call('POST', V + '/specs', { label: 'OIL', value: '0W-16' });
+  const denied = [
+    ['POST', V + '/odometer', { miles: 200 }], ['POST', V + '/fuel', { odometer: 210, volume: 10 }],
+    ['POST', V + '/logs', { odometer: 220, title: 'X' }], ['PUT', `/api/logs/${log.id}`, { odometer: 120, title: 'Y' }], ['DELETE', `/api/logs/${log.id}`],
+    ['POST', V + '/schedule', { name: 'NEW', interval_miles: 1000 }], ['DELETE', `/api/schedule/${item}`], ['POST', `/api/schedule/${item}/baseline`, {}],
+    ['POST', V + '/specs', { label: 'A', value: 'B' }], ['DELETE', `/api/specs/${spec.id}`], ['POST', V + '/dates', { name: 'TAG', due_date: '2030-01-01' }],
+    ['PUT', V, { name: 'MINE' }], ['DELETE', V], ['POST', V + '/share', { email: 'other@example.com' }],
+    ['PUT', V + '/perms', { user_id: driver.id, perms: [] }], ['POST', V + '/unshare', { user_id: driver.id }], ['POST', V + '/transfer', { user_id: viewer.id }],
+  ];
+  for (const [method, path, body] of denied) {
+    const r = await viewer.call(method, path, body);
+    assert.equal(r.status, 403, `${method} ${path} as viewer`);
+  }
+  assert.match((await viewer.call('POST', V + '/odometer', { miles: 200 })).body.error, /permission to add readings and fuel on RAV4/);
+  assert.equal((await viewer.call('GET', V + '/logs.csv')).status, 200);
+
+  // driver: readings and fuel, nothing else
+  assert.deepEqual((await mine(driver)).perms, ['meter']);
+  assert.equal((await driver.call('POST', V + '/odometer', { miles: 200 })).status, 200);
+  assert.equal((await driver.call('POST', V + '/fuel', { odometer: 210, volume: 10 })).status, 200);
+  assert.equal((await driver.call('POST', V + '/logs', { odometer: 220, title: 'X' })).status, 403);
+  assert.equal((await driver.call('POST', V + '/schedule', { name: 'NEW', interval_miles: 1000 })).status, 403);
+  assert.equal((await driver.call('PUT', V, { name: 'MINE' })).status, 403);
+
+  // the owner changes someone's permissions; they apply at once
+  assert.deepEqual((await owner.call('PUT', V + '/perms', { user_id: driver.id, perms: ['log', 'meter'] })).body, { perms: ['meter', 'log'] });
+  assert.equal((await driver.call('POST', V + '/logs', { odometer: 220, title: 'X' })).status, 200);
+  assert.equal((await owner.call('PUT', V + '/perms', { user_id: owner.id, perms: [] })).status, 400);
+  assert.equal((await owner.call('PUT', V + '/perms', { user_id: other.id, perms: [] })).status, 404);
+
+  // manager: edits and shares, but cannot delete, hand over, touch the owner or exceed their own permissions
+  assert.equal((await manager.call('PUT', V, { name: 'FAMILY RAV4' })).status, 200);
+  assert.equal((await manager.call('DELETE', V)).status, 403);
+  assert.equal((await manager.call('POST', V + '/transfer', { user_id: manager.id })).status, 403);
+  assert.equal((await manager.call('PUT', V + '/perms', { user_id: owner.id, perms: [] })).status, 403);
+  assert.equal((await manager.call('POST', V + '/unshare', { user_id: owner.id })).status, 200); // a no-op: owners cannot be removed
+  assert.equal((await mine(owner)).role, 'owner');
+  assert.equal((await manager.call('PUT', V + '/perms', { user_id: manager.id, perms: [] })).status, 400);
+  assert.deepEqual((await share(manager, { email: 'new@example.com', perms: ['meter'] })).body, { status: 'invited' });
+  v = await mine(manager);
+  assert.deepEqual(v.invite_perms, { 'new@example.com': ['meter'] });
+  assert.deepEqual((await manager.call('PUT', V + '/perms', { email: 'new@example.com', perms: ['meter', 'glovebox'] })).body, { perms: ['meter', 'glovebox'] });
+  assert.equal((await manager.call('PUT', V + '/perms', { email: 'nobody@example.com', perms: [] })).status, 404);
+  const fresh = await signIn('new'); // the invite's permissions come along at first sign-in
+  assert.deepEqual((await mine(fresh)).perms, ['meter', 'glovebox']);
+  assert.equal((await fresh.call('POST', V + '/specs', { label: 'A', value: 'B' })).status, 200);
+
+  // someone with "share" but not "edit" cannot hand out or take away "edit"
+  await owner.call('PUT', V + '/perms', { user_id: driver.id, perms: ['share'] });
+  assert.equal((await share(driver, { email: 'other@example.com', perms: ['edit'] })).status, 403);
+  assert.equal((await driver.call('PUT', V + '/perms', { user_id: manager.id, perms: ['share'] })).status, 403);
+  assert.equal((await driver.call('PUT', V + '/perms', { user_id: viewer.id, perms: ['share'] })).status, 200);
+  assert.equal((await share(driver, { email: 'other@example.com' })).status, 200); // no list given: the default set, cut down to what they hold
+  assert.deepEqual((await mine(other)).perms, []);
+
+  // not given a list: the same as before permissions existed
+  await owner.call('POST', V + '/unshare', { user_id: other.id });
+  await share(owner, { email: 'other@example.com' });
+  assert.deepEqual((await mine(other)).perms, ['meter', 'log', 'schedule', 'glovebox']);
+  // anyone can still leave
+  assert.equal((await viewer.call('POST', V + '/unshare', { user_id: viewer.id })).status, 200);
+  assert.equal((await viewer.call('GET', '/api/state')).body.vehicles.length, 0);
 });
