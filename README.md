@@ -128,6 +128,21 @@ rest:
 
 This example has not been run against a live Home Assistant install.
 
+### Home screen icon and link preview
+
+Add GarageBoy to a phone's home screen and it gets its own icon and opens without the browser bars. Send someone the
+link and the message shows a card: the title over Gus and a car in the garage.
+
+- The card needs the page to be reachable without signing in. GarageBoy's own sign-in leaves the page itself public
+  (the data behind it is not), so the card works. If your reverse proxy puts its own login in front of the whole
+  site, such as authentik's forward auth, the preview fetch is turned away and no card appears.
+- The card image is addressed in full, from `BASE_URL` when it is set and otherwise from the address the request
+  came to. Behind a proxy without `BASE_URL`, the proxy must pass `X-Forwarded-Proto`.
+- Phones and chat apps keep these images for a long time. After changing them, expect the old ones for a while.
+
+The images are drawn from the app's own sprites by `node dev/make-icons.js` (needs Playwright, which the app itself
+does not) and committed to `public/`.
+
 ## DLC packs
 
 Each person switches packs on for themselves under OPTIONS.
