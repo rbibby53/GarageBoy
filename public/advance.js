@@ -72,11 +72,13 @@ window.GBAdvance = (() => {
         if (cv.width !== w) { cv.width = w; cv.height = h; }
         return orig.call(this, target, ...rest);
       }
-      const off = document.createElement('canvas');
-      off.width = w; off.height = h;
-      const out = orig.call(this, takesCanvas ? off : off.getContext('2d'), ...rest);
+      // One scratch canvas per target, kept between frames: the scene is redrawn several times a second.
+      const off = cv.gbOff || (cv.gbOff = Object.assign(document.createElement('canvas'), { width: w, height: h }));
+      const octx = off.getContext('2d', { willReadFrequently: true });
+      octx.clearRect(0, 0, w, h);
+      const out = orig.call(this, takesCanvas ? off : octx, ...rest);
       if (cv.width !== w * 2) { cv.width = w * 2; cv.height = h * 2; }
-      cv.getContext('2d').putImageData(shade(double(off.getContext('2d').getImageData(0, 0, w, h)), isScene), 0, 0);
+      cv.getContext('2d').putImageData(shade(double(octx.getImageData(0, 0, w, h)), isScene), 0, 0);
       return out;
     };
   }
