@@ -137,7 +137,7 @@ window.GBExtras = (c) => {
           h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn' + (r.checked ? '' : ' primary'), text: r.checked ? 'CHECK AGAIN' : 'CHECK NHTSA', onclick: check })),
         );
       }
-      return h('div', {}, head('GLOVEBOX'), renewals, specs, recalls);
+      return h('div', {}, head('GLOVEBOX'), renewals, c.obdSection(v), specs, recalls);
     },
 
     'date-form'() {

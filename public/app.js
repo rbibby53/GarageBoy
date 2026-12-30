@@ -343,9 +343,33 @@
       const b = briefing(v, u, env);
       return say({ key: 'brief', text: b.text, face: b.face, choices: [{ label: "LET'S GO", primary: true, fn: () => { LS.set('briefed', today); LS.set('lastVisit', today); again(); } }] });
     }
-    // 1. stale meter reading
+    // 1. what the dongle found: a trouble code, a weak battery, a car nobody has claimed
+    const code = v.obd?.codes.find((x) => x.state === 'stored' && !snoozed(`code:${v.id}:${x.code}`));
+    if (code) {
+      return say({
+        key: `code:${v.id}:${code.code}`, face: 'worried',
+        text: G.line(G.CODE, today + code.code, { name: v.name, code: code.code, text: code.text ? ` That's "${code.text}".` : '' }),
+        choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(`code:${v.id}:${code.code}`, 2); again(); } }],
+      });
+    }
+    if (v.obd?.battery?.low && !snoozed(`battery:${v.id}`)) {
+      return say({
+        key: `battery:${v.id}`, face: 'worried',
+        text: G.line(G.BATTERY, today + v.id, { name: v.name, volts: v.obd.battery.rest }),
+        choices: [{ label: 'GOT IT', primary: true, fn: () => { snooze(`battery:${v.id}`, 7); again(); } }],
+      });
+    }
+    const stray = S.state.obd.unclaimed.find((x) => !snoozed(`vin:${x.vin}`));
+    if (stray) {
+      return say({
+        key: `vin:${stray.vin}`, face: 'think',
+        text: G.line(G.STRAY, today + stray.vin, { vin: stray.vin.slice(-6) }),
+        choices: [{ label: 'SORT IT OUT', primary: true, fn: () => go('options') }, { label: 'LATER', fn: () => { snooze(`vin:${stray.vin}`, 1); again(); } }],
+      });
+    }
+    // 2. stale meter reading
     const okey = `odo:${v.id}`;
-    if ((v.odometer_date == null || v.odometer_age_days >= u.stale) && !snoozed(okey)) {
+    if ((v.odometer_date == null || (v.odometer_age_days >= u.stale && !O.keepsMeter(v))) && !snoozed(okey)) {
       const guess = v.estimate && v.estimate.miles > v.odometer ? ` By my math you're around ${mi(v.estimate.miles)}.` : '';
       return say({
         key: okey, face: 'think',
@@ -356,7 +380,7 @@
         choices: [{ label: 'LATER', fn: () => { snooze(okey, u.u === 'hr' ? 7 : 3); again(); } }],
       });
     }
-    // 2. overdue
+    // 3. overdue
     const pick = (status) => v.schedule.find((s) => s.status === status && !snoozed(`item:${s.id}`));
     const over = pick('overdue');
     if (over) {
@@ -370,7 +394,7 @@
         ],
       });
     }
-    // 3. renewal dates
+    // 4. renewal dates
     const dd = v.dates.find((d) => d.status !== 'ok' && !snoozed(`date:${d.id}`));
     if (dd) {
       const late = dd.status === 'overdue';
@@ -383,7 +407,7 @@
         ],
       });
     }
-    // 4. never recorded
+    // 5. never recorded
     const unknown = pick('unknown');
     if (unknown) {
       const all = v.schedule.filter((s) => s.status === 'unknown');
@@ -395,7 +419,7 @@
       if (all.length >= 3) choices.splice(2, 0, { label: `NO CLUE ON ALL ${all.length}`, fn: () => act(async () => { for (const s of all) await api('POST', `/api/schedule/${s.id}/baseline`); }) });
       return say({ key: `unk:${unknown.id}`, face: 'think', text: G.line(G.UNKNOWN, today + unknown.id, { item: unknown.name }), choices });
     }
-    // 5. coming up
+    // 6. coming up
     const soon = pick('soon');
     if (soon) {
       return say({
@@ -407,7 +431,7 @@
         ],
       });
     }
-    // 6. recalls (cars only; NHTSA is asked only when you say so)
+    // 7. recalls (cars only; NHTSA is asked only when you say so)
     if (v.type === 'car') {
       const rk = `recall:${v.id}`, model = [v.year, v.make, v.model].filter(Boolean).join(' ');
       if (v.recall.open && !snoozed(rk)) {
@@ -431,7 +455,7 @@
         });
       }
     }
-    // 7. nothing to nag about: something from the history first, then tips and shop talk
+    // 8. nothing to nag about: something from the history first, then tips and shop talk
     const waiting = v.schedule.some((s) => s.status !== 'ok');
     const tips = [...insights(v, u), ...G.tipsFor(v, env)];
     say({
@@ -611,7 +635,7 @@
         item(unitOf(v).METER, 'odometer'),
         item('HISTORY', 'history'),
         item('SCHEDULE', 'schedule'),
-        item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open || null),
+        item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open + O.alerts(v) || null),
         item('STATS', 'stats'),
         item('TROPHIES', 'trophies'),
         item('GARAGE', 'garage'),
@@ -813,6 +837,7 @@
         v && v.readings.length ? h('div', {}, h('h3', { text: `${unitOf(v).METER} LOG: ${v.name}` }),
           h('ul', { class: 'rows' }, v.readings.slice(0, 30).map((r) => h('li', {},
             h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${unitOf(v).U}` }),
+            r.source === 'obd' ? h('span', { class: 'hint', text: 'DONGLE' }) : null,
             r.log_id || r.fuel_id ? h('span', { class: 'hint', text: r.log_id ? 'SERVICE' : 'FUEL' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
           )))) : null,
       );
@@ -1061,6 +1086,7 @@
           } }),
           st.features.api_token ? dangerBtn('REVOKE', async () => { S.token = null; await act(() => api('DELETE', '/api/me/token')); }) : null,
         ),
+        O.options(),
         h('h3', { text: 'DLC PACKS' }),
         h('ul', { class: 'cards' }, packs.map((p) => {
           const on = st.settings.dlc[p.key];
@@ -1074,8 +1100,9 @@
     },
   };
 
-  const X = window.GBExtras({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
-  Object.assign(views, X.views);
+  const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, render: () => render() });
+  const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
+  Object.assign(views, X.views, O.views);
   // Browsers only allow audio after a click or key press, so the music waits for one.
   const startMusic = () => { if (LS.get('music', false)) X.music.start(); };
   document.addEventListener('pointerdown', startMusic, { once: true });
