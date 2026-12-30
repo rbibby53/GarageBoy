@@ -5,7 +5,7 @@
 #include <functional>
 #include <optional>
 
-#include "gb/obd.h"
+#include "gb/maker.h"
 
 namespace gb {
 
@@ -40,7 +40,7 @@ class Drive {
   bool ran() const { return ran_; }  // the engine has turned or the car has moved
 
  private:
-  enum Field { kSpeed, kRpm, kLoad, kThrottle, kMaf, kCoolant, kIntake, kStft, kLtft, kVolts, kFuel, kFields };
+  enum Field { kSpeed, kRpm, kLoad, kThrottle, kMaf, kCoolant, kIntake, kStft, kLtft, kVolts, kFuel, kGearbox, kOil, kFields };
   struct Row { float t; float v[kFields]; };
   struct Recording { const char* reason; std::string detail; float zero; int64_t at; std::vector<Row> rows; };
 
@@ -72,6 +72,9 @@ class Drive {
   std::vector<std::string> stored_, pending_;
   std::set<std::string> known_;
   std::set<std::string> fired_;
+  Maker maker_;
+  Extras extras_;
+  float gearbox_max_ = NAN, oil_max_ = NAN;
   std::string freeze_code_;
   std::map<uint8_t, float> freeze_;
 };

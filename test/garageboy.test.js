@@ -661,7 +661,7 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v10.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v11.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -1031,6 +1031,34 @@ test('OBD faults: codes with freeze frame, recordings, and a push right away', a
   assert.deepEqual((await dongle.upload()).map((r) => r.status), ['ok', 'ok', 'ignored']);
   assert.equal((await call('DELETE', `/api/obd/events/${v.obd.events[0].id}`)).status, 200);
   assert.ok(id);
+});
+
+test('OBD on a RAV4: Toyota readings, a low tire, and nonsense refused', async (t) => {
+  const { dongle, car, veh, call, id, post, check } = await obdRig(t, { car: { rav4: true } });
+  await call('PUT', `/api/vehicles/${id}/obd`, { trips: true });
+  dongle.drive(commute(20));
+  assert.deepEqual((await dongle.upload()).map((r) => r.status), ['ok', 'ok']);
+  let v = await veh();
+  assert.equal(v.odometer, Math.floor(Math.floor(car.odometerKm) / MI + 0.01));
+  assert.equal(v.obd.meter_source, 'odometer');
+  assert.deepEqual(v.obd.extra.tires.list.map((x) => x.pressure), [36, 36, 35, 37]);
+  assert.equal(v.obd.extra.tires.low, false);
+  assert.ok(v.obd.extra.tank.amount > 10);
+  assert.deepEqual(v.obd.extra.misfires.counts, [0, 0, 0, 0]);
+  assert.ok(v.obd.trips[0].gearbox_max > 150 && v.obd.trips[0].oil_max > 150);
+
+  // one losing air is reported; a check without tires leaves the last reading standing
+  await post([check({ extra: { tires_bar: [2.4, 2.4, null, 1.9] } })]);
+  await post([check({ extra: { tank_l: 20 } }), check()]);
+  v = await veh();
+  assert.deepEqual(v.obd.extra.tires.list.map((x) => x && x.low), [false, false, null, true]);
+  assert.equal(v.obd.extra.tank.amount, 5.3);
+  // all four down together: nothing to compare with, so an absolute limit
+  await post([check({ extra: { tires_bar: [1.7, 1.7, 1.7, 1.7] } })]);
+  assert.equal((await veh()).obd.extra.tires.low, true);
+  for (const extra of [[], 'x', { tires_bar: 'x' }, { tires_bar: [99] }, { misfires: Array(13).fill(0) }, { tank_l: '5' }]) {
+    assert.equal((await post([check({ extra })])).body.results[0].status, 'rejected');
+  }
 });
 
 test('OBD without an odometer PID: counts from a starting point until codes are cleared', async (t) => {

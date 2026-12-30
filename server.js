@@ -13,13 +13,13 @@ const { createOidc } = require('./lib/oidc');
 const { HttpError, bad, str, num, dateStr, cents } = require('./lib/validate');
 const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
-const { createObd, MIGRATE_V7 } = require('./lib/obd');
+const { createObd, MIGRATE_V7, MIGRATE_V11 } = require('./lib/obd');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 const VERSION = require('./package.json').version;
 const ADMIN_EDIT_PERMS = 'meter,log,schedule,glovebox'; // what an admin in edit mode may change on someone else's vehicle
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
@@ -253,6 +253,11 @@ function createApp(dbPath, config = {}) {
     db.exec('BEGIN');
     // What admins did: every change made in someone else's garage, and every admin action.
     db.exec('CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL); PRAGMA user_version = 10;');
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 11) {
+    db.exec('BEGIN');
+    db.exec(MIGRATE_V11);
     db.exec('COMMIT');
   }
 

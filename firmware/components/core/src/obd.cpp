@@ -13,7 +13,8 @@ constexpr uint32_t kNextFrameMs = 250;     // between frames of a long answer
 constexpr uint32_t kPendingMs = 5000;      // after "please wait" (7F xx 78)
 constexpr size_t kMaxMessage = 512;
 
-bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x07 || mode == 0x09; }
+// 01 to 09 are the standard ones; 21 is "read data by local identifier", which has no way to write.
+bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x07 || mode == 0x09 || mode == 0x21; }
 }  // namespace
 
 // ---- decoding ----------------------------------------------------------------
@@ -59,13 +60,15 @@ bool valid_vin(const std::string& vin) {
 
 // ---- transport (ISO 15765-2) -------------------------------------------------
 
-bool ObdClient::send_single(uint32_t id, const Bytes& payload) {
+bool ObdClient::send_single(uint32_t id, const Bytes& payload, int address) {
   Frame f;
   f.id = id;
   f.ext = ext_;
   f.len = 8;
-  f.data[0] = static_cast<uint8_t>(payload.size());
-  std::copy(payload.begin(), payload.end(), f.data + 1);
+  uint8_t* p = f.data;
+  if (address >= 0) *p++ = static_cast<uint8_t>(address);
+  *p++ = static_cast<uint8_t>(payload.size());
+  std::copy(payload.begin(), payload.end(), p);
   return bus_.send(f);
 }
 
@@ -78,14 +81,16 @@ bool ObdClient::is_reply(const Frame& f) const {
   return ext_ ? (f.id & 0xFFFFFF00u) == 0x18DAF100u : f.id >= 0x7E8 && f.id <= 0x7EF;
 }
 
-std::vector<Reply> ObdClient::ask(const Bytes& request, uint32_t to) {
+std::vector<Reply> ObdClient::ask(const Bytes& request, Unit unit) {
   std::vector<Reply> done;
-  if (request.empty() || request.size() > 7 || !read_only(request[0])) return done;
+  const uint32_t to = unit.reply_id;
+  const int skip = unit.address >= 0 ? 1 : 0;  // the address takes the first byte of every frame
+  if (request.empty() || request.size() > 7u - static_cast<size_t>(skip) || (skip && !to) || !read_only(request[0])) return done;
   const uint8_t mode = request[0];
 
   Frame f;
   for (int i = 0; i < 64 && bus_.recv(f, 0); i++) {}  // late answers to an earlier question
-  if (!send_single(to ? request_id(to) : ext_ ? kFunctional29 : kFunctional11, request)) return done;
+  if (!send_single(to ? request_id(to) : ext_ ? kFunctional29 : kFunctional11, request, unit.address)) return done;
 
   struct Partial { size_t want; uint8_t next; Bytes data; uint32_t deadline; };
   std::map<uint32_t, Partial> parts;
@@ -119,37 +124,42 @@ std::vector<Reply> ObdClient::ask(const Bytes& request, uint32_t to) {
     for (const auto& w : waiting) left = std::max(left, static_cast<int32_t>(w.second - now));
     if (left <= 0) break;
     if (!bus_.recv(f, static_cast<uint32_t>(left))) continue;
-    if (!is_reply(f) || (to && f.id != to)) continue;
+    if (to ? f.id != to || f.ext != ext_ : !is_reply(f)) continue;
+    if (skip && f.data[0] != unit.address) continue;
+    const uint8_t* b = f.data + skip;
+    const int len = f.len - skip;
+    if (len < 2) continue;
 
-    const uint8_t kind = f.data[0] >> 4;
+    const uint8_t kind = b[0] >> 4;
     if (kind == 0) {  // the whole message in one frame
-      const size_t n = f.data[0] & 15;
-      if (n >= 1 && n <= 7 && n < f.len) finish(f.id, Bytes(f.data + 1, f.data + 1 + n));
+      const int n = b[0] & 15;
+      if (n >= 1 && n < len) finish(f.id, Bytes(b + 1, b + 1 + n));
     } else if (kind == 1 && f.len == 8) {  // first of several
-      const size_t n = (f.data[0] & 15) * 256u + f.data[1];
-      if (n < 8 || n > kMaxMessage) continue;
-      parts[f.id] = {n, 1, Bytes(f.data + 2, f.data + 8), bus_.now_ms() + kNextFrameMs};
+      const size_t n = (b[0] & 15) * 256u + b[1];
+      if (n < static_cast<size_t>(len) || n > kMaxMessage) continue;
+      parts[f.id] = {n, 1, Bytes(b + 2, b + len), bus_.now_ms() + kNextFrameMs};
       Frame go;  // "send the rest, no pauses"
       go.id = request_id(f.id);
       go.ext = ext_;
       go.len = 8;
-      go.data[0] = 0x30;
+      if (skip) go.data[0] = static_cast<uint8_t>(unit.address);
+      go.data[skip] = 0x30;
       bus_.send(go);
     } else if (kind == 2) {
       auto it = parts.find(f.id);
       if (it == parts.end()) continue;
       Partial& p = it->second;
-      if ((f.data[0] & 15) != p.next) { parts.erase(it); continue; }  // a frame went missing
+      if ((b[0] & 15) != p.next) { parts.erase(it); continue; }  // a frame went missing
       p.next = (p.next + 1) & 15;
       p.deadline = bus_.now_ms() + kNextFrameMs;
-      for (int i = 1; i < f.len && p.data.size() < p.want; i++) p.data.push_back(f.data[i]);
+      for (int i = 1; i < len && p.data.size() < p.want; i++) p.data.push_back(b[i]);
       if (p.data.size() == p.want) {
         Bytes whole = std::move(p.data);
         parts.erase(it);
         finish(f.id, std::move(whole));
       }
     }
-    if (to && (!done.empty() || (parts.empty() && waiting.empty() && f.data[1] == 0x7F))) break;
+    if (to && (!done.empty() || (parts.empty() && waiting.empty() && b[1] == 0x7F))) break;
   }
   return done;
 }
@@ -182,7 +192,7 @@ bool ObdClient::connect() {
 
 Bytes ObdClient::read(uint8_t pid) {
   if (!ecu_) return {};
-  const auto r = ask({0x01, pid}, ecu_);
+  const auto r = ask({0x01, pid}, Unit{ecu_});
   return r.empty() ? Bytes{} : Bytes(r[0].data.begin() + 2, r[0].data.end());
 }
 
@@ -225,11 +235,11 @@ bool ObdClient::codes(uint8_t mode, std::vector<std::string>& out) {
 bool ObdClient::freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values) {
   values.clear();
   if (!ecu_) return false;
-  const auto r = ask({0x02, 0x02, 0x00}, ecu_);  // 42 02 00 hi lo
+  const auto r = ask({0x02, 0x02, 0x00}, Unit{ecu_});  // 42 02 00 hi lo
   if (r.empty() || r[0].data.size() < 5 || !(r[0].data[3] || r[0].data[4])) return false;
   code = decode_dtc(r[0].data[3], r[0].data[4]);
   for (uint8_t pid : pids) {
-    const auto v = ask({0x02, pid, 0x00}, ecu_);
+    const auto v = ask({0x02, pid, 0x00}, Unit{ecu_});
     if (v.empty() || v[0].data.size() < 4) continue;
     const float x = decode_pid(pid, v[0].data.data() + 3, v[0].data.size() - 3);
     if (!std::isnan(x)) values[pid] = x;
