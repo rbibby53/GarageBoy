@@ -1,0 +1,282 @@
+// GarageBoy OBD dongle. Reads the car while it runs, reports to GarageBoy when it is home.
+//
+// With the 12 V divider (`set sense on`): asleep, waking every 10 s for a look at the battery voltage.
+// Only when that says the engine is running does anything go out on the car's bus.
+// Without it (on the bench, on USB power): never sleeps, and asks the car every 10 s.
+#include <atomic>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+#include "board.h"
+#include "can.h"
+#include "driver/usb_serial_jtag.h"
+#include "esp_app_desc.h"
+#include "esp_console.h"
+#include "esp_littlefs.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_sleep.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "net.h"
+#include "nvs_flash.h"
+
+static const char* TAG = "dongle";
+static constexpr float kPeekS = 10;
+static constexpr uint32_t kFindHomeMs = 3 * 60 * 1000;
+
+// Survives deep sleep, not a power cut.
+RTC_DATA_ATTR static gb::RestVolts rest;
+RTC_DATA_ATTR static gb::Backoff backoff;
+
+static Settings settings;
+static gb::Store* store;
+enum class Ask : int { kNone, kScan, kUpload };
+static std::atomic<Ask> asked{Ask::kNone};  // from the console, carried out by the main task
+static std::atomic<bool> driving{false};
+
+static double seconds() { return static_cast<double>(esp_timer_get_time()) / 1e6; }
+static bool usb_host() { return usb_serial_jtag_is_connected(); }
+static void wait_ms(uint32_t ms) {
+  vTaskDelay(pdMS_TO_TICKS(ms));
+  esp_task_wdt_reset();
+}
+static float volts() { return settings.sense ? board::volts(settings.ratio) : NAN; }
+
+static gb::EngineRules rules() {
+  gb::EngineRules r;
+  r.on_volts = CONFIG_GB_ON_CENTIVOLTS / 100.0f;
+  r.off_volts = CONFIG_GB_OFF_CENTIVOLTS / 100.0f;
+  r.has_sense = settings.sense;
+  return r;
+}
+
+static std::string random_id() {
+  char s[25];
+  snprintf(s, sizeof s, "%08lx%08lx%08lx", static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()), static_cast<unsigned long>(esp_random()));
+  return s;
+}
+
+static const char* send_home(uint32_t timeout_ms) {
+  if (settings.ssid.empty() || settings.url.empty() || settings.key.empty()) return "set ssid, pass, url and key first";
+  const char* problem = "home Wi-Fi not found";
+  if (net::join(settings, timeout_ms)) {
+    problem = net::upload(settings, *store);
+    net::leave();
+  }
+  if (problem) ESP_LOGW(TAG, "not uploaded: %s (%u waiting)", problem, static_cast<unsigned>(store->count()));
+  else ESP_LOGI(TAG, "GarageBoy is up to date");
+  return problem;
+}
+
+// Returns whether there was a drive worth the name.
+static bool drive(gb::ObdClient& car) {
+  gb::Env env;
+  env.unix_time = net::now;
+  env.new_id = random_id;
+  env.emit = [](gb::Record r) { if (!store->put(r)) ESP_LOGE(TAG, "could not save a recording"); };
+  gb::Drive d(car, env, rest.value(), settings.vin);
+  gb::EndWatch end(rules());
+  driving = true;
+  ESP_LOGI(TAG, "drive started, VIN %s", d.vin().empty() ? "not reported (set vin)" : "read");
+  double last = seconds(), saved = last;
+  for (bool over = false; !over;) {
+    const double left = last + 1 - seconds();
+    if (left > 0) wait_ms(static_cast<uint32_t>(left * 1000) + 1); else esp_task_wdt_reset();
+    const double t = seconds();
+    const float dt = static_cast<float>(t - last), v = volts();
+    last = t;
+    const bool answered = d.tick(dt, v);
+    over = end.over(answered, d.rpm(), d.speed(), v, dt);
+    if (t - saved >= 10 && (d.ran() || !settings.sense)) {  // power can go at any moment
+      saved = t;
+      if (!store->checkpoint(d.summary())) ESP_LOGW(TAG, "could not save the drive so far");
+    }
+  }
+  d.finish();
+  // On the bench a car with only the ignition on is worth a report; in use it is not a drive.
+  const bool counts = d.ran() || !settings.sense;
+  if (counts) {
+    bool ok = true;
+    for (const auto& r : d.summary()) ok &= store->put(r);
+    if (ok) store->clear_checkpoint(); else ESP_LOGE(TAG, "could not save the drive");
+  }
+  driving = false;
+  ESP_LOGI(TAG, "drive over after %.0f s, %u records waiting", d.seconds(), static_cast<unsigned>(store->count()));
+  return counts;
+}
+
+static bool try_drive() {
+  TwaiBus bus;
+  gb::ObdClient car(bus);
+  const bool found = bus.open() && car.connect();
+  const bool drove = found && drive(car);
+  bus.close();
+  board::can_awake(false);
+  return drove;
+}
+
+// What the car can tell us: the first thing to run on a new one.
+static void scan() {
+  TwaiBus bus;
+  if (!bus.open()) { printf("Could not use the bus. Check CAN-H, CAN-L and ground.\n"); return; }
+  gb::ObdClient car(bus);
+  if (!car.connect()) {
+    printf("No answer at %lu kbit/s. Is the ignition on?\n", static_cast<unsigned long>(bus.bitrate() / 1000));
+  } else {
+    printf("%lu kbit/s, %d-bit ids, engine computer %lX\n", static_cast<unsigned long>(bus.bitrate() / 1000), car.extended() ? 29 : 11, static_cast<unsigned long>(car.ecu()));
+    const std::string vin = car.vin();
+    printf("VIN: %s\nPIDs:", vin.empty() ? "not reported" : vin.c_str());
+    for (uint8_t p : car.pids()) printf(" %02X", p);
+    printf("\nOdometer (A6): %s\nDistance since codes were cleared (31): %s\n", car.supports(0xA6) ? "yes" : "no", car.supports(0x31) ? "yes" : "no");
+    for (uint8_t p : {0x05, 0x0C, 0x0D, 0x0F, 0x10, 0x2F, 0x31}) if (car.supports(p)) printf("  %02X = %.1f\n", p, car.value(p));
+    std::vector<std::string> codes;
+    for (uint8_t mode : {0x03, 0x07}) {
+      const bool ok = car.codes(mode, codes);
+      printf("%s codes:", mode == 3 ? "Stored" : "Pending");
+      for (const auto& c : codes) printf(" %s", c.c_str());
+      printf("%s\n", !ok ? " (list not complete)" : codes.empty() ? " none" : "");
+    }
+  }
+  bus.close();
+  board::can_awake(false);
+}
+
+// ---- console -----------------------------------------------------------------
+
+static int cmd_set(int argc, char** argv) {
+  if (argc != 3 || !settings.set(argv[1], argv[2])) {
+    printf("set ssid|pass|url|key|vin|sense <value>   (quotes around spaces; sense is on or off)\n");
+    return 1;
+  }
+  printf("saved\n");
+  return 0;
+}
+static int cmd_status(int, char**) {
+  printf("firmware %s, %s\n", esp_app_get_description()->version, driving ? "recording a drive" : "waiting for a drive");
+  printf("ssid %s, pass %s, url %s, key %s, vin %s, sense %s\n", settings.ssid.empty() ? "-" : settings.ssid.c_str(), settings.pass.empty() ? "-" : "set",
+         settings.url.empty() ? "-" : settings.url.c_str(), settings.key.empty() ? "-" : "set", settings.vin.empty() ? "from the car" : settings.vin.c_str(), settings.sense ? "on" : "off");
+  printf("%u records waiting, %u bytes; clock %s\n", static_cast<unsigned>(store->count()), static_cast<unsigned>(store->bytes()), net::now() ? gb::iso_time(net::now()).c_str() : "not set");
+  if (settings.sense) printf("battery %.2f V\n", board::volts(settings.ratio));
+  return 0;
+}
+static int request(Ask what) {
+  if (driving) { printf("a drive is being recorded; try again when it is over\n"); return 1; }
+  asked = what;
+  return 0;
+}
+static int cmd_scan(int, char**) { return request(Ask::kScan); }
+static int cmd_upload(int, char**) { return request(Ask::kUpload); }
+static int cmd_volts(int argc, char** argv) {
+  const float real = argc == 2 ? strtof(argv[1], nullptr) : 0, seen = board::volts(settings.ratio);
+  if (!(real > 8 && real < 16) || !(seen > 5)) { printf("volts <what a multimeter says, 8 to 16>   (now reading %.2f)\n", seen); return 1; }
+  char s[16];
+  snprintf(s, sizeof s, "%.4f", settings.ratio * real / seen);
+  if (!settings.set("ratio", s)) { printf("that is too far off; check the divider\n"); return 1; }
+  printf("saved, now reading %.2f\n", board::volts(settings.ratio));
+  return 0;
+}
+
+static void start_console() {
+  esp_console_repl_t* repl = nullptr;
+  esp_console_repl_config_t c = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
+  c.prompt = "dongle>";
+  c.task_stack_size = 6144;
+  c.max_history_len = 1;  // passwords are typed here
+  esp_console_dev_usb_serial_jtag_config_t dev = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
+  ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&dev, &c, &repl));
+  const struct { const char* name; const char* help; esp_console_cmd_func_t f; } list[] = {
+      {"status", "Settings, queue and clock", cmd_status},
+      {"set", "set ssid|pass|url|key|vin|sense <value>", cmd_set},
+      {"scan", "Ask the car what it supports (ignition on)", cmd_scan},
+      {"upload", "Join Wi-Fi, check the key and send what is queued", cmd_upload},
+      {"volts", "Calibrate the 12 V reading against a multimeter", cmd_volts},
+  };
+  for (const auto& x : list) {
+    esp_console_cmd_t cmd = {};
+    cmd.command = x.name;
+    cmd.help = x.help;
+    cmd.func = x.f;
+    ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
+  }
+  esp_console_register_help_command();
+  ESP_ERROR_CHECK(esp_console_start_repl(repl));
+}
+
+// ---- main --------------------------------------------------------------------
+
+// Is it time to talk to the car? Call every dt seconds.
+static bool should_ask(float dt) {
+  const float v = volts();
+  if (settings.sense && !gb::may_ask(rules(), v)) {
+    if (!std::isnan(v)) rest.add(v, dt);
+    backoff.reset();
+    return false;
+  }
+  return backoff.ready(dt);
+}
+
+extern "C" void app_main() {
+  esp_err_t e = nvs_flash_init();
+  if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+    ESP_ERROR_CHECK(nvs_flash_erase());
+    e = nvs_flash_init();
+  }
+  ESP_ERROR_CHECK(e);
+  settings.load();
+
+  // Most wake-ups end right here.
+  const bool woke = esp_reset_reason() == ESP_RST_DEEPSLEEP;
+  if (!woke) {
+    rest.reset();
+    backoff.reset();
+  }
+  bool ask = should_ask(woke ? kPeekS : 0);
+  if (woke && settings.sense && !ask) board::sleep(kPeekS);
+
+  ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
+  esp_vfs_littlefs_conf_t fs = {};
+  fs.base_path = "/q";
+  fs.partition_label = "queue";
+  fs.format_if_mount_failed = true;
+  ESP_ERROR_CHECK(esp_vfs_littlefs_register(&fs));
+  store = new gb::Store("/q");
+  if (const size_t n = store->recover()) ESP_LOGW(TAG, "power was lost during a drive; %u records saved from it", static_cast<unsigned>(n));
+  net::init();
+  start_console();
+
+  for (double last = seconds();;) {
+    if (ask) {
+      if (try_drive()) {
+        rest.reset();
+        backoff.reset();
+        send_home(kFindHomeMs);
+        backoff.failed();  // a pause before asking again, in case the engine is still on
+      } else {
+        backoff.failed();
+      }
+      if (!settings.sense) backoff.reset();  // on the bench: simply every 10 s
+      last = seconds();
+    }
+    // Awake while a computer is attached, and for two minutes after being plugged in.
+    if (settings.sense && !usb_host() && (woke || seconds() > 120)) board::sleep(kPeekS);
+    wait_ms(1000);
+    switch (asked.exchange(Ask::kNone)) {
+      case Ask::kScan: scan(); break;
+      case Ask::kUpload: {
+        const char* problem = send_home(30000);
+        printf("%s\n", problem ? problem : "GarageBoy is up to date");
+        break;
+      }
+      case Ask::kNone: break;
+    }
+    const double t = seconds();
+    ask = false;
+    if (t - last >= kPeekS) {
+      ask = should_ask(static_cast<float>(t - last));
+      last = t;
+    }
+  }
+}

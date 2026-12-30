@@ -1,0 +1,236 @@
+#include "gb/drive.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <ctime>
+
+namespace gb {
+
+namespace {
+constexpr float kPreS = 120, kPostS = 60;
+constexpr float kOverheatC = 115, kLowRunningV = 11.8f;
+constexpr float kLowVoltsForS = 5;                  // starting a big load dips for a moment
+constexpr float kMafToLitres = 1.0f / (14.7f * 745.0f);  // grams of air to litres of petrol
+constexpr size_t kMaxRows = 280;                    // the server takes 300
+
+// Round to `decimals` and drop trailing zeros; null for what is not known.
+std::string num(double x, int decimals = 1) {
+  if (std::isnan(x) || std::isinf(x)) return "null";
+  char s[40];
+  snprintf(s, sizeof s, "%.*f", decimals, x);
+  std::string out = s;
+  if (out.find('.') != std::string::npos) {
+    while (out.back() == '0') out.pop_back();
+    if (out.back() == '.') out.pop_back();
+  }
+  return out == "-0" ? "0" : out;
+}
+std::string head(const char* kind, const std::string& id, const std::string& vin, int64_t at) {
+  return std::string("{\"id\":\"") + id + "\",\"kind\":\"" + kind + "\",\"vin\":\"" + vin + "\",\"at\":" + (at ? "\"" + iso_time(at) + "\"" : "null");
+}
+const std::map<uint8_t, const char*> kFreeze = {
+    {0x04, "load"}, {0x05, "coolant_c"}, {0x06, "stft"}, {0x07, "ltft"}, {0x0C, "rpm"}, {0x0D, "speed_kmh"}, {0x0F, "intake_c"}, {0x10, "maf"}, {0x11, "throttle"}};
+}  // namespace
+
+const char* const Drive::kNames[kFields] = {"speed_kmh", "rpm", "load", "throttle", "maf", "coolant_c", "intake_c", "stft", "ltft", "volts", "fuel_level"};
+
+std::string iso_time(int64_t unix_s) {
+  const time_t t = static_cast<time_t>(unix_s);
+  struct tm tm;
+  gmtime_r(&t, &tm);
+  char s[32];
+  strftime(s, sizeof s, "%Y-%m-%dT%H:%M:%SZ", &tm);
+  return s;
+}
+
+Drive::Drive(ObdClient& obd, Env env, float rest_volts, std::string fallback_vin)
+    : obd_(obd), env_(std::move(env)), check_id_(env_.new_id()), trip_id_(env_.new_id()), rest_volts_(rest_volts) {
+  std::fill(now_.v, now_.v + kFields, NAN);
+  now_.t = 0;
+  vin_ = obd_.vin();
+  if (vin_.empty() && valid_vin(fallback_vin)) vin_ = fallback_vin;
+  has_maf_ = obd_.supports(0x10);
+  last_answer_at_ = env_.unix_time();
+}
+
+bool Drive::poll(uint8_t pid, Field f) {
+  const float x = obd_.value(pid);
+  now_.v[f] = x;  // an unanswered question is a gap, not a repeat of the last value
+  return !std::isnan(x);
+}
+
+bool Drive::tick(float dt_s, float volts) {
+  duration_ += dt_s;
+  now_.t = duration_;
+  const float before = now_.v[kSpeed];
+  bool answered = poll(0x0D, kSpeed);
+  answered |= poll(0x0C, kRpm);
+  if (answered) {
+    poll(0x04, kLoad);
+    poll(0x11, kThrottle);
+    poll(0x10, kMaf);
+    if (ticks_ % 10 == 0) {
+      poll(0x05, kCoolant);
+      poll(0x0F, kIntake);
+      poll(0x06, kStft);
+      poll(0x07, kLtft);
+    }
+    if (ticks_ % 60 == 0) slow_poll();
+    else if (before > 0 && now_.v[kSpeed] == 0) read_meter();  // this may be the last stop
+    ticks_++;
+    last_answer_at_ = env_.unix_time();
+  } else {
+    for (Field f : {kLoad, kThrottle, kMaf}) now_.v[f] = NAN;
+  }
+  now_.v[kVolts] = volts;
+
+  const float speed = now_.v[kSpeed], maf = now_.v[kMaf], coolant = now_.v[kCoolant];
+  if (!std::isnan(speed)) {
+    distance_ += speed * dt_s / 3600.0f;
+    if (speed == 0) idle_ += dt_s;
+    max_speed_ = std::max(max_speed_, speed);
+  }
+  if (speed > 0 || now_.v[kRpm] > 0) ran_ = true;
+  if (!std::isnan(maf)) fuel_ += maf * kMafToLitres * dt_s;
+  if (!std::isnan(coolant)) coolant_max_ = std::isnan(coolant_max_) ? coolant : std::max(coolant_max_, coolant);
+  if (answered && !std::isnan(volts)) run_volts_ = volts;
+
+  ring_.push_back(now_);
+  while (!ring_.empty() && ring_.front().t < duration_ - kPreS) ring_.pop_front();
+  if (rec_) {
+    rec_->rows.push_back(now_);
+    if (duration_ - rec_->zero >= kPostS || rec_->rows.size() >= kMaxRows) end_recording();
+  }
+
+  if (coolant >= kOverheatC && fired_.insert("overheat").second) trigger("overheat", num(coolant) + " C");
+  if (answered && now_.v[kRpm] > 0 && volts < kLowRunningV) {
+    // Held for a few seconds, counted back through the ring.
+    float since = duration_;
+    for (auto it = ring_.rbegin(); it != ring_.rend() && it->v[kVolts] < kLowRunningV && it->v[kRpm] > 0; ++it) since = it->t;
+    if (duration_ - since >= kLowVoltsForS && fired_.insert("voltage").second) trigger("voltage", num(volts, 2) + " V");
+  }
+  return answered;
+}
+
+void Drive::slow_poll() {
+  poll(0x2F, kFuel);
+  if (vin_.empty()) vin_ = obd_.vin();
+  read_meter();
+  const Bytes ready = obd_.read(0x01);
+  Readiness r;
+  if (decode_readiness(ready.data(), ready.size(), r)) readiness_ = r;
+
+  std::vector<std::string> list;
+  if (obd_.codes(0x07, list)) { pending_ = list; pending_ok_ = true; }
+  if (!obd_.codes(0x03, list)) return;
+  stored_ = list;
+  stored_ok_ = true;
+  if (!stored_.empty() && (freeze_code_.empty() || std::find(stored_.begin(), stored_.end(), freeze_code_) == stored_.end())) {
+    std::vector<uint8_t> pids;
+    for (const auto& p : kFreeze) pids.push_back(p.first);
+    std::string code;
+    std::map<uint8_t, float> values;
+    if (obd_.freeze(pids, code, values)) { freeze_code_ = code; freeze_ = values; }
+  }
+  for (const auto& c : stored_) {
+    if (known_.insert(c).second && baseline_) trigger("code", c);  // codes from before this drive are not news
+  }
+  baseline_ = true;
+}
+
+void Drive::read_meter() {
+  if (obd_.supports(0xA6)) {
+    const Bytes d = obd_.read(0xA6);
+    if (d.size() >= 4) odometer_km_ = ((static_cast<uint32_t>(d[0]) << 24) | (d[1] << 16) | (d[2] << 8) | d[3]) / 10.0;
+  }
+  const float since = obd_.value(0x31);
+  if (!std::isnan(since)) since_clear_km_ = since;
+}
+
+void Drive::trigger(const char* reason, const std::string& detail) {
+  if (rec_) return;  // one at a time; the running one covers it
+  rec_ = Recording{reason, detail, duration_, env_.unix_time(), {}};
+  for (const Row& r : ring_) if (r.t >= duration_ - kPreS) rec_->rows.push_back(r);
+}
+
+void Drive::end_recording() {
+  if (!rec_) return;
+  Recording r = std::move(*rec_);
+  rec_.reset();
+  if (vin_.empty()) return;
+  std::string s = head("event", env_.new_id(), vin_, r.at);
+  const std::string id = s.substr(7, s.find('"', 7) - 7);
+  s += ",\"reason\":\"" + std::string(r.reason) + "\",\"detail\":\"" + r.detail + "\",\"fields\":[\"t\"";
+  for (const char* n : kNames) s += std::string(",\"") + n + "\"";
+  s += "],\"rows\":[";
+  for (size_t i = 0; i < r.rows.size(); i++) {
+    s += (i ? ",[" : "[") + num(r.rows[i].t - r.zero);
+    for (float x : r.rows[i].v) s += "," + num(x);
+    s += "]";
+  }
+  s += "]}";
+  env_.emit({'e', id, std::move(s)});
+}
+
+void Drive::finish() { end_recording(); }
+
+std::vector<Record> Drive::summary() const {
+  if (vin_.empty() || duration_ < 1) return {};
+  std::string c = head("check", check_id_, vin_, last_answer_at_);
+  c += ",\"odometer_km\":" + num(odometer_km_) + ",\"since_clear_km\":" + num(since_clear_km_, 0);
+  c += ",\"battery_rest_v\":" + num(rest_volts_, 2) + ",\"battery_run_v\":" + num(run_volts_, 2) + ",\"readiness\":";
+  if (readiness_) {
+    c += std::string("{\"mil\":") + (readiness_->mil ? "true" : "false") + ",\"monitors\":{";
+    bool first = true;
+    for (const auto& m : readiness_->monitors) { c += (first ? "\"" : ",\"") + m.first + "\":" + (m.second ? "true" : "false"); first = false; }
+    c += "}}";
+  } else c += "null";
+  c += ",\"codes\":";
+  if (stored_ok_ && pending_ok_) {
+    c += "[";
+    bool first = true;
+    auto add = [&](const std::string& code, const char* state, bool with_freeze) {
+      c += std::string(first ? "" : ",") + "{\"code\":\"" + code + "\",\"state\":\"" + state + "\"";
+      first = false;
+      if (with_freeze && !freeze_.empty()) {
+        c += ",\"freeze\":{";
+        bool f1 = true;
+        for (const auto& v : freeze_) { c += std::string(f1 ? "\"" : ",\"") + kFreeze.at(v.first) + "\":" + num(v.second); f1 = false; }
+        c += "}";
+      }
+      c += "}";
+    };
+    for (const auto& x : stored_) add(x, "stored", x == freeze_code_);
+    for (const auto& x : pending_) if (std::find(stored_.begin(), stored_.end(), x) == stored_.end()) add(x, "pending", false);
+    c += "]";
+  } else c += "null";  // not the same as none: the server would mark them all as gone
+  c += "}";
+
+  std::string t = head("trip", trip_id_, vin_, last_answer_at_);
+  t += ",\"duration_s\":" + num(duration_, 0) + ",\"distance_km\":" + num(distance_, 2) + ",\"idle_s\":" + num(std::min(idle_, duration_), 0);
+  t += ",\"max_kmh\":" + num(max_speed_, 0) + ",\"fuel_l\":" + (has_maf_ ? num(fuel_, 2) : "null") + ",\"coolant_max_c\":" + num(coolant_max_, 0) + "}";
+  std::vector<Record> out{{'c', check_id_, std::move(c)}};
+  if (distance_ >= 0.1f) out.push_back({'t', trip_id_, std::move(t)});  // warming up in the drive is not a trip
+  return out;
+}
+
+float RestVolts::value() const {
+  const int have = static_cast<int>(std::min<uint32_t>(n, kSize));
+  if (rested_s < kRestS || have < 5) return NAN;
+  std::vector<float> s(v, v + have);
+  std::sort(s.begin(), s.end());
+  return s[static_cast<size_t>(have / 2)];
+}
+
+bool EndWatch::over(bool answered, float rpm, float speed, float volts, float dt_s) {
+  silent_ = answered ? 0 : silent_ + dt_s;
+  // A hybrid at a light has no rpm and no speed, but its 12 V supply stays up.
+  const bool low = r_.has_sense && volts < r_.off_volts;
+  const bool still = answered && !(rpm > 0) && !(speed > 0) && low;
+  still_ = still ? still_ + dt_s : 0;
+  // Five minutes of nothing at all: more likely a charger on a parked car than a hybrid at a light.
+  parked_ = answered && !(rpm > 0) && !(speed > 0) ? parked_ + dt_s : 0;
+  return silent_ >= 10 || still_ >= 30 || parked_ >= 300;
+}
+
+}  // namespace gb

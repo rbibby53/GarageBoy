@@ -18,6 +18,7 @@ jobs:
         with:
           node-version: 26
       - run: npm test
+      - run: firmware/host/run.sh
 
   version:
     # On main: does package.json name a version that has not been released yet?

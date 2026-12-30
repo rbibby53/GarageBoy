@@ -1,6 +1,6 @@
 # OBD dongle protocol, version 1
 
-What the firmware sends to GarageBoy. `dev/sim-dongle.js` is a working client to compare against.
+What the firmware sends to GarageBoy. The [firmware](../firmware/README.md) is one client, `dev/sim-dongle.js` a simulated one.
 
 ## Request
 
@@ -78,4 +78,4 @@ Rules for the dongle:
 
 ## Not verified yet
 
-The PID decoding in the simulator follows the published J1979 formulas and has only been run against the simulated car. Check it against a real one before trusting it in firmware.
+The PID decoding in the simulator and the firmware follows the published J1979 formulas and has only been run against simulated cars.

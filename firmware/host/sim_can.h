@@ -1,0 +1,191 @@
+// A pretend car on a pretend CAN bus, answering frame by frame like ISO 15765 control units.
+// Time is simulated: waiting costs nothing.
+#pragma once
+#include <deque>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "gb/obd.h"
+
+struct SimEcu {
+  uint32_t reply_id;
+  std::map<gb::Bytes, gb::Bytes> answers;  // request -> whole message
+  int pending_first = 0;                   // answers "please wait" this many times
+  bool mute = false;
+  gb::Bytes rest;                          // what is left of a long answer, waiting for the go-ahead
+  uint8_t next = 1;
+};
+
+class SimBus : public gb::CanBus {
+ public:
+  bool ext = false;
+  bool plugged = true;
+  int drop_frame = -1;  // lose the n-th frame of the next long answer
+  bool noise = false;   // other traffic on the bus
+  std::vector<SimEcu> ecus;
+  std::vector<gb::Frame> sent;
+  std::function<void()> on_request;
+  uint32_t now = 1000;
+
+  uint32_t now_ms() override { return now; }
+
+  bool send(const gb::Frame& f) override {
+    now += 1;
+    sent.push_back(f);
+    if (!plugged) return false;
+    if (f.ext != ext) return true;  // someone acknowledges it, nobody answers
+    for (auto& e : ecus) {
+      const uint32_t phys = ext ? 0x18DA00F1u | ((e.reply_id & 0xFF) << 8) : e.reply_id - 8;
+      const bool functional = f.id == (ext ? 0x18DB33F1u : 0x7DFu);
+      if (e.mute || (!functional && f.id != phys)) continue;
+      if ((f.data[0] >> 4) == 3) { flow(e); continue; }
+      if (on_request) on_request();
+      const gb::Bytes req(f.data + 1, f.data + 1 + (f.data[0] & 15));
+      const auto it = e.answers.find(req);
+      if (it == e.answers.end()) {
+        if (!functional) push(e.reply_id, {0x03, 0x7F, req[0], 0x12}, 10);  // not supported
+        continue;
+      }
+      for (int i = 0; i < e.pending_first; i++) push(e.reply_id, {0x03, 0x7F, req[0], 0x78}, 20);
+      reply(e, it->second, e.pending_first ? 400 : 10);
+    }
+    return true;
+  }
+
+  bool recv(gb::Frame& f, uint32_t timeout_ms) override {
+    if (noise && timeout_ms && ++noise_n_ % 2) { f = {}; f.id = 0x2C4; f.len = 8; now += 1; return true; }
+    if (queue_.empty() || queue_.front().at > now + timeout_ms) { now += timeout_ms; return false; }
+    now = std::max(now, queue_.front().at);
+    f = queue_.front().f;
+    queue_.pop_front();
+    return true;
+  }
+
+ private:
+  struct Timed { uint32_t at; gb::Frame f; };
+  std::deque<Timed> queue_;
+  uint32_t noise_n_ = 0;
+
+  void push(uint32_t id, gb::Bytes d, uint32_t delay) {
+    gb::Frame f;
+    f.id = id;
+    f.ext = ext;
+    f.len = 8;
+    std::fill(f.data, f.data + 8, 0xAA);  // padding must not be read as data
+    std::copy(d.begin(), d.end(), f.data);
+    const uint32_t at = std::max(now + delay, queue_.empty() ? 0 : queue_.back().at);
+    queue_.push_back({at, f});
+  }
+  void reply(SimEcu& e, const gb::Bytes& m, uint32_t delay) {
+    if (m.size() <= 7) {
+      gb::Bytes d{static_cast<uint8_t>(m.size())};
+      d.insert(d.end(), m.begin(), m.end());
+      push(e.reply_id, d, delay);
+      return;
+    }
+    gb::Bytes d{static_cast<uint8_t>(0x10 | (m.size() >> 8)), static_cast<uint8_t>(m.size())};
+    d.insert(d.end(), m.begin(), m.begin() + 6);
+    push(e.reply_id, d, delay);
+    e.rest.assign(m.begin() + 6, m.end());
+    e.next = 1;
+  }
+  void flow(SimEcu& e) {
+    for (int n = 0; !e.rest.empty(); n++) {
+      const size_t k = std::min<size_t>(7, e.rest.size());
+      gb::Bytes d{static_cast<uint8_t>(0x20 | e.next)};
+      d.insert(d.end(), e.rest.begin(), e.rest.begin() + static_cast<long>(k));
+      if (n != drop_frame) push(e.reply_id, d, 2);
+      e.rest.erase(e.rest.begin(), e.rest.begin() + static_cast<long>(k));
+      e.next = (e.next + 1) & 15;
+    }
+    drop_frame = -1;
+  }
+};
+
+// What the car is doing, turned into answers.
+struct SimCar {
+  SimBus& bus;
+  std::string vin = "JTMS1M00000000001";
+  double odometer_km = 93845.2;
+  bool has_odometer = true;
+  double since_clear_km = 4200;
+  double speed = 0, coolant = 20, rpm = 0;
+  std::vector<gb::Bytes> stored, pending;  // {hi, lo}
+  std::vector<gb::Bytes> gearbox_stored;
+
+  explicit SimCar(SimBus& b, bool ext = false) : bus(b) {
+    b.ext = ext;
+    b.ecus.resize(2);
+    b.ecus[0].reply_id = ext ? 0x18DAF110 : 0x7E8;
+    b.ecus[1].reply_id = ext ? 0x18DAF118 : 0x7E9;
+    b.on_request = [this] { refresh(); };
+    refresh();
+  }
+
+  static gb::Bytes bitmap(std::initializer_list<int> offsets) {
+    gb::Bytes b(4);
+    for (int o : offsets) b[(o - 1) / 8] |= 0x80 >> ((o - 1) % 8);
+    return b;
+  }
+  void refresh() {
+    using gb::Bytes;
+    auto& a = bus.ecus[0].answers;
+    auto set = [&](Bytes req, Bytes data) {
+      Bytes m{static_cast<uint8_t>(req[0] | 0x40)};
+      m.insert(m.end(), req.begin() + 1, req.end());
+      m.insert(m.end(), data.begin(), data.end());
+      a[req] = m;
+    };
+    auto u8 = [](double x) { return static_cast<uint8_t>(x); };
+    auto u16 = [&](double x) { const auto n = static_cast<uint32_t>(x); return Bytes{static_cast<uint8_t>(n >> 8), static_cast<uint8_t>(n)}; };
+    set({1, 0x00}, bitmap({1, 4, 5, 6, 7, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 32}));
+    set({1, 0x20}, has_odometer ? bitmap({0x0F, 0x11, 32}) : bitmap({0x0F, 0x11}));
+    if (has_odometer) {
+      set({1, 0x40}, bitmap({32}));
+      set({1, 0x60}, bitmap({32}));
+      set({1, 0x80}, bitmap({32}));
+      set({1, 0xA0}, bitmap({6}));
+      const auto o = static_cast<uint32_t>(odometer_km * 10);
+      set({1, 0xA6}, {u8(o >> 24), u8((o >> 16) & 255), u8((o >> 8) & 255), u8(o & 255)});
+    }
+    set({1, 0x01}, {static_cast<uint8_t>((stored.empty() ? 0 : 0x80) | stored.size()), 0x07, 0xE5, 0x04});
+    set({1, 0x04}, {90});
+    set({1, 0x05}, {u8(coolant + 40)});
+    set({1, 0x06}, {131});
+    set({1, 0x07}, {133});
+    set({1, 0x0C}, u16(rpm * 4));
+    set({1, 0x0D}, {u8(speed)});
+    set({1, 0x0F}, {65});
+    set({1, 0x10}, u16(speed > 0 ? 1200 : 250));
+    set({1, 0x11}, {50});
+    set({1, 0x2F}, {180});
+    set({1, 0x31}, u16(since_clear_km));
+    set({9, 0x02}, [&] { Bytes b{1}; b.insert(b.end(), vin.begin(), vin.end()); return b; }());
+    auto codes = [](uint8_t mode, const std::vector<Bytes>& list) {
+      Bytes m{mode, static_cast<uint8_t>(list.size())};
+      for (const auto& c : list) m.insert(m.end(), c.begin(), c.end());
+      return m;
+    };
+    a[{3}] = codes(0x43, stored);
+    a[{7}] = codes(0x47, pending);
+    bus.ecus[1].answers[{3}] = codes(0x43, gearbox_stored);
+    bus.ecus[1].answers[{7}] = codes(0x47, {});
+    bus.ecus[1].answers[{1, 0x00}] = Bytes{0x41, 0x00, 0x80, 0, 0, 0};
+    if (!stored.empty()) {
+      a[{2, 0x02, 0}] = {0x42, 0x02, 0, stored[0][0], stored[0][1]};
+      a[{2, 0x0C, 0}] = {0x42, 0x0C, 0, 0x0B, 0xB8};
+      a[{2, 0x05, 0}] = {0x42, 0x05, 0, 130};
+    } else {
+      a[{2, 0x02, 0}] = {0x42, 0x02, 0, 0, 0};
+    }
+  }
+  void second(double kmh) {
+    speed = kmh;
+    rpm = kmh > 0 ? 1800 : 750;
+    odometer_km += kmh / 3600;
+    since_clear_km += kmh / 3600;
+    if (coolant < 90) coolant += 0.2;
+  }
+};

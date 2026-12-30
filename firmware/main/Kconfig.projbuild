@@ -1,0 +1,22 @@
+menu "GarageBoy dongle"
+    comment "Defaults are for the Autosport Labs ESP32-CAN-X2 (CAN1)"
+    config GB_CAN_TX
+        int "GPIO to the CAN transceiver's TXD (D, CTX)"
+        default 7
+    config GB_CAN_RX
+        int "GPIO from the CAN transceiver's RXD (R, CRX)"
+        default 6
+    config GB_CAN_STANDBY
+        int "GPIO to the transceiver's standby pin (Rs), high = standby; -1 if not wired"
+        default -1
+    config GB_SENSE_GPIO
+        int "GPIO (ADC1, 1 to 10) that reads the car's 12 V through the divider"
+        range 1 10
+        default 1
+    config GB_ON_CENTIVOLTS
+        int "Engine counts as running from this many hundredths of a volt"
+        default 1320
+    config GB_OFF_CENTIVOLTS
+        int "Engine counts as off below this many hundredths of a volt"
+        default 1300
+endmenu

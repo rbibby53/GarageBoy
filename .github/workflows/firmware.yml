@@ -1,0 +1,33 @@
+name: Firmware
+
+# Builds the OBD dongle's firmware. The result can be downloaded from the run and flashed without a toolchain.
+on:
+  push:
+    branches: [main]
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+  pull_request:
+    paths: ['firmware/**', '.github/workflows/firmware.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1.1
+    defaults:
+      run:
+        shell: bash
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          . "$IDF_PATH/export.sh"
+          idf.py build
+          mkdir out
+          cp build/garageboy-dongle.bin out/
+          cd build && python -m esptool --chip esp32s3 merge-bin -o ../out/garageboy-dongle-full.bin @flash_args
+      - uses: actions/upload-artifact@v4
+        with:
+          name: garageboy-dongle
+          path: firmware/out/

@@ -1,0 +1,84 @@
+// OBD-II over CAN (ISO 15765-4): asking questions and decoding the answers.
+// No ESP32 code in this component, so it also builds and runs on a PC (see firmware/host).
+#pragma once
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace gb {
+
+struct Frame {
+  uint32_t id = 0;
+  bool ext = false;  // 29-bit id
+  uint8_t len = 0;
+  uint8_t data[8] = {};
+};
+
+class CanBus {
+ public:
+  virtual ~CanBus() = default;
+  virtual bool send(const Frame& f) = 0;                 // false if nobody acknowledged it
+  virtual bool recv(Frame& f, uint32_t timeout_ms) = 0;  // false on timeout
+  virtual uint32_t now_ms() = 0;
+};
+
+using Bytes = std::vector<uint8_t>;
+struct Reply {
+  uint32_t id;  // which control unit answered
+  Bytes data;   // the message without the transport bytes, e.g. 41 0C 1A F8
+};
+
+struct Readiness {
+  bool mil = false;
+  std::map<std::string, bool> monitors;  // only the ones this car has; true = finished
+};
+
+// ---- decoding (SAE J1979). `d` is the data after the mode and PID bytes. ----
+// NAN when the PID is unknown or the data too short.
+float decode_pid(uint8_t pid, const uint8_t* d, size_t n);
+bool decode_readiness(const uint8_t* d, size_t n, Readiness& out);
+std::string decode_dtc(uint8_t hi, uint8_t lo);
+bool valid_vin(const std::string& vin);
+
+class ObdClient {
+ public:
+  explicit ObdClient(CanBus& bus) : bus_(bus) {}
+
+  // Finds out whether the car answers, and with which kind of id. Reads the list of supported PIDs.
+  bool connect();
+  bool connected() const { return ecu_ != 0; }
+  bool extended() const { return ext_; }
+  uint32_t ecu() const { return ecu_; }
+  const std::set<uint8_t>& pids() const { return pids_; }
+  bool supports(uint8_t pid) const { return pids_.count(pid) != 0; }
+
+  // Raw data of a mode 01 PID from the engine computer; empty when there is no answer.
+  Bytes read(uint8_t pid);
+  float value(uint8_t pid);
+  std::string vin();
+  // Mode 03 (stored) or 07 (pending), from every control unit. False when the list may be
+  // incomplete: a missing code would be taken for a repaired one.
+  bool codes(uint8_t mode, std::vector<std::string>& out);
+  // Freeze frame 0: the code it belongs to and the raw values of the given PIDs.
+  bool freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values);
+
+  // One request. to = 0 asks every control unit and collects all answers.
+  // Refuses anything but the read-only modes: this device must never change the car.
+  std::vector<Reply> ask(const Bytes& request, uint32_t to = 0);
+
+ private:
+  bool send_single(uint32_t id, const Bytes& payload);
+  uint32_t request_id(uint32_t reply_id) const;
+  bool is_reply(const Frame& f) const;
+
+  CanBus& bus_;
+  bool ext_ = false;
+  uint32_t ecu_ = 0;  // reply id of the engine computer
+  std::set<uint8_t> pids_;
+  std::map<uint8_t, std::set<uint32_t>> code_ecus_;  // who has answered mode 03 / 07 so far
+};
+
+}  // namespace gb

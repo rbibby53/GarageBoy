@@ -1,0 +1,240 @@
+#include "gb/obd.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+namespace gb {
+
+namespace {
+constexpr uint32_t kFunctional11 = 0x7DF, kFunctional29 = 0x18DB33F1;
+constexpr uint32_t kFirstAnswerMs = 100;   // the standard allows a control unit 50 ms
+constexpr uint32_t kNextFrameMs = 250;     // between frames of a long answer
+constexpr uint32_t kPendingMs = 5000;      // after "please wait" (7F xx 78)
+constexpr size_t kMaxMessage = 512;
+
+bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x07 || mode == 0x09; }
+}  // namespace
+
+// ---- decoding ----------------------------------------------------------------
+
+float decode_pid(uint8_t pid, const uint8_t* d, size_t n) {
+  auto u16 = [&] { return static_cast<float>(d[0] * 256 + d[1]); };
+  switch (pid) {
+    case 0x04: case 0x11: case 0x2F: return n >= 1 ? d[0] * 100.0f / 255.0f : NAN;  // load, throttle, fuel level: %
+    case 0x05: case 0x0F: return n >= 1 ? d[0] - 40.0f : NAN;                       // coolant, intake air: C
+    case 0x06: case 0x07: return n >= 1 ? (d[0] - 128) * 100.0f / 128.0f : NAN;     // fuel trims: %
+    case 0x0C: return n >= 2 ? u16() / 4.0f : NAN;                                  // rpm
+    case 0x0D: return n >= 1 ? static_cast<float>(d[0]) : NAN;                      // km/h
+    case 0x10: return n >= 2 ? u16() / 100.0f : NAN;                                // airflow: g/s
+    case 0x31: return n >= 2 ? u16() : NAN;                                         // km since codes were cleared
+    default: return NAN;
+  }
+}
+
+bool decode_readiness(const uint8_t* d, size_t n, Readiness& out) {
+  if (n < 4) return false;
+  static const char* const kAlways[3] = {"misfire", "fuel_system", "components"};
+  static const char* const kSpark[8] = {"catalyst", "heated_catalyst", "evap", "secondary_air", nullptr, "o2_sensor", "o2_heater", "egr"};
+  static const char* const kDiesel[8] = {"nmhc_catalyst", "nox", nullptr, "boost", nullptr, "exhaust_sensor", "pm_filter", "egr"};
+  out.mil = d[0] & 0x80;
+  out.monitors.clear();
+  for (int i = 0; i < 3; i++) if (d[1] & (1 << i)) out.monitors[kAlways[i]] = !(d[1] & (1 << (i + 4)));
+  const auto& names = d[1] & 0x08 ? kDiesel : kSpark;
+  for (int i = 0; i < 8; i++) if (names[i] && d[2] & (1 << i)) out.monitors[names[i]] = !(d[3] & (1 << i));
+  return true;
+}
+
+std::string decode_dtc(uint8_t hi, uint8_t lo) {
+  char s[8];
+  snprintf(s, sizeof s, "%c%d%X%02X", "PCBU"[hi >> 6], (hi >> 4) & 3, hi & 15, lo);
+  return s;
+}
+
+bool valid_vin(const std::string& vin) {
+  return vin.size() == 17 && std::all_of(vin.begin(), vin.end(), [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z' && c != 'I' && c != 'O' && c != 'Q');
+  });
+}
+
+// ---- transport (ISO 15765-2) -------------------------------------------------
+
+bool ObdClient::send_single(uint32_t id, const Bytes& payload) {
+  Frame f;
+  f.id = id;
+  f.ext = ext_;
+  f.len = 8;
+  f.data[0] = static_cast<uint8_t>(payload.size());
+  std::copy(payload.begin(), payload.end(), f.data + 1);
+  return bus_.send(f);
+}
+
+uint32_t ObdClient::request_id(uint32_t reply_id) const {
+  return ext_ ? 0x18DA00F1u | ((reply_id & 0xFF) << 8) : reply_id - 8;
+}
+
+bool ObdClient::is_reply(const Frame& f) const {
+  if (f.ext != ext_ || f.len < 2) return false;
+  return ext_ ? (f.id & 0xFFFFFF00u) == 0x18DAF100u : f.id >= 0x7E8 && f.id <= 0x7EF;
+}
+
+std::vector<Reply> ObdClient::ask(const Bytes& request, uint32_t to) {
+  std::vector<Reply> done;
+  if (request.empty() || request.size() > 7 || !read_only(request[0])) return done;
+  const uint8_t mode = request[0];
+
+  Frame f;
+  for (int i = 0; i < 64 && bus_.recv(f, 0); i++) {}  // late answers to an earlier question
+  if (!send_single(to ? request_id(to) : ext_ ? kFunctional29 : kFunctional11, request)) return done;
+
+  struct Partial { size_t want; uint8_t next; Bytes data; uint32_t deadline; };
+  std::map<uint32_t, Partial> parts;
+  std::map<uint32_t, uint32_t> waiting;  // asked us to be patient, until when
+  const uint32_t start = bus_.now_ms();
+
+  auto finish = [&](uint32_t id, Bytes data) {
+    if (data.size() >= 3 && data[0] == 0x7F && data[1] == mode) {
+      if (data[2] == 0x78) waiting[id] = bus_.now_ms() + kPendingMs;
+      else waiting.erase(id);
+      return;
+    }
+    // Must be the answer to this very question.
+    if (data.empty() || data[0] != (mode | 0x40)) return;
+    if (request.size() > 1 && (data.size() < 2 || data[1] != request[1])) return;
+    waiting.erase(id);
+    for (const auto& r : done) if (r.id == id) return;
+    done.push_back({id, std::move(data)});
+  };
+
+  for (;;) {
+    const uint32_t now = bus_.now_ms();
+    // How much longer is anything still expected?
+    int32_t left = static_cast<int32_t>(start + kFirstAnswerMs - now);
+    for (auto it = parts.begin(); it != parts.end();) {
+      const int32_t l = static_cast<int32_t>(it->second.deadline - now);
+      if (l <= 0) { it = parts.erase(it); continue; }
+      left = std::max(left, l);
+      ++it;
+    }
+    for (const auto& w : waiting) left = std::max(left, static_cast<int32_t>(w.second - now));
+    if (left <= 0) break;
+    if (!bus_.recv(f, static_cast<uint32_t>(left))) continue;
+    if (!is_reply(f) || (to && f.id != to)) continue;
+
+    const uint8_t kind = f.data[0] >> 4;
+    if (kind == 0) {  // the whole message in one frame
+      const size_t n = f.data[0] & 15;
+      if (n >= 1 && n <= 7 && n < f.len) finish(f.id, Bytes(f.data + 1, f.data + 1 + n));
+    } else if (kind == 1 && f.len == 8) {  // first of several
+      const size_t n = (f.data[0] & 15) * 256u + f.data[1];
+      if (n < 8 || n > kMaxMessage) continue;
+      parts[f.id] = {n, 1, Bytes(f.data + 2, f.data + 8), bus_.now_ms() + kNextFrameMs};
+      Frame go;  // "send the rest, no pauses"
+      go.id = request_id(f.id);
+      go.ext = ext_;
+      go.len = 8;
+      go.data[0] = 0x30;
+      bus_.send(go);
+    } else if (kind == 2) {
+      auto it = parts.find(f.id);
+      if (it == parts.end()) continue;
+      Partial& p = it->second;
+      if ((f.data[0] & 15) != p.next) { parts.erase(it); continue; }  // a frame went missing
+      p.next = (p.next + 1) & 15;
+      p.deadline = bus_.now_ms() + kNextFrameMs;
+      for (int i = 1; i < f.len && p.data.size() < p.want; i++) p.data.push_back(f.data[i]);
+      if (p.data.size() == p.want) {
+        Bytes whole = std::move(p.data);
+        parts.erase(it);
+        finish(f.id, std::move(whole));
+      }
+    }
+    if (to && (!done.empty() || (parts.empty() && waiting.empty() && f.data[1] == 0x7F))) break;
+  }
+  return done;
+}
+
+// ---- questions ---------------------------------------------------------------
+
+bool ObdClient::connect() {
+  ecu_ = 0;
+  pids_.clear();
+  code_ecus_.clear();
+  std::vector<Reply> r;
+  for (bool ext : {false, true}) {
+    ext_ = ext;
+    r = ask({0x01, 0x00});
+    if (!r.empty()) break;
+  }
+  if (r.empty()) return false;
+  // The engine computer is the lowest id: 7E8, or 18DAF110.
+  uint32_t ecu = r[0].id;
+  for (const auto& x : r) ecu = std::min(ecu, x.id);
+  ecu_ = ecu;
+  for (int base = 0; base <= 0xE0; base += 0x20) {
+    const Bytes map = read(static_cast<uint8_t>(base));
+    if (map.size() < 4) break;
+    for (int i = 0; i < 32; i++) if (map[i / 8] & (0x80 >> (i % 8))) pids_.insert(static_cast<uint8_t>(base + i + 1));
+    if (!(map[3] & 1)) break;
+  }
+  return true;
+}
+
+Bytes ObdClient::read(uint8_t pid) {
+  if (!ecu_) return {};
+  const auto r = ask({0x01, pid}, ecu_);
+  return r.empty() ? Bytes{} : Bytes(r[0].data.begin() + 2, r[0].data.end());
+}
+
+float ObdClient::value(uint8_t pid) {
+  if (!supports(pid)) return NAN;
+  const Bytes d = read(pid);
+  return decode_pid(pid, d.data(), d.size());
+}
+
+std::string ObdClient::vin() {
+  for (const auto& r : ask({0x09, 0x02})) {
+    // 49 02 01 and then 17 characters; some cars pad the front with zeros.
+    std::string s;
+    for (size_t i = 3; i < r.data.size(); i++) if (r.data[i] > ' ' && r.data[i] < 0x7F) s += static_cast<char>(r.data[i]);
+    if (valid_vin(s)) return s;
+  }
+  return "";
+}
+
+bool ObdClient::codes(uint8_t mode, std::vector<std::string>& out) {
+  out.clear();
+  const auto replies = ask({mode});
+  std::set<uint32_t> answered;
+  for (const auto& r : replies) {
+    const size_t count = r.data.size() > 1 ? r.data[1] : 0;
+    if (r.data.size() < 2 + count * 2) continue;  // cut short
+    answered.insert(r.id);
+    for (size_t i = 0; i < count; i++) {
+      const uint8_t hi = r.data[2 + i * 2], lo = r.data[3 + i * 2];
+      const std::string code = decode_dtc(hi, lo);
+      if ((hi || lo) && std::find(out.begin(), out.end(), code) == out.end()) out.push_back(code);
+    }
+  }
+  auto& known = code_ecus_[mode];
+  const bool complete = answered.count(ecu_) && std::includes(answered.begin(), answered.end(), known.begin(), known.end());
+  known.insert(answered.begin(), answered.end());
+  return complete;
+}
+
+bool ObdClient::freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values) {
+  values.clear();
+  if (!ecu_) return false;
+  const auto r = ask({0x02, 0x02, 0x00}, ecu_);  // 42 02 00 hi lo
+  if (r.empty() || r[0].data.size() < 5 || !(r[0].data[3] || r[0].data[4])) return false;
+  code = decode_dtc(r[0].data[3], r[0].data[4]);
+  for (uint8_t pid : pids) {
+    const auto v = ask({0x02, pid, 0x00}, ecu_);
+    if (v.empty() || v[0].data.size() < 4) continue;
+    const float x = decode_pid(pid, v[0].data.data() + 3, v[0].data.size() - 3);
+    if (!std::isnan(x)) values[pid] = x;
+  }
+  return true;
+}
+
+}  // namespace gb
