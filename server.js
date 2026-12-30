@@ -13,12 +13,13 @@ const { createOidc } = require('./lib/oidc');
 const { HttpError, bad, str, num, dateStr, cents } = require('./lib/validate');
 const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
+const { createObd, MIGRATE_V7 } = require('./lib/obd');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 const VERSION = require('./package.json').version;
 const ADMIN_EDIT_PERMS = 'meter,log,schedule,glovebox'; // what an admin in edit mode may change on someone else's vehicle
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
@@ -232,21 +233,26 @@ function createApp(dbPath, config = {}) {
   }
   if (db.prepare('PRAGMA user_version').get().user_version < 7) {
     db.exec('BEGIN');
-    // Existing members and invites keep exactly what they could do before.
-    db.exec(`ALTER TABLE vehicle_members ADD COLUMN perms TEXT NOT NULL DEFAULT '${DEFAULT_PERMS}';
-             ALTER TABLE vehicle_invites ADD COLUMN perms TEXT NOT NULL DEFAULT '${DEFAULT_PERMS}';
-             PRAGMA user_version = 7;`);
+    db.exec(MIGRATE_V7);
     db.exec('COMMIT');
   }
   if (db.prepare('PRAGMA user_version').get().user_version < 8) {
     db.exec('BEGIN');
-    db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 8;');
+    // Existing members and invites keep exactly what they could do before.
+    db.exec(`ALTER TABLE vehicle_members ADD COLUMN perms TEXT NOT NULL DEFAULT '${DEFAULT_PERMS}';
+             ALTER TABLE vehicle_invites ADD COLUMN perms TEXT NOT NULL DEFAULT '${DEFAULT_PERMS}';
+             PRAGMA user_version = 8;`);
     db.exec('COMMIT');
   }
   if (db.prepare('PRAGMA user_version').get().user_version < 9) {
     db.exec('BEGIN');
+    db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 9;');
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 10) {
+    db.exec('BEGIN');
     // What admins did: every change made in someone else's garage, and every admin action.
-    db.exec('CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL); PRAGMA user_version = 9;');
+    db.exec('CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL); PRAGMA user_version = 10;');
     db.exec('COMMIT');
   }
 
@@ -400,9 +406,15 @@ function createApp(dbPath, config = {}) {
 
   const extras = createExtras({
     q, tx, config, vehicleFor, vehicleOfRow, settingsOf,
+    obd: () => obd,
     vehiclesFor: (user) => vehiclesFor(user),
     // Uploaded files sit next to the database.
     filesDir: config.filesDir || (dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'garageboy-files-')) : path.join(path.dirname(dbPath), 'files')),
+  });
+
+  const obd = createObd({
+    q, tx, vehicleFor, vehicleOfRow,
+    onNews: (vehicleId) => { extras.pushObd(vehicleId).catch((e) => console.error('OBD alert failed:', e.message)); },
   });
 
   const directory = createDirectory({ q, tx, config, avatarOf });
@@ -410,7 +422,7 @@ function createApp(dbPath, config = {}) {
   // ---- state ----------------------------------------------------------------
 
   function vehicleState(v, today) {
-    const readings = q('SELECT id, date, miles, log_id, fuel_id FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
+    const readings = q('SELECT id, date, miles, log_id, fuel_id, source FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
     const logs = q(`SELECT l.id, l.date, l.odometer, l.title, l.cost_cents, l.shop, l.notes, u.name AS by, l.user_id AS by_id
                     FROM service_logs l LEFT JOIN users u ON u.id = l.user_id
                     WHERE l.vehicle_id = ? ORDER BY l.date DESC, l.odometer DESC, l.id DESC`).all(v.id);
@@ -454,6 +466,7 @@ function createApp(dbPath, config = {}) {
       invites: invites.map((r) => r.email),
       invite_perms: Object.fromEntries(invites.map((r) => [r.email, permsOf(r.perms)])),
       ...extras.vehicleExtra(v, logs, today),
+      obd: obd.vehicleObd(v),
       recalls: undefined, recalls_done: undefined, // raw columns; see `recall`
     };
   }
@@ -482,6 +495,7 @@ function createApp(dbPath, config = {}) {
       settings: settingsOf(user),
       instance: instance(),
       trophies: extras.achievements(user, vehicles),
+      obd: obd.userObd(user),
       features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
@@ -620,6 +634,7 @@ function createApp(dbPath, config = {}) {
       const id = insertVehicle(f, kind, user.id);
       if (odo != null) q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)').run(id, due.today(), odo, user.id);
       if (b.template !== 'none') insertTemplate(id, kind);
+      obd.adopt(user);
       return { id };
     })],
     ['PUT', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
@@ -627,6 +642,7 @@ function createApp(dbPath, config = {}) {
       const f = vehicleFields(b);
       q('UPDATE vehicles SET name=?, year=?, make=?, model=?, trim=?, vin=?, plate=?, color=?, style=? WHERE id=?')
         .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, styleFor(vehicleFor(user, m[1]).type, f.style), m[1]);
+      tx(() => obd.adopt(user)); // a dongle may already be waiting for this VIN
       return { ok: true };
     }],
     ['DELETE', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
@@ -800,7 +816,7 @@ function createApp(dbPath, config = {}) {
           baseline_date: s.baseline_date, baseline_odometer: s.baseline_odometer,
         })),
         logs: v.logs.map((l) => ({ date: l.date, odometer: l.odometer, title: l.title, cost_cents: l.cost_cents, shop: l.shop, notes: l.notes, item_ids: l.item_ids })),
-        readings: v.readings.filter((r) => !r.log_id && !r.fuel_id).map((r) => ({ date: r.date, miles: r.miles })),
+        readings: v.readings.filter((r) => !r.log_id && !r.fuel_id).map((r) => ({ date: r.date, miles: r.miles, ...(r.source ? { source: r.source } : {}) })),
         ...extras.exportExtra(v),
       }));
       const data = { app: 'garageboy', version: 2, exported_at: new Date().toISOString(), vehicles };
@@ -832,8 +848,9 @@ function createApp(dbPath, config = {}) {
           }, user.id);
         }
         for (const r of list(bv.readings)) {
-          q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)')
-            .run(vid, dateStr(r?.date, 'date'), num(r?.miles, 'reading', { required: true, decimals: dec }), user.id);
+          const auto = r?.source === 'obd'; // from a dongle, so nobody's XP
+          q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id, source) VALUES (?,?,?,?,?)')
+            .run(vid, dateStr(r?.date, 'date'), num(r?.miles, 'reading', { required: true, decimals: dec }), auto ? null : user.id, auto ? 'obd' : '');
         }
         extras.importExtra({ id: vid, unit: kind.unit }, bv, user.id);
       }
@@ -958,6 +975,7 @@ function createApp(dbPath, config = {}) {
       return s;
     }],
     ...extras.routes,
+    ...obd.routes,
     ...directory.routes,
   ];
 
@@ -1122,6 +1140,16 @@ function createApp(dbPath, config = {}) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
         return serveStatic(req, res, pathname);
       }
+      // A dongle's token can post reports and nothing else, and reports need one even when sign-in is off.
+      const deviceToken = /^Bearer\s+(gbd_[\w-]+)$/.exec(req.headers.authorization || '');
+      if (pathname === '/api/obd/report') {
+        if (req.method !== 'POST') throw new HttpError(405, 'method not allowed');
+        const device = deviceToken && obd.deviceFor(deviceToken[1]);
+        if (!device) throw new HttpError(401, 'unknown dongle token');
+        requireJson(req);
+        return sendJson(res, 200, obd.report(device, await readBody(req)));
+      }
+      if (deviceToken) throw new HttpError(403, 'dongle tokens can only post to /api/obd/report');
       // A read-only API token (for dashboards) is good for the summary and nothing else.
       const bearer = /^Bearer\s+(gb_[\w-]+)$/.exec(req.headers.authorization || '');
       if (bearer && !(req.method === 'GET' && pathname === '/api/summary')) throw new HttpError(403, 'API tokens can only read /api/summary');
