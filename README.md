@@ -142,8 +142,22 @@ How accounts behave:
 
 - An account is created the first time someone signs in. Authentik decides who is allowed in.
 - **The first person to sign in inherits any vehicles created before sign-in was turned on.**
-- Sessions last 30 days. SIGN OUT (under OPTIONS) ends the GarageBoy session, not the Authentik one.
+- Sessions last 30 days, or until you sign out of Authentik if you set up the logout URI below. SIGN OUT (under OPTIONS) ends the GarageBoy session, not the Authentik one.
 - It is a standard authorization-code flow with PKCE. ID tokens signed with RS256, ES256 or HS256 are accepted.
+
+### Signing out everywhere
+
+GarageBoy supports OpenID Connect back-channel logout: when a session ends in Authentik, the GarageBoy session that was started from it ends too. On the provider in Authentik, set:
+
+- **Logout URI**: `https://garage.example.com/auth/backchannel-logout`
+- **Logout method**: **Back-channel**
+
+The request goes from the Authentik server (its worker) straight to that address, so it has to be reachable from there.
+
+- Signing out on one device leaves your other devices signed in. If Authentik ends all your sessions, all of them end here.
+- A session that expires or is removed in Authentik counts as signed out, so GarageBoy sessions can end before `SESSION_DAYS`.
+- Sessions started before version 1.0.1 are not tied to an Authentik session. All of yours end the first time you sign out anywhere.
+- Dashboard tokens keep working. Losing access is what revokes them (see the people directory below).
 
 ### Names and nicknames
 
@@ -159,6 +173,17 @@ If your nickname lives in a different claim, set `OIDC_NICKNAME_CLAIM` to its na
 
 Set `OIDC_ALLOWED_GROUP` to a group name and only people whose ID token carries that name in its `groups` claim get in; everyone else sees a 403. Authentik's default `profile` scope mapping includes `groups`. You can also (or instead) bind a group to the application in Authentik itself, which stops people before they ever reach GarageBoy.
 
+**Nested groups.** Authentik's default `groups` claim lists only the groups someone is in directly. If people get into the allowed group through a group inside it, do both of these:
+
+1. In Authentik, create a scope mapping with scope name `profile` and this expression, and add it to the GarageBoy provider next to the default ones:
+
+   ```python
+   return {"all_groups": sorted({g.name for g in request.user.all_groups()})}
+   ```
+
+   Then set `OIDC_GROUPS_CLAIM=all_groups`.
+2. If you use the people directory, let its token view groups as well as users. Otherwise the hourly read sees only direct members and signs the others out.
+
 ### People from the authentik directory
 
 Give GarageBoy an authentik API token and it reads the list of people from authentik itself, once an hour:
@@ -168,18 +193,19 @@ Give GarageBoy an authentik API token and it reads the list of people from authe
 
 Setup:
 
-1. In authentik, create an API token for an account that is allowed to view users. A service account that can do nothing else is the careful choice.
+1. In authentik, create an API token for an account that is allowed to view users. For nested groups (above) it also needs to view groups. A service account that can do nothing else is the careful choice.
 2. Set `AUTHENTIK_TOKEN` to that token. `AUTHENTIK_URL` defaults to the host in `OIDC_ISSUER`; set it only if the API is reached at a different address.
 3. Restart. The log prints `Directory: N people` after the first read, or the reason it failed.
 
 What to know:
 
-- GarageBoy calls `GET /api/v3/core/users/` with `Authorization: Bearer <token>` and nothing else. It never writes to authentik.
-- Service accounts are left out. With `OIDC_ALLOWED_GROUP` set, only members of that group are listed.
+- GarageBoy calls `GET /api/v3/core/users/` and, with `OIDC_ALLOWED_GROUP` set, `GET /api/v3/core/groups/`, with `Authorization: Bearer <token>`. It never writes to authentik.
+- If the token may not view groups, only direct members of the group count, and the log says so.
+- Service accounts are left out. With `OIDC_ALLOWED_GROUP` set, only members of that group, or of a group nested inside it, are listed.
 - A person is matched to their GarageBoy account by the ID token subject, then by email address. Someone who cannot be matched is left alone, not signed out.
 - If a read fails or comes back empty, nothing changes and the share screen says why.
 - Everyone who is signed in can see the names and email addresses of the people on that list.
-- This has been tested against a stand-in for the authentik API, not against a live authentik server.
+- Tested against authentik 2026.11.
 
 ### Sharing a vehicle
 
@@ -204,6 +230,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 | `OIDC_CLIENT_SECRET` |         | From the provider                                              |
 | `OIDC_SCOPES`        | `openid profile email` | Scopes to request                               |
 | `OIDC_ALLOWED_GROUP` |         | Only members of this group may sign in                         |
+| `OIDC_GROUPS_CLAIM`  | `groups` | ID token claim holding the group names                          |
 | `OIDC_NICKNAME_CLAIM` | `nickname` | ID token claim holding what Gus should call you             |
 | `AUTHENTIK_TOKEN`    |         | authentik API token. Turns on the people directory (needs sign-in) |
 | `AUTHENTIK_URL`      | host of `OIDC_ISSUER` | Where the authentik API is, if not on the issuer's host |
@@ -218,7 +245,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.0.0` (and `1.0`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.0.1` (and `1.0`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 

@@ -16,8 +16,9 @@ const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
+const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -209,6 +210,12 @@ function createApp(dbPath, config = {}) {
   if (db.prepare('PRAGMA user_version').get().user_version < 5) {
     db.exec('BEGIN');
     db.exec(MIGRATE_V5);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 6) {
+    db.exec('BEGIN');
+    // The identity provider's session id, so it can end one session from its side (back-channel logout).
+    db.exec("ALTER TABLE sessions ADD COLUMN sid TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 6;");
     db.exec('COMMIT');
   }
 
@@ -811,6 +818,14 @@ function createApp(dbPath, config = {}) {
     if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'content-type must be application/json');
   };
 
+  /** Ends the sessions a verified logout token is about. Returns how many. */
+  function endSessions({ sub, sid }) {
+    const mine = 'user_id IN (SELECT id FROM users WHERE sub = ?)';
+    if (!sid) return q(`DELETE FROM sessions WHERE ${mine}`).run('oidc:' + sub).changes;
+    // One session at the provider. Sessions from before its id was recorded cannot be told apart, so they end too.
+    return q(`DELETE FROM sessions WHERE (sid = ? AND (? = '' OR ${mine})) OR (sid = '' AND ${mine})`).run(sid, sub, 'oidc:' + sub, 'oidc:' + sub).changes;
+  }
+
   async function handleAuth(req, res, url) {
     if (!oidc) throw new HttpError(404, 'sign-in is not turned on');
     if (req.method === 'GET' && url.pathname === '/auth/login') {
@@ -831,8 +846,8 @@ function createApp(dbPath, config = {}) {
         console.error('sign-in failed:', e.message);
         throw new HttpError(400, 'sign-in failed: ' + e.message);
       }
-      const group = config.oidc.allowedGroup;
-      if (group && !(Array.isArray(claims.groups) && claims.groups.includes(group))) {
+      const group = config.oidc.allowedGroup, groups = claims[config.oidc.groupsClaim || 'groups'];
+      if (group && !(Array.isArray(groups) && groups.includes(group))) {
         if (!config.quiet) console.log(`sign-in refused, not in group "${group}": ${claims.email || claims.sub}`);
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
@@ -841,7 +856,7 @@ function createApp(dbPath, config = {}) {
       const token = crypto.randomBytes(32).toString('base64url');
       const now = Math.floor(Date.now() / 1000), life = (config.sessionDays || SESSION_DAYS) * 86400;
       q('DELETE FROM sessions WHERE expires_at <= ?').run(now);
-      q('INSERT INTO sessions (id, user_id, expires_at) VALUES (?,?,?)').run(sha256(token), user.id, now + life);
+      q('INSERT INTO sessions (id, user_id, expires_at, sid) VALUES (?,?,?,?)').run(sha256(token), user.id, now + life, typeof claims.sid === 'string' ? claims.sid : '');
       if (!config.quiet) console.log(`signed in: ${user.email || user.name} (user ${user.id})`);
       return redirect(res, '/', [cookie('gb_session', token, life), cookie('gb_flow', '', 0)]);
     }
@@ -851,6 +866,19 @@ function createApp(dbPath, config = {}) {
       if (token) q('DELETE FROM sessions WHERE id = ?').run(sha256(token));
       res.setHeader('Set-Cookie', cookie('gb_session', '', 0));
       return sendJson(res, 200, { ok: true });
+    }
+    // The identity provider calls this, server to server, when a session there ends. The signed token is the authentication.
+    if (req.method === 'POST' && url.pathname === '/auth/backchannel-logout') {
+      let who;
+      try {
+        who = await oidc.verifyLogoutToken(new URLSearchParams((await readRaw(req, MAX_LOGOUT_BODY)).toString('utf8')).get('logout_token'));
+      } catch (e) {
+        if (!config.quiet) console.log('back-channel logout refused:', JSON.stringify(String(e.message).slice(0, 200))); // may quote the token
+        return sendJson(res, 400, { error: 'invalid_request', error_description: 'the logout_token was not accepted' });
+      }
+      const n = endSessions(who);
+      if (n && !config.quiet) console.log(`signed out by the identity provider: ${n} session${n === 1 ? '' : 's'}`);
+      return sendJson(res, 200, {});
     }
     throw new HttpError(404, 'not found');
   }
@@ -929,7 +957,8 @@ function configFromEnv(env = process.env) {
     }
     config.oidc = {
       issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET,
-      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined, nicknameClaim: env.OIDC_NICKNAME_CLAIM || undefined,
+      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined,
+      groupsClaim: env.OIDC_GROUPS_CLAIM || undefined, nicknameClaim: env.OIDC_NICKNAME_CLAIM || undefined,
     };
   }
   if (env.AUTHENTIK_TOKEN) {
@@ -979,7 +1008,9 @@ if (require.main === module) {
     }
     server.reminders.tick().catch((e) => console.error('reminder run failed:', e.message));
     server.directory.tick().then((r) => {
-      if (r) console.log(`Directory: ${r.people} people${r.revoked.length ? `, access ended for ${r.revoked.join(', ')}` : ''}`);
+      if (!r) return;
+      console.log(`Directory: ${r.people} people${r.revoked.length ? `, access ended for ${r.revoked.join(', ')}` : ''}`);
+      if (!r.nested) console.log(`Directory: AUTHENTIK_TOKEN may not view groups, so only direct members of "${config.oidc.allowedGroup}" count. Nested groups need that permission.`);
     }).catch((e) => console.error('directory sync failed:', e.message));
   };
   setInterval(tick, 10 * 60 * 1000).unref();
