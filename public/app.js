@@ -1015,7 +1015,7 @@
         ),
         h('div', { class: 'row2' },
           h('label', { class: 'field' }, plateLabel, inp('plate', x?.plate, { maxlength: 12 })),
-          field('PAINT', h('select', { name: 'color', onchange: () => sync(false) }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
+          field('PAINT', h('select', { name: 'color', onchange: () => sync(false) }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: Sprites.PAINT_NAMES[c] || c.toUpperCase() })))),
         ),
         h('div', { class: 'row2' },
           styleField,
