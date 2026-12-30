@@ -593,6 +593,26 @@
   }
 
   let frame = 0;
+  // Antics: now and then the mechanic gets up to something. Their own bits come up twice as often as the shared ones.
+  const antics = { act: null, next: 40, honk: 0 };
+  function startAct() {
+    const st = S.state;
+    if (!st || antics.act || S.cheer > frame || S.hood > frame) return;
+    const pool = Sprites.acts({ player: !!st.me.avatar }).flatMap((a) => (a.own ? [a, a] : [a]));
+    const a = pool[Math.floor(Math.random() * pool.length)];
+    if (a) antics.act = { id: a.id, len: a.len, start: frame };
+  }
+  function tickAntics() {
+    if (antics.act && frame - antics.act.start >= antics.act.len) { antics.act = null; antics.next = frame + 35 + Math.floor(Math.random() * 60); }
+    if (!antics.act && !reduceMotion && frame >= antics.next && !document.hidden) startAct();
+  }
+  // Tap the car and it flashes its lights and honks. Tap anywhere else and the mechanic does a bit.
+  $('#scene').addEventListener('click', (e) => {
+    const box = e.currentTarget.getBoundingClientRect(), x = (e.clientX - box.left) / box.width;
+    if (S.state && vehicle() && x < 0.44) { antics.honk = frame + 3; snd.tone(392, 0.09); snd.tone(330, 0.14, 0.1); }
+    else { antics.act = null; startAct(); }
+    drawScene();
+  });
   function drawScene() {
     const v = S.state && vehicle();
     const mood = !v ? 'ok' : v.schedule.some((s) => s.status === 'overdue') ? 'bad' : v.schedule.every((s) => s.status === 'ok') ? 'great' : 'ok';
@@ -604,10 +624,11 @@
       hood: S.hood > frame, flat: !!v && v.schedule.some((s) => s.status === 'overdue' && /TIRE|TYRE/i.test(s.name)),
       cel: !!v?.obd?.codes?.some((x) => x.state === 'stored'),
       player: S.view === 'look' && S.look ? S.look : st?.me.avatar, cheer: S.cheer > frame,
+      act: antics.act && !(S.cheer > frame) ? { id: antics.act.id, t: frame - antics.act.start } : null, honk: antics.honk > frame,
     });
     Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle', gus.face, { type: v?.type, showCar: !!v });
   }
-  setInterval(() => { frame++; drawScene(); }, reduceMotion ? 1500 : 260);
+  setInterval(() => { frame++; tickAntics(); drawScene(); }, reduceMotion ? 1500 : 260);
 
   // ---------- views ----------
   const backTo = (view) => h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => go(view) });
