@@ -126,9 +126,9 @@ PRAGMA user_version = 2;
 const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold', 'charcoal', 'iceblue', 'burgundy', 'wrblue'];
 // Which sprite a vehicle is drawn with. The first of each list is the default.
 const STYLES = {
-  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto', 'rav4', 'qx60', 'enclave', 'mustang68', 'silverado', 'sonata', 'ram', 'k5', 'wrx'],
-  boat: ['runabout', 'pontoon', 'sail', 'jetski', 'bowrider'],
-  offroad: ['atv', 'utv', 'dirtbike'],
+  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto', 'convertible', 'sportbike', 'scooter', 'trailer', 'rav4', 'qx60', 'enclave', 'mustang68', 'silverado', 'sonata', 'ram', 'k5', 'wrx'],
+  boat: ['runabout', 'pontoon', 'sail', 'jetski', 'fishing', 'bowrider'],
+  offroad: ['atv', 'utv', 'dirtbike', 'snowmobile'],
 };
 const styleFor = (type, style) => (STYLES[type].includes(style) ? style : STYLES[type][0]);
 // What someone a vehicle is shared with may do, beyond looking. The owner can do all of it,
@@ -365,12 +365,14 @@ function createApp(dbPath, config = {}) {
 
   // Which handheld the app looks like: GarageBoy Color (the original), Advance or Classic.
   const CONSOLES = ['color', 'advance', 'classic'];
+  // Who keeps your books. Empty until you have picked, so a new player is asked once.
+  const MECHANICS = ['gus', 'rosie', 'abayomi'];
   const settingsOf = (user) => {
     const packs = instance().packs;
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
     const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
-    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', console: CONSOLES.includes(s.console) ? s.console : 'color', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
+    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', console: CONSOLES.includes(s.console) ? s.console : 'color', mechanic: MECHANICS.includes(s.mechanic) ? s.mechanic : '', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
@@ -630,6 +632,10 @@ function createApp(dbPath, config = {}) {
         if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
       }
       if (b.call_me != null) s.call_me = str(b.call_me, 'name', { max: 24 });
+      if (b.mechanic != null) {
+        if (!MECHANICS.includes(b.mechanic)) throw bad('mechanic is gus, rosie or abayomi');
+        s.mechanic = b.mechanic;
+      }
       if (b.console != null) {
         if (!CONSOLES.includes(b.console)) throw bad('console is color, advance or classic');
         s.console = b.console;

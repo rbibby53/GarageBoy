@@ -154,6 +154,7 @@
     S.state = await api('GET', '/api/state');
     LS.set('console', S.state.settings.console || 'color');
     applyConsole();
+    applyMechanic();
     if (S.inspect) S.inspect = await api('GET', `/api/admin/vehicles/${S.inspect.id}`).then((d) => d.vehicle, () => null);
     S.adminData = null; S.sys = null; // the admin screens are fetched again when next shown
     // Announce trophies earned since this browser last looked (not on the very first load).
@@ -389,6 +390,7 @@
     }
     if (S.view === 'admin-system') return say({ key: 'view:admin-system', text: 'The back office. Backups, the directory, and the house rules for everyone.' });
     if (S.view === 'admin') return say({ key: 'view:admin', text: 'Every garage in the shop. Pick a ride to look it over. Looking only.' });
+    if (S.view === 'crew') return say({ key: 'view:crew:' + G.who, face: 'happy', text: S.state.settings.mechanic ? 'Thinking of switching? No hard feelings. We all share the same clipboard.' : 'Three of us work this shop. Pick who keeps your books. You can switch any time under OPTIONS.' });
     if (S.view === 'look') {
       const text = S.lookLine || G.pick(S.state.me.avatar ? G.LOOK.again : G.LOOK.intro, S.state.today);
       return say({ key: 'look:' + text, text, face: 'happy' });
@@ -598,7 +600,9 @@
     Sprites.scene($('#scene').getContext('2d'), {
       color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v, hp: v?.hp,
       level: st?.level, trophies: st ? st.trophies.filter((t) => t.earned).length : 0,
-      music: LS.get('music', false), cat: !!st && G.pick([1, 0, 0], 'cat' + st.today) === 1,
+      music: LS.get('music', false), cat: st ? G.pick([1, 0, 2, 0, 3, 4, 0], 'cat' + st.today) : 0,
+      hood: S.hood > frame, flat: !!v && v.schedule.some((s) => s.status === 'overdue' && /TIRE|TYRE/i.test(s.name)),
+      cel: !!v?.obd?.codes?.some((x) => x.state === 'stored'),
       player: S.view === 'look' && S.look ? S.look : st?.me.avatar, cheer: S.cheer > frame,
     });
     Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle', gus.face, { type: v?.type, showCar: !!v });
@@ -763,6 +767,28 @@
           h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: 'SYSTEM', onclick: () => go('admin-system') }), h('button', { type: 'button', class: 'btn', text: 'REFRESH', onclick: () => { S.adminData = null; render(); } })),
         ]));
     },
+    // Pick who runs your shop. Shown once to a new player, and from OPTIONS after that.
+    crew() {
+      const st = S.state, cur = st.settings.mechanic;
+      const leave = () => { try { sessionStorage.setItem('gb.crewLater', '1'); } catch { /* ignore */ } go('home'); };
+      const choose = async (id) => {
+        if (!(await act(() => api('PUT', '/api/me/settings', { mechanic: id })))) return;
+        try { sessionStorage.setItem('gb.crewLater', '1'); } catch { /* ignore */ }
+        snd.fanfare(); LS.set('briefed', null);
+        go('home');
+        toast(`${G.NAME} IS ON THE JOB`);
+      };
+      return h('div', {},
+        h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: cur ? 'YOUR SHOP MECHANIC' : 'WHO RUNS YOUR SHOP?' }),
+          h('button', { type: 'button', class: 'btn back', text: cur ? '< BACK' : 'LATER', onclick: cur ? () => go('options') : leave })),
+        h('ul', { class: 'cards' }, Object.entries(G.CREW).map(([id, m]) => {
+          const c = h('canvas', { class: 'crew-face', width: 16, height: 16, 'aria-hidden': 'true' });
+          Sprites.crew.face(c.getContext('2d'), id);
+          return h('li', { class: 'card crew-card' + (cur === id ? ' active' : '') }, c,
+            h('div', { class: 'crew-who' }, h('div', { class: 'card-title', text: m.name }), h('p', { class: 'hint', text: m.blurb })),
+            h('button', { type: 'button', class: 'btn' + (cur === id ? '' : ' primary'), text: cur === id ? 'HIRED' : 'PICK', disabled: cur === id, onclick: () => choose(id) }));
+        })));
+    },
     // The character creator. Shown once to a new player, and from OPTIONS after that.
     look() {
       const st = S.state, first = !st.me.avatar, N = Sprites.player.NAMES;
@@ -902,6 +928,7 @@
         gus.key = null;
         const nv = vehicle(), done = nv.schedule.filter((x) => (d.item_ids || []).includes(x.id));
         S.cheer = frame + 24; // high five
+        S.hood = frame + 40; // and the hood stays up for a moment
         const seed = 'log' + ok.id, kinds = done.map((x) => G.kindOf(x.name)).filter((k) => G.PRAISE_KIND[k]);
         const bits = [nv.logs.length === 1 ? G.line(G.PRAISE_FIRST, seed, { name: nv.name }) : G.pick(G.PRAISE, seed)];
         if (kinds.length) bits.push(G.pick(G.PRAISE_KIND[kinds[0]], seed));
@@ -1282,12 +1309,13 @@
         h('h3', { text: 'YOUR MECHANIC' }),
         h('div', { class: 'opt-row' }, h('span', {}, faceOf(st.me.avatar, st.me.name), st.me.name.toUpperCase()),
           h('button', { type: 'button', class: 'btn', text: st.me.avatar ? 'CHANGE LOOK' : 'MAKE ONE', onclick: () => go('look') })),
-        h('h3', { text: 'GUS CALLS YOU' }),
+        h('div', { class: 'opt-row' }, h('span', { text: `MECHANIC: ${G.NAME}` }), h('button', { type: 'button', class: 'btn', text: 'CHANGE', onclick: () => go('crew') })),
+        h('h3', { text: `${G.NAME} CALLS YOU` }),
         (() => {
-          const name = h('input', { type: 'text', value: st.settings.call_me, maxlength: 24, 'aria-label': 'What Gus calls you', placeholder: (st.me.nickname || st.me.first || 'YOUR NAME').toUpperCase(), autocomplete: 'off' });
+          const name = h('input', { type: 'text', value: st.settings.call_me, maxlength: 24, 'aria-label': `What ${G.NAME} calls you`, placeholder: (st.me.nickname || st.me.first || 'YOUR NAME').toUpperCase(), autocomplete: 'off' });
           return h('div', { class: 'form' },
             h('div', { class: 'share-row' }, name, h('button', { type: 'button', class: 'btn primary', text: 'SAVE', onclick: async () => {
-              if (await act(() => api('PUT', '/api/me/settings', { call_me: name.value.trim() }))) { snd.ok(); LS.set('briefed', null); toast(S.state.me.call_me ? `GUS: "GOT IT, ${S.state.me.call_me.toUpperCase()}."` : 'GUS WILL KEEP IT FORMAL'); }
+              if (await act(() => api('PUT', '/api/me/settings', { call_me: name.value.trim() }))) { snd.ok(); LS.set('briefed', null); toast(S.state.me.call_me ? `${G.NAME}: "GOT IT, ${S.state.me.call_me.toUpperCase()}."` : 'GUS WILL KEEP IT FORMAL'); }
             } })),
             sso() ? h('p', { class: 'hint', text: 'Leave it blank to use the nickname from your sign-in provider, or your first name.' }) : null);
         })(),
@@ -1329,12 +1357,15 @@
 
   function render() {
     if (!S.state) return;
-    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'admin', 'admin-system', 'costs', 'outbox'].includes(S.view);
-    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look', 'costs', 'outbox'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
+    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'crew', 'admin', 'admin-system', 'costs', 'outbox'].includes(S.view);
+    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look', 'crew', 'costs', 'outbox'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
     // A new player makes their sprite first (LATER puts it off until the next visit).
     let later = false;
     try { later = sessionStorage.getItem('gb.lookLater') === '1'; } catch { /* ignore */ }
-    if (!S.state.me.avatar && !later && S.view === 'home') S.view = 'look';
+    let crewLater = false;
+    try { crewLater = sessionStorage.getItem('gb.crewLater') === '1'; } catch { /* ignore */ }
+    if (!S.state.settings.mechanic && !crewLater && !S.offline && S.view === 'home') S.view = 'crew'; // first, who runs your shop
+    else if (!S.state.me.avatar && !later && S.view === 'home') S.view = 'look';
     if (needsVehicle && !vehicle()) S.view = 'home';
     renderHud();
     $('#view').replaceChildren((views[S.view] || views.home)());
@@ -1356,6 +1387,16 @@
   }
 
   // ---------- chrome ----------
+  // Whoever you picked does the talking and stands in the bay.
+  function applyMechanic() {
+    const id = S.state?.settings.mechanic || 'gus';
+    if (G.who === id && Sprites.crew.id === id) return;
+    Sprites.crew.set(id);
+    G.use(id);
+    $('#dlg-name').textContent = G.NAME;
+    $('#portrait').title = G.NAME;
+    gus.key = null;
+  }
   function applyTheme() { document.documentElement.dataset.theme = LS.get('theme', 'gbc'); }
   // The console is saved on the account; this browser remembers the last answer so the page opens in the right one.
   function applyConsole() {
