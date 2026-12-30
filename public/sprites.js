@@ -76,7 +76,7 @@ window.Sprites = (() => {
   const PAINT = {
     red: ['#d83838', '#982028'], blue: ['#3868d0', '#203c90'], green: ['#38a058', '#206038'],
     silver: ['#b8c0c8', '#808898'], white: ['#f0f0e8', '#b0b8c0'], black: ['#505868', '#303040'],
-    gold: ['#e0b030', '#a07818'], charcoal: ['#6c727c', '#454a56'], iceblue: ['#b4cce0', '#7c98b8'],
+    gold: ['#e0b030', '#a07818'], charcoal: ['#6c727c', '#454a56'], iceblue: ['#b4cce0', '#7c98b8'], burgundy: ['#8c2838', '#641c28'],
   };
   const PAINT_NAMES = { iceblue: 'ICE BLUE' };
 
@@ -202,6 +202,7 @@ window.Sprites = (() => {
       extra(c, n, body, shade) {
         fill(c, 42, 51, n - 1, n - 1, body); fill(c, 43, 51, n - 2, n - 2, body); fill(c, 46, 51, n - 2, n - 2, shade); // raised diesel hood
         fill(c, 1, 16, n + 1, n + 1, shade); fill(c, 17, 17, n - 1, n + 6, shade); // bed rail and cab gap
+        fill(c, 30, 40, n, n + 5, '#b8a888'); fill(c, 30, 40, n + 6, n + 7, '#948468'); // the tan front door
         fill(c, 42, 44, n - 4, n - 2, BLACK); // tow mirror
       },
       after(c, n, body, shade, cy) {
@@ -335,6 +336,21 @@ window.Sprites = (() => {
     fill(cells, 43, 43, 13, 14, CREAM);
     paint(ctx, cells, x, y);
   }
+  // The family bowrider: white hull with a band in the chosen paint, open bow with a rail, wraparound screen, sterndrive.
+  function bowrider(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.burgundy;
+    const cells = blank(52, 23);
+    fill(cells, 45, 51, 10, 10, CREAM); // bow rise
+    for (let j = 11; j <= 19; j++) fill(cells, 3, 51 - (j - 11) * 2, j, j, j === 13 ? body : j === 14 ? shade : j >= 18 ? '#b0b8c0' : CREAM);
+    fill(cells, 20, 28, 8, 10, CREAM); // console and helm seat
+    fill(cells, 29, 31, 5, 10, GLASS); fill(cells, 29, 31, 5, 5, SHINE); fill(cells, 32, 32, 7, 10, GLASS); // wraparound screen
+    fill(cells, 8, 15, 8, 10, body); fill(cells, 8, 9, 6, 7, body); // stern bench in the stripe colour
+    fill(cells, 36, 42, 9, 10, body); // bow cushions
+    fill(cells, 36, 49, 8, 8, CHROME); cells[9][49] = CHROME; cells[9][36] = CHROME; // bow rail
+    fill(cells, 0, 2, 12, 12, CREAM); // swim platform
+    fill(cells, 1, 2, 15, 19, STEEL); fill(cells, 0, 3, 19, 20, STEEL); // sterndrive
+    paint(ctx, cells, x, y);
+  }
   function outboard(cells, x, top) {
     fill(cells, x, x + 5, top, top + 7, '#505868');
     fill(cells, x, x + 5, top + 2, top + 2, '#d83838');
@@ -441,10 +457,10 @@ window.Sprites = (() => {
       ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE'],
       ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'],
       ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER']],
-    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI']],
+    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI'], ['bowrider', 'BOWRIDER (WHITE, STRIPED)']],
     offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE']],
   };
-  const DRAW = { moto, runabout, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
+  const DRAW = { moto, runabout, bowrider, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
   /** Draws a vehicle with its 52 x 23 base box at x, y. Tall ones (RV, sailboat) rise above it. */
   function vehicle(ctx, x, y, { type = 'car', style, color } = {}) {
     const list = STYLES[type] || STYLES.car;
