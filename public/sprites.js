@@ -207,6 +207,35 @@ window.Sprites = (() => {
         trim(c, 19, 33, n + 9, BLACK); // running board
         fill(c, 4, 5, n + 9, n + 9, CHROME); // exhaust
       } },
+    // 2005 Ram 2500 regular cab, long bed: one door, eight feet of bed, tall hood and the big crosshair grille.
+    ram: { rows: [[28, 40], [27, 41], [27, 42], [27, 42], [27, 43], [27, 43], [27, 44], [1, 47]], glassFrom: 2, pillars: [], handles: [35, 36], lamps: false,
+      body: SQUARE_BODY,
+      extra(c, n, body, shade) {
+        fill(c, 45, 51, n - 1, n - 1, body); fill(c, 46, 51, n - 2, n - 2, body); fill(c, 48, 51, n - 2, n - 2, shade); // tall hood
+        fill(c, 1, 25, n + 1, n + 1, shade); fill(c, 26, 26, n - 1, n + 6, shade); // bed rail and cab gap
+        fill(c, 3, 47, n + 5, n + 5, shade); // body line
+        fill(c, 45, 46, n - 3, n - 2, BLACK); // mirror
+      },
+      after(c, n) {
+        fill(c, 49, 51, n + 6, n + 8, CHROME); fill(c, 0, 2, n + 6, n + 8, CHROME); // bumpers
+        fill(c, 50, 51, n, n + 5, CHROME); fill(c, 51, 51, n + 1, n + 1, BLACK); fill(c, 51, 51, n + 4, n + 4, BLACK); // crosshair grille
+        fill(c, 48, 49, n + 1, n + 3, LAMP); fill(c, 0, 0, n + 1, n + 4, TAIL);
+        fill(c, 4, 5, n + 9, n + 9, CHROME); // exhaust
+      } },
+    // 1984 K5 Blazer wearing a 1973 windscreen and full-length removable top: a short square box with a white lid.
+    k5: { rows: [[9, 36], [8, 37], [8, 37], [8, 38], [8, 38], [8, 39], [8, 39], [3, 41]], glassFrom: 2, pillars: [23, 24], handles: [29, 30], lamps: false,
+      body: SQUARE_BODY,
+      extra(c, n, body, shade) {
+        for (let j = 0; j <= n - 2; j++) for (let i = 0; i < 52; i++) if (c[j][i] === body) c[j][i] = CREAM; // the whole top lifts off
+        fill(c, 8, 9, 2, n - 2, CREAM); fill(c, 21, 22, 2, n - 2, CREAM); // top's rear corner and the door pillar
+        fill(c, 3, 48, n + 4, n + 4, CREAM); fill(c, 3, 48, n + 5, n + 5, shade); // two-tone side spear
+      },
+      after(c, n) {
+        fill(c, 49, 51, n + 6, n + 8, CHROME); fill(c, 0, 2, n + 6, n + 8, CHROME); // bumpers
+        fill(c, 51, 51, n + 1, n + 4, CHROME); fill(c, 49, 50, n + 1, n + 2, LAMP); fill(c, 49, 50, n + 3, n + 4, CREAM); // grille, stacked square lamps
+        fill(c, 0, 0, n + 1, n + 4, TAIL);
+        for (const cx of [11, 40]) wheel(c, cx, n + 9, 5, true); // chunkier tyres
+      } },
     // 2016 Hyundai Sonata: low coupe-like roof, short deck, chrome line from the headlight along the windows.
     sonata: { rows: [null, null, [19, 31], [16, 34], [13, 36], [11, 38], [9, 40], [7, 43]], glassFrom: 3, pillars: [25, 26], handles: [22, 23, 31, 32],
       extra(c, n, body, shade) {
@@ -394,7 +423,8 @@ window.Sprites = (() => {
   const STYLES = {
     car: [['suv', 'SUV / CROSSOVER'], ['sedan', 'SEDAN'], ['hatch', 'HATCHBACK'], ['coupe', 'COUPE / SPORTS'], ['wagon', 'WAGON'], ['van', 'MINIVAN'],
       ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE'],
-      ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA']],
+      ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'],
+      ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER']],
     boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI']],
     offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE']],
   };
