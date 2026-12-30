@@ -825,6 +825,7 @@ window.Sprites = (() => {
       r(14, 50, 54, 2, STEEL); // shadow
       if ((o.hp ?? 100) < 35) { r(30, 51, 9, 1, '#202040'); r(32, 52, 5, 1, '#202040'); } // drip pan worth of trouble
       vehicle(ctx, 14, 29, o);
+      if (o.honk) { r(66, 38, 6, 3, '#f8f0a0'); r(72, 37, 3, 1, '#f8f0a0'); r(72, 41, 3, 1, '#f8f0a0'); r(73, 39, 3, 1, '#f8f0a0'); } // headlights flash
       condition(r, o, frame, cat);
       if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
       if (mood === 'great') sparkle(r, frame, [[60, 27], [22, 22], [44, 24]]);
@@ -933,18 +934,102 @@ window.Sprites = (() => {
     if (frame % 2) { r(x, y - 2, 1, 5, '#f8f8f0'); r(x - 2, y, 5, 1, '#f8f8f0'); } else r(x, y, 1, 1, '#f8f8f0');
   }
 
+  // ---- antics: short bits of business the mechanic gets up to between jobs. Each is drawn around the body at x, y
+  // (t counts frames since it began), and may nudge the body with `pose`. `who` keeps one to a single mechanic.
+  const note = (r, x, y) => { r(x, y, 1, 4, PAL.K); r(x - 1, y + 3, 2, 2, PAL.K); };
+  const glint = (r, x, y, big) => { if (big) { r(x, y - 2, 1, 5, '#f8f8f0'); r(x - 2, y, 5, 1, '#f8f8f0'); } else r(x, y, 1, 1, '#f8f8f0'); };
+  const heart = (r, x, y) => { r(x + 1, y, 1, 1, '#f868b0'); r(x + 3, y, 1, 1, '#f868b0'); r(x, y + 1, 5, 1, '#f868b0'); r(x + 1, y + 2, 3, 1, '#f868b0'); r(x + 2, y + 3, 1, 1, '#f868b0'); };
+  const ACTS = {
+    // Gus
+    coffee: { who: 'gus', len: 26, draw(r, t, x, y) {
+      const up = t >= 8 && t < 16, mx = x - 3, my = up ? y + 4 : y + 8;
+      r(mx, my, 3, 3, '#f8f8f0'); r(mx - 1, my + 1, 1, 1, '#f8f8f0'); r(mx, my, 3, 1, '#704028');
+      if (!up) { r(mx + (t % 2), my - 2, 1, 1, '#f8f8f0'); r(mx + 1 - (t % 2), my - 4, 1, 1, '#e8e8e0'); }
+    } },
+    clipboard: { who: 'gus', len: 28, draw(r, t, x, y) {
+      r(x - 6, y + 5, 6, 8, PAL.K); r(x - 5, y + 6, 4, 6, '#f0e8d0'); r(x - 4, y + 4, 2, 2, STEEL);
+      for (let i = 0; i < 3; i++) { r(x - 3, y + 7 + i * 2, 2, 1, '#8890a0'); if (t > 6 + i * 6) r(x - 5, y + 7 + i * 2, 1, 1, '#38a058'); }
+    } },
+    socket: { who: 'gus', len: 26, draw(r, t, x, y) {
+      if (t < 9) glint(r, x - 5, y + 15, t % 2);
+      else { r(x - 3, y + 2, 3, 3, PAL.K); r(x - 2, y + 3, 1, 1, CHROME); glint(r, x - 2, y - 2, t % 2); r(x + 5, y - 8, 2, 4, '#e0b030'); r(x + 5, y - 3, 2, 2, '#e0b030'); }
+    } },
+    // Rosie
+    spin: { who: 'rosie', len: 24, draw(r, t, x, y) {
+      const cx = x - 4, cy = y + 5, k = t % 4;
+      if (k === 0) { r(cx - 3, cy, 7, 1, STEEL); r(cx - 4, cy - 1, 2, 3, CHROME); }
+      else if (k === 2) { r(cx, cy - 3, 1, 7, STEEL); r(cx - 1, cy - 4, 3, 2, CHROME); }
+      else for (let i = -3; i <= 3; i++) r(cx + i, cy + (k === 1 ? i : -i), 1, 1, i === -3 ? CHROME : STEEL);
+    } },
+    stopwatch: { who: 'rosie', len: 24, draw(r, t, x, y) {
+      r(x - 5, y + 6, 5, 5, PAL.K); r(x - 4, y + 7, 3, 3, '#f8f8f0'); r(x - 3, y + 5, 1, 1, PAL.K);
+      r(x - 3, y + 8, 1, 1, PAL.K); r(x - 3 + [0, 1, 0, -1][t % 4], y + 8 + [-1, 0, 1, 0][t % 4], 1, 1, '#d83838');
+      if (t > 15) { r(x + 4, y - 5, 1, 1, '#38a058'); r(x + 5, y - 4, 1, 1, '#38a058'); r(x + 6, y - 5, 1, 1, '#38a058'); r(x + 7, y - 6, 1, 1, '#38a058'); r(x + 8, y - 7, 1, 1, '#38a058'); }
+    } },
+    tire: { who: 'rosie', len: 30, draw(r, t, x, y) {
+      const px = x + 62 - t * 3, py = y + 10;
+      r(px + 1, py, 5, 7, '#282838'); r(px, py + 1, 7, 5, '#282838'); r(px + 2, py + 2, 3, 3, STEEL); r(px + (t % 2 ? 2 : 4), py + (t % 2 ? 2 : 4), 1, 1, '#282838');
+    } },
+    // Abayomi
+    listen: { who: 'abayomi', len: 28, draw(r, t, x, y) {
+      if (t < 18) for (let i = 0; i < 2; i++) { const ax = x - 3 - ((t + i * 2) % 4) * 2; r(ax, y + 3, 1, 3, PAL.K); r(ax + 1, y + 2, 1, 1, PAL.K); r(ax + 1, y + 6, 1, 1, PAL.K); }
+      else { r(x + 4, y - 8, 4, 4, LAMP); r(x + 5, y - 9, 2, 1, LAMP); r(x + 5, y - 4, 2, 1, STEEL); if (t % 2) { r(x + 2, y - 7, 1, 1, LAMP); r(x + 9, y - 7, 1, 1, LAMP); r(x + 5, y - 11, 2, 1, LAMP); } }
+    } },
+    polish: { who: 'abayomi', len: 22, draw(r, t, x, y) {
+      r(x - 3 + (t % 4 < 2 ? 0 : 1), y + 6, 3, 2, '#f8f8f0');
+      glint(r, t % 4 < 2 ? x + 3 : x + 8, y + 3, false); if (t > 12) glint(r, x + 6, y - 4, t % 2);
+    } },
+    hum: { who: 'abayomi', len: 28, pose: (t) => ({ dx: [0, 1, 0, -1][t % 4] }), draw(r, t, x, y) {
+      note(r, x - 4, y - 1 - (t % 8)); note(r, x + 14, y + 3 - ((t + 4) % 8));
+    } },
+    // anyone
+    juggle: { len: 27, draw(r, t, x, y) {
+      for (let i = 0; i < 3; i++) { const ph = (t + i * 3) % 9; r(x + 1 + ph, y - 3 - (4 - Math.abs(ph - 4)) * 2, 2, 2, CHROME); r(x + 1 + ph, y - 3 - (4 - Math.abs(ph - 4)) * 2, 1, 1, '#f8f8f0'); }
+    } },
+    toss: { len: 24, draw(r, t, x, y) {
+      const h = [0, 4, 7, 9, 10, 11, 11, 10, 9, 7, 4, 0][t % 12], wy = y + 5 - h;
+      if (t % 2) { r(x - 3, wy, 1, 5, STEEL); r(x - 4, wy, 3, 1, CHROME); } else { r(x - 5, wy + 2, 5, 1, STEEL); r(x - 5, wy + 1, 1, 3, CHROME); }
+    } },
+    sweep: { len: 28, draw(r, t, x, y) {
+      const sw = t % 4 < 2 ? 0 : 2;
+      for (let i = 0; i < 7; i++) r(x - 2 - Math.floor(i / 2) + Math.floor(sw / 2), y + 8 + i, 1, 1, '#704028');
+      r(x - 8 + sw, y + 15, 5, 2, '#e0b030'); r(x - 8 + sw, y + 15, 5, 1, '#a07818');
+      if (t % 4 === 1) { r(x - 11, y + 14, 1, 1, '#f8f8f0'); r(x - 12, y + 16, 1, 1, '#e8e8e0'); }
+    } },
+    cat: { len: 32, draw(r, t, x, y) { // Lugnut comes over for attention
+      const fy = y + 17, cx = t < 10 ? x + 30 - t * 2 : x + 11 + (t % 6 < 3 ? 0 : 1), C = '#505868';
+      r(cx, fy - 3, 7, 3, C); r(cx - 2, fy - 5, 3, 3, C); r(cx - 2, fy - 6, 1, 1, C); r(cx, fy - 6, 1, 1, C); r(cx + 7, fy - (t % 4 < 2 ? 6 : 5), 1, 3, C);
+      if (t < 10) { r(cx + 1 + (t % 2), fy, 1, 1, C); r(cx + 5 - (t % 2), fy, 1, 1, C); } else if (t < 26) heart(r, x + 12, y - 2 - Math.floor((t - 10) / 3));
+    } },
+    bump: { needs: 'player', len: 16, pose: (t) => ({ wave: t >= 4 && t < 12 }), draw(r, t, x, y) {
+      if (t >= 4 && t < 12) { glint(r, x + 12, y + 2, t % 2); if (t % 2) { r(x + 10, y - 1, 1, 1, LAMP); r(x + 14, y - 1, 1, 1, LAMP); } }
+    } },
+    yawn: { needs: 'night', len: 22, draw(r, t, x, y) {
+      const k = Math.floor(t / 4) % 3;
+      for (let i = 0; i <= k; i++) { const zx = x + 11 + i * 3, zy = y - 2 - i * 4; r(zx, zy, 3, 1, PAL.K); r(zx + 1, zy + 1, 1, 1, PAL.K); r(zx, zy + 2, 3, 1, PAL.K); }
+    } },
+  };
+  /** The antics open to whoever is on shift right now: [{ id, len }]. */
+  function actsFor({ player, hour } = {}) {
+    const night = phase(hour ?? new Date().getHours()) === 'night';
+    return Object.entries(ACTS).filter(([, a]) => (!a.who || a.who === crewId) && (a.needs !== 'player' || player) && (a.needs !== 'night' || night)).map(([id, a]) => ({ id, len: a.len, own: !!a.who }));
+  }
+
   function gusAt(ctx, r, top, frame, mood, env, o = {}) {
-    const gy = top + (frame % 2), pal = outfit(env);
+    const pal = outfit(env);
+    const act = o.act && ACTS[o.act.id], pose = (act && act.pose && act.pose(o.act.t)) || {};
+    const gx = 75 + (pose.dx || 0), gy = top + (frame % 2) + (pose.dy || 0);
     // With a player in the scene the two of them high-five: when everything is in the green, and right after a job is logged.
-    const wave = o.cheer ? frame % 4 < 2 : mood === 'great' && frame % 8 < 4;
+    const wave = pose.wave ?? (o.cheer ? frame % 4 < 2 : !act && mood === 'great' && frame % 8 < 4);
     if (o.player) {
       r(87, top + 17, 14, 2, o.shadow || STEEL);
       playerBody(ctx, o.player, 88, top + ((frame + 1) % 2), wave);
       if (wave && o.cheer) { r(87, top + 1, 1, 1, '#f8f8f0'); r(85, top - 1, 1, 1, LAMP); r(89, top - 1, 1, 1, LAMP); r(87, top - 3, 1, 1, '#f8f8f0'); }
     }
-    grid(ctx, wave ? mech().wave : mech().body, 75, gy, pal);
-    if (pal.pom) r(82, gy - 1, 2, 2, pal.pom);
-    if (pal.ears) { r(78, gy - 3, 2, 4, '#f8f8f0'); r(82, gy - 3, 2, 4, '#f8f8f0'); r(78, gy - 2, 1, 2, '#f868b0'); r(83, gy - 2, 1, 2, '#f868b0'); }
+    grid(ctx, wave ? mech().wave : mech().body, gx, gy, pal);
+    if (pal.pom) r(gx + 7, gy - 1, 2, 2, pal.pom);
+    if (pal.ears) { r(gx + 3, gy - 3, 2, 4, '#f8f8f0'); r(gx + 7, gy - 3, 2, 4, '#f8f8f0'); r(gx + 3, gy - 2, 1, 2, '#f868b0'); r(gx + 8, gy - 2, 1, 2, '#f868b0'); }
+    if (act) { act.draw(r, o.act.t, gx, gy); return; }
     if (mood === 'bad') { r(80, gy - 9, 2, 5, '#d83030'); r(80, gy - 3, 2, 2, '#d83030'); } // "!"
   }
 
@@ -1113,5 +1198,5 @@ window.Sprites = (() => {
   }
 
   const crew = { face: (ctx, id) => crewFace(ctx, id), set(id) { crewId = CREW[id] ? id : 'gus'; }, get id() { return crewId; }, NAMES: Object.fromEntries(Object.entries(CREW).map(([k, m]) => [k, m.name])) };
-  return { scene, face, crew, vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
+  return { scene, face, crew, acts: actsFor, vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
 })();

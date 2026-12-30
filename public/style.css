@@ -377,3 +377,4 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .crew-card { grid-template-columns: 64px 1fr auto; align-items: center; gap: 10px; }
 .crew-face { width: 64px; height: 64px; border: 2px solid var(--ink); background: var(--light); }
 .crew-who .hint { margin: 4px 0 0; }
+#scene { cursor: pointer; }
