@@ -1,7 +1,8 @@
-/* GarageBoy Advance: the same pixel art, drawn at twice the resolution with shading.
-   Wraps the sprite renderer, so every vehicle, scene, outfit and holiday gets it without being redrawn. */
+/* The other consoles. GarageBoy Advance: the same pixel art, drawn at twice the resolution with shading.
+   GarageBoy Classic: the same pixel art in the four greens of the first handheld.
+   Both wrap the sprite renderer, so every vehicle, scene, outfit and holiday gets it without being redrawn. */
 window.GBAdvance = (() => {
-  let on = false;
+  let mode = 'color';
   const same = (d, a, b) => d[a] === d[b] && d[a + 1] === d[b + 1] && d[a + 2] === d[b + 2] && d[a + 3] === d[b + 3];
 
   // Scale2x: doubles the picture and rounds off the stair steps.
@@ -61,6 +62,22 @@ window.GBAdvance = (() => {
     return out;
   }
 
+  // Four shades, darkest first. Each pixel goes to the nearest by brightness; a checkerboard sits between neighbours
+  // so the picture keeps more than four tones' worth of detail.
+  const GREENS = [[15, 56, 15], [48, 98, 48], [139, 172, 15], [155, 188, 15]];
+  function classic(img) {
+    const { width: w, data: d } = img;
+    for (let i = 0; i < d.length; i += 4) {
+      if (!d[i + 3]) continue;
+      const lum = Math.pow((d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255, 0.7) * 3; // 0 to 3, lifted so mid colours stay readable
+      const p = i / 4, x = p % w, y = (p - x) / w, frac = lum % 1;
+      const step = Math.floor(lum) + (frac > 0.62 || (frac > 0.45 && (x + y) % 2) ? 1 : 0);
+      const g = GREENS[Math.min(3, step)];
+      d[i] = g[0]; d[i + 1] = g[1]; d[i + 2] = g[2];
+    }
+    return img;
+  }
+
   // Draw with the original renderer on a canvas of the original size, then put the worked-up picture on the real one.
   function wrap(owner, name, isScene, takesCanvas) {
     const orig = owner[name];
@@ -68,7 +85,7 @@ window.GBAdvance = (() => {
       const cv = takesCanvas ? target : target.canvas;
       if (!cv.gbBase) cv.gbBase = [cv.width, cv.height];
       const [w, h] = cv.gbBase;
-      if (!on) {
+      if (mode === 'color') {
         if (cv.width !== w) { cv.width = w; cv.height = h; }
         return orig.call(this, target, ...rest);
       }
@@ -77,8 +94,9 @@ window.GBAdvance = (() => {
       const octx = off.getContext('2d', { willReadFrequently: true });
       octx.clearRect(0, 0, w, h);
       const out = orig.call(this, takesCanvas ? off : octx, ...rest);
-      if (cv.width !== w * 2) { cv.width = w * 2; cv.height = h * 2; }
-      cv.getContext('2d').putImageData(shade(double(octx.getImageData(0, 0, w, h)), isScene), 0, 0);
+      const k = mode === 'advance' ? 2 : 1, src = octx.getImageData(0, 0, w, h);
+      if (cv.width !== w * k) { cv.width = w * k; cv.height = h * k; }
+      cv.getContext('2d').putImageData(mode === 'advance' ? shade(double(src), isScene) : classic(src), 0, 0);
       return out;
     };
   }
@@ -90,6 +108,6 @@ window.GBAdvance = (() => {
     wrap(sprites.player, 'face', false);
     wrap(sprites.player, 'body', false);
   }
-  return { install, set(v) { on = !!v; }, get on() { return on; } };
+  return { install, set(v) { mode = v === 'advance' || v === 'classic' ? v : 'color'; }, get mode() { return mode; } };
 })();
 window.GBAdvance.install(window.Sprites);

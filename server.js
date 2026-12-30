@@ -363,8 +363,8 @@ function createApp(dbPath, config = {}) {
   };
   const adminOnly = (user) => { if (!user.admin) throw new HttpError(403, 'admins only'); };
 
-  // Which handheld the app looks like: the Game Boy Color original, or GarageBoy Advance.
-  const CONSOLES = ['color', 'advance'];
+  // Which handheld the app looks like: GarageBoy Color (the original), Advance or Classic.
+  const CONSOLES = ['color', 'advance', 'classic'];
   const settingsOf = (user) => {
     const packs = instance().packs;
     let s = {};
@@ -631,7 +631,7 @@ function createApp(dbPath, config = {}) {
       }
       if (b.call_me != null) s.call_me = str(b.call_me, 'name', { max: 24 });
       if (b.console != null) {
-        if (!CONSOLES.includes(b.console)) throw bad('console is color or advance');
+        if (!CONSOLES.includes(b.console)) throw bad('console is color, advance or classic');
         s.console = b.console;
       }
       if (b.notify && typeof b.notify === 'object') {

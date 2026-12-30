@@ -194,9 +194,12 @@ does not) and committed to `public/`.
 
 ### GarageBoy Advance
 
-OPTIONS has a CONSOLE choice: GARAGEBOY COLOR (the default) or GARAGEBOY ADVANCE. Advance keeps the same pixel art and
+OPTIONS has a CONSOLE choice: GARAGEBOY COLOR (the default), GARAGEBOY ADVANCE or GARAGEBOY CLASSIC. Advance keeps the same pixel art and
 font, and draws the garage, the vehicles and the faces at twice the resolution with rounded-off edges and shading, on
 bevelled panels in a silver handheld. It works with every SCREEN palette.
+
+GARAGEBOY CLASSIC goes the other way: a grey brick with a green screen, and everything on it, sprites included, in
+the four greens of the first handheld. It sets its own palette, so SCREEN is switched off while it is on.
 
 The choice is saved on your account, so it follows you to every device you sign in on. Each person picks their own.
 
@@ -396,7 +399,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.1.0` (and `1.1`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.1.1` (and `1.1`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 
