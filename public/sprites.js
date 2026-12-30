@@ -68,27 +68,33 @@ window.Sprites = (() => {
     gold: ['#e0b030', '#a07818'],
   };
 
-  // Side view of a compact SUV facing right. 52 x 23 px.
-  const CAR_ROWS = [
-    [10, 36], [9, 37], [8, 38], [8, 39], [7, 40], [7, 41], [7, 42], [6, 43],
-    [2, 50], [1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [2, 50],
-  ];
-  function car(ctx, x, y, color) {
+  // Side views facing right, 52 x 23 px. Each style is a cabin on the same lower body.
+  const BODY_ROWS = [[2, 50], [1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [2, 50]];
+  const CABINS = {
+    suv: { rows: [[10, 36], [9, 37], [8, 38], [8, 39], [7, 40], [7, 41], [7, 42], [6, 43]], glassFrom: 2, pillars: [20, 21, 31, 32] },
+    sedan: { rows: [null, null, [17, 33], [16, 34], [15, 35], [14, 37], [13, 39], [12, 41]], glassFrom: 3, pillars: [25, 26] },
+    truck: { rows: [[25, 37], [24, 38], [23, 39], [23, 40], [23, 41], [23, 42], [23, 43], [1, 44]], glassFrom: 2, pillars: [31, 32] },
+  };
+  function car(ctx, x, y, color, style) {
     const [body, shade] = PAINT[color] || PAINT.red;
+    const cabin = CABINS[style] || CABINS.suv;
+    const rows = [...cabin.rows, ...BODY_ROWS];
     const W = 52, H = 23;
     const cells = Array.from({ length: H }, () => new Array(W).fill(null));
-    CAR_ROWS.forEach(([l, r], j) => {
-      for (let i = l; i <= r; i++) cells[j][i] = j >= 14 ? shade : body;
+    rows.forEach((row, j) => {
+      if (!row) return;
+      for (let i = row[0]; i <= row[1]; i++) cells[j][i] = j >= 14 ? shade : body;
     });
-    // glass with two pillars
-    for (let j = 2; j <= 6; j++) {
-      const [l, r] = CAR_ROWS[j];
-      for (let i = l + 2; i <= r - 2; i++) if (i !== 20 && i !== 21 && i !== 31 && i !== 32) cells[j][i] = j === 2 ? '#d8f0f8' : '#88c8e8';
+    for (let j = cabin.glassFrom; j <= 6; j++) {
+      const [l, r] = rows[j];
+      for (let i = l + 2; i <= r - 2; i++) if (!cabin.pillars.includes(i)) cells[j][i] = j === cabin.glassFrom ? '#d8f0f8' : '#88c8e8';
     }
+    if (style === 'truck') for (let i = 3; i <= 20; i += 1) cells[9][i] = shade; // bed side crease
     // lights, door handles
     cells[10][50] = cells[11][50] = cells[10][49] = '#f8e060';
     cells[10][1] = cells[11][1] = cells[10][2] = '#f84848';
-    cells[9][17] = cells[9][18] = cells[9][28] = cells[9][29] = PAL.K;
+    const handles = style === 'truck' ? [33, 34] : style === 'sedan' ? [22, 23, 30, 31] : [17, 18, 28, 29];
+    for (const i of handles) cells[9][i] = PAL.K;
     // wheels
     for (const cx of [11, 40]) {
       for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
@@ -106,6 +112,25 @@ window.Sprites = (() => {
       ctx.fillStyle = edge && j < 18 ? PAL.K : col;
       ctx.fillRect(x + i, y + j, 1, 1);
     }
+  }
+
+  function moto(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 6, 26, 17, 18, '#a8b0c0'); // exhaust
+    fill(cells, 17, 32, 9, 16, '#687080'); // engine
+    fill(cells, 20, 29, 11, 14, '#404858');
+    fill(cells, 4, 13, 7, 8, body); // rear fender
+    fill(cells, 10, 22, 5, 7, '#303040'); // seat
+    fill(cells, 22, 33, 4, 8, body); // tank
+    fill(cells, 22, 33, 8, 8, shade);
+    for (let i = 0; i <= 12; i++) fill(cells, 35 + Math.floor(i / 2), 36 + Math.floor(i / 2), 3 + i, 3 + i, '#687080'); // fork
+    fill(cells, 31, 37, 1, 2, '#404858'); // bars
+    fill(cells, 37, 40, 4, 7, '#f8e060'); // headlight
+    fill(cells, 37, 46, 8, 9, body); // front fender
+    wheel(cells, 9, 16, 6);
+    wheel(cells, 42, 16, 6);
+    paint(ctx, cells, x, y);
   }
 
   const blank = (w, h) => Array.from({ length: h }, () => new Array(w).fill(null));
@@ -170,10 +195,10 @@ window.Sprites = (() => {
     paint(ctx, cells, x, y);
   }
 
-  const drawVehicle = { car, boat, offroad: atv };
+  const drawVehicle = { car: (ctx, x, y, color, style) => (style === 'moto' ? moto : car)(ctx, x, y, color, style), boat, offroad: atv };
 
   // The backdrop depends on what is parked in it: garage, dock or trailhead.
-  function scene(ctx, { color, type = 'car', frame = 0, mood = 'ok', showCar = true }) {
+  function scene(ctx, { color, type = 'car', style = 'suv', frame = 0, mood = 'ok', showCar = true }) {
     const r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
     if (showCar && type === 'boat') return dock(ctx, r, { color, frame, mood });
     if (showCar && type === 'offroad') return trail(ctx, r, { color, frame, mood });
@@ -196,7 +221,7 @@ window.Sprites = (() => {
     r(92, 30, 14, 8, '#d83838'); r(92, 30, 14, 1, '#202040'); r(92, 33, 14, 1, '#982028'); r(97, 34, 4, 1, '#f8f8f0');
     if (showCar) {
       r(14, 50, 54, 2, '#687080'); // shadow
-      car(ctx, 14, 29, color);
+      drawVehicle.car(ctx, 14, 29, color, style);
       if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
       if (mood === 'great' && frame % 2) { r(60, 27, 1, 5, '#f8f8f0'); r(58, 29, 5, 1, '#f8f8f0'); r(22, 24, 1, 3, '#f8f8f0'); r(21, 25, 3, 1, '#f8f8f0'); } // sparkle
     }

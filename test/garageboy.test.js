@@ -275,6 +275,29 @@ test('SSO sign-in, multiple users, shared vehicles', async (t) => {
   assert.equal((await sam.call('GET', '/api/state')).body.vehicles.length, 0);
   assert.equal((await bibby.call('GET', '/api/state')).body.vehicles[0].members.length, 1);
 
+  // hand the vehicle over: the new owner can rename it, the old one no longer can
+  await bibby.call('POST', `/api/vehicles/${car.id}/share`, { email: 'pat@example.com' });
+  assert.equal((await pat.call('POST', `/api/vehicles/${car.id}/transfer`, { user_id: patId })).status, 403);
+  assert.equal((await bibby.call('POST', `/api/vehicles/${car.id}/transfer`, { user_id: samId })).status, 400); // not a member
+  assert.equal((await bibby.call('POST', `/api/vehicles/${car.id}/transfer`, { user_id: patId })).status, 200);
+  assert.equal((await pat.call('PUT', `/api/vehicles/${car.id}`, { name: 'PATS RAV4' })).status, 200);
+  assert.equal((await bibby.call('PUT', `/api/vehicles/${car.id}`, { name: 'NOPE' })).status, 403);
+  const bibbyId = (await bibby.call('GET', '/api/state')).body.me.id;
+  assert.equal((await pat.call('POST', `/api/vehicles/${car.id}/transfer`, { user_id: bibbyId })).status, 200);
+  await bibby.call('POST', `/api/vehicles/${car.id}/unshare`, { user_id: patId });
+
+  // read-only API token: works for the summary, refused everywhere else
+  const { token } = (await bibby.call('POST', '/api/me/token', {})).body;
+  const bot = client(appBase);
+  const sum = await bot.call('GET', '/api/summary', null, { Authorization: `Bearer ${token}` });
+  assert.equal(sum.status, 200);
+  assert.equal(sum.body.vehicles[0].name, 'PATS RAV4');
+  assert.equal((await bot.call('GET', '/api/state', null, { Authorization: `Bearer ${token}` })).status, 403);
+  assert.equal((await bot.call('DELETE', `/api/vehicles/${car.id}`, null, { Authorization: `Bearer ${token}` })).status, 403);
+  assert.equal((await bot.call('GET', '/api/summary', null, { Authorization: 'Bearer gb_wrong' })).status, 401);
+  await bibby.call('DELETE', '/api/me/token');
+  assert.equal((await bot.call('GET', '/api/summary', null, { Authorization: `Bearer ${token}` })).status, 401);
+
   // signing in again is the same account
   const again = await signIn({ sub: 'u-1', email: 'bibby@example.com', name: 'Bibby' });
   assert.equal((await again.call('GET', '/api/state')).body.vehicles.length, 1);
@@ -337,4 +360,223 @@ test('first person to sign in inherits data made before SSO was turned on', asyn
   assert.equal(st.settings.dlc.boats, true);
   const second = await signIn({ sub: 'b', email: 'b@example.com', name: 'B' });
   assert.equal((await second.call('GET', '/api/state')).body.vehicles.length, 0);
+});
+
+test('OIDC_ALLOWED_GROUP keeps everyone else out', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', allowedGroup: 'garage' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (person) => {
+    const u = client(appBase);
+    idp.person = person;
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    return { ...u, done: await u.call('GET', b.location) };
+  };
+  const out = await signIn({ sub: 'a', email: 'a@example.com', groups: ['users'] });
+  assert.equal(out.done.status, 403);
+  assert.equal((await out.call('GET', '/api/state')).status, 401);
+  const none = await signIn({ sub: 'b', email: 'b@example.com' });
+  assert.equal(none.done.status, 403);
+  const ok = await signIn({ sub: 'c', email: 'c@example.com', groups: ['users', 'garage'] });
+  assert.equal(ok.done.status, 302);
+  assert.equal((await ok.call('GET', '/api/state')).status, 200);
+});
+
+test('fuel log, glovebox, attachments, trophies, kilometres', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const filesDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-files-'));
+  t.after(() => fs.rmSync(filesDir, { recursive: true, force: true }));
+  const server = createApp(':memory:', { filesDir });
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const state = async () => (await call('GET', '/api/state')).body;
+
+  // kilometres: the car schedule is converted, and so is the due-soon window
+  const { body: km } = await call('POST', '/api/vehicles', { name: 'KM CAR', unit: 'km', style: 'truck', odometer: 80000 });
+  assert.equal((await call('POST', '/api/vehicles', { name: 'X', unit: 'hr' })).status, 400); // cars are not tracked in hours
+  let v = (await state()).vehicles[0];
+  assert.equal(v.unit, 'km');
+  assert.equal(v.style, 'truck');
+  assert.equal(v.schedule.find((s) => s.name === 'OIL + FILTER').interval_miles, 16000);
+
+  // fuel: economy is worked out between full tanks, partial fills are folded into the next full one
+  await call('POST', `/api/vehicles/${km.id}/fuel`, { odometer: 80100, volume: 40, cost: 70 });
+  await call('POST', `/api/vehicles/${km.id}/fuel`, { odometer: 80400, volume: 20, cost: 35, full: false });
+  const f3 = await call('POST', `/api/vehicles/${km.id}/fuel`, { odometer: 80700, volume: 22, cost: 40 });
+  assert.equal((await call('POST', `/api/vehicles/${km.id}/fuel`, { odometer: 80800, volume: 0 })).status, 400);
+  v = (await state()).vehicles[0];
+  assert.equal(v.odometer, 80700);
+  assert.equal(v.fuel.volume_unit, 'L');
+  assert.equal(v.fuel.entries.length, 3);
+  assert.equal(v.fuel.entries[0].economy, 7); // 42 L over 600 km = 7.0 L/100km
+  assert.equal(v.fuel.entries[1].economy, null);
+  assert.equal(v.fuel.average, 7);
+  assert.equal(v.fuel.total_cents, 14500);
+  assert.equal(v.readings.filter((r) => r.fuel_id).length, 3);
+  await call('DELETE', `/api/fuel/${f3.body.id}`);
+  v = (await state()).vehicles[0];
+  assert.equal(v.odometer, 80400); // its reading went with it
+  assert.equal(v.fuel.average, null);
+
+  // MPG for a car in miles
+  const { body: mi } = await call('POST', '/api/vehicles', { name: 'MI CAR', odometer: 1000 });
+  await call('POST', `/api/vehicles/${mi.id}/fuel`, { odometer: 1000, volume: 10 });
+  await call('POST', `/api/vehicles/${mi.id}/fuel`, { odometer: 1300, volume: 10 });
+  assert.equal((await state()).vehicles[1].fuel.average, 30);
+
+  // glovebox specs
+  const spec = await call('POST', `/api/vehicles/${km.id}/specs`, { label: 'oil type', value: '0W-20' });
+  await call('PUT', `/api/specs/${spec.body.id}`, { label: 'Oil type', value: '0W-20 synthetic' });
+  v = (await state()).vehicles[0];
+  assert.deepEqual(v.specs.map((s) => [s.label, s.value]), [['OIL TYPE', '0W-20 synthetic']]);
+  await call('DELETE', `/api/specs/${spec.body.id}`);
+
+  // renewal dates: a repeating one rolls forward, a one-off goes away
+  const today = (await state()).today;
+  const tag = await call('POST', `/api/vehicles/${km.id}/dates`, { name: 'TAG RENEWAL', due_date: due.addDays(today, -3), repeat_months: 12 });
+  const once = await call('POST', `/api/vehicles/${km.id}/dates`, { name: 'EMISSIONS', due_date: due.addDays(today, 10) });
+  assert.equal((await call('POST', `/api/vehicles/${km.id}/dates`, { name: 'BAD', due_date: 'soon' })).status, 400);
+  v = (await state()).vehicles[0];
+  assert.deepEqual(v.dates.map((d) => d.status), ['overdue', 'soon']);
+  const rolled = (await call('POST', `/api/dates/${tag.body.id}/done`, {})).body.next;
+  assert.equal(rolled, due.addMonths(due.addDays(today, -3), 12));
+  await call('POST', `/api/dates/${once.body.id}/done`, {});
+  v = (await state()).vehicles[0];
+  assert.deepEqual(v.dates.map((d) => [d.name, d.status]), [['TAG RENEWAL', 'ok']]);
+
+  // attachments
+  const log = await call('POST', `/api/vehicles/${km.id}/logs`, { odometer: 80500, title: 'BRAKES' });
+  const upload = (type, bytes, name = 'receipt 1.jpg') => fetch(`${base}/api/logs/${log.body.id}/attachments`, {
+    method: 'POST', headers: { 'Content-Type': type, ...(name ? { 'X-Filename': encodeURIComponent(name) } : {}) }, body: bytes,
+  });
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  assert.equal((await upload('text/html', '<script>1</script>')).status, 415);
+  assert.equal((await upload('image/jpeg', jpg, null)).status, 400); // no filename header
+  assert.equal((await upload('image/jpeg', Buffer.alloc(11 * 1024 * 1024))).status, 413);
+  const up = await upload('image/jpeg', jpg, '../../etc/pass"wd.jpg');
+  assert.equal(up.status, 200);
+  const fileId = (await up.json()).id;
+  v = (await state()).vehicles[0];
+  assert.equal(v.logs[0].attachments.length, 1);
+  assert.equal(v.logs[0].attachments[0].filename, '.._.._etc_pass_wd.jpg');
+  const got = await fetch(`${base}/api/attachments/${fileId}`);
+  assert.equal(got.headers.get('content-type'), 'image/jpeg');
+  assert.match(got.headers.get('content-disposition'), /^inline/);
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), jpg);
+  assert.deepEqual(fs.readdirSync(filesDir), [String(fileId)]);
+  const pdf = await upload('application/pdf', Buffer.from('%PDF-1.4'), 'invoice.pdf');
+  const pdfGot = await fetch(`${base}/api/attachments/${(await pdf.json()).id}`);
+  assert.match(pdfGot.headers.get('content-disposition'), /^attachment/);
+  await call('DELETE', `/api/attachments/${fileId}`);
+  await call('DELETE', `/api/logs/${log.body.id}`); // takes the PDF with it
+  await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(fs.readdirSync(filesDir), []);
+
+  // trophies and the summary
+  await call('POST', `/api/vehicles/${km.id}/logs`, { odometer: 80400, title: 'WASH' });
+  const st = await state();
+  const trophy = (id) => st.trophies.find((x) => x.id === id);
+  assert.equal(trophy('first-wrench').earned, true);
+  assert.equal(trophy('regular').earned, false);
+  assert.equal(trophy('regular').have, 1);
+  assert.equal(trophy('captain').earned, false);
+  const sum = (await call('GET', '/api/summary')).body;
+  assert.equal(sum.vehicles.length, 2);
+  assert.equal(sum.vehicles[0].meter, 80400);
+  assert.equal(sum.vehicles[1].fuel_economy, 30);
+
+  // backup round trip carries fuel, specs, dates and style
+  await call('POST', `/api/vehicles/${km.id}/specs`, { label: 'TIRE SIZE', value: '225/65R17' });
+  const backup = (await call('GET', '/api/export')).body;
+  await call('POST', '/api/import', { ...backup, vehicles: [backup.vehicles[0]] });
+  const copy = (await state()).vehicles[2];
+  assert.equal(copy.style, 'truck');
+  assert.equal(copy.fuel.entries.length, 2);
+  assert.equal(copy.specs[0].value, '225/65R17');
+  assert.equal(copy.dates[0].name, 'TAG RENEWAL');
+  assert.equal(copy.odometer, 80400);
+});
+
+test('reminders through ntfy and NHTSA lookups', async (t) => {
+  const sent = [];
+  const nhtsa = { recalls: [{ NHTSACampaignNumber: '20V682000', Component: 'FUEL SYSTEM', Summary: 'Pump may fail.', Remedy: 'Dealer replaces it.', parkIt: false }] };
+  // stands in for both outside services
+  const fakeFetch = async (url, init = {}) => {
+    const u = new URL(url);
+    const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
+    if (u.hostname === 'ntfy.test') { sent.push({ topic: u.pathname.slice(1), title: init.headers.Title, auth: init.headers.Authorization, priority: init.headers.Priority, body: init.body }); return json({}); }
+    if (u.hostname === 'vpic.nhtsa.dot.gov') return json({ Results: [{ ModelYear: '2019', Make: 'TOYOTA', Model: 'RAV4', Trim: 'XLE' }] });
+    if (u.hostname === 'api.nhtsa.gov') {
+      assert.equal(u.searchParams.get('modelYear'), '2019');
+      return json({ Count: nhtsa.recalls.length, results: nhtsa.recalls });
+    }
+    throw new Error('unexpected fetch ' + url);
+  };
+  const server = createApp(':memory:', { fetch: fakeFetch, ntfy: { url: 'https://ntfy.test/', token: 'tk_1' }, notifyHour: 8, baseUrl: 'https://garage.test' });
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+
+  // VIN decode
+  assert.equal((await call('POST', '/api/vin/decode', { vin: 'TOOSHORT' })).status, 400);
+  assert.deepEqual((await call('POST', '/api/vin/decode', { vin: '2t3p1rfv8kw000000' })).body, { year: 2019, make: 'TOYOTA', model: 'RAV4', trim: 'XLE' });
+
+  await call('POST', '/api/demo', {});
+  let v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal((await call('GET', '/api/state')).body.features.reminders, true);
+
+  // nothing goes out until the person opts in with a topic
+  assert.deepEqual(await server.reminders.run(), { sent: 0 });
+  assert.equal((await call('PUT', '/api/me/settings', { notify: { topic: 'bad topic!', enabled: true } })).status, 400);
+  assert.equal((await call('POST', '/api/me/notify/test', {})).status, 400);
+  await call('PUT', '/api/me/settings', { notify: { topic: 'garage-bibby', enabled: true } });
+  assert.equal((await call('POST', '/api/me/notify/test', {})).status, 200);
+  assert.equal(sent.pop().topic, 'garage-bibby');
+
+  // first run lists everything due; a second run has nothing new to say
+  assert.deepEqual(await server.reminders.run(), { sent: 1 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].auth, 'Bearer tk_1');
+  assert.equal(sent[0].priority, '4');
+  assert.match(sent[0].body, /RAV4: TIRE ROTATION is overdue/);
+  assert.match(sent[0].body, /RAV4: OIL \+ FILTER is due soon/);
+  assert.deepEqual(await server.reminders.run(), { sent: 0 });
+
+  // something newly due is announced on its own
+  const today = (await call('GET', '/api/state')).body.today;
+  await call('POST', `/api/vehicles/${v.id}/dates`, { name: 'TAG RENEWAL', due_date: due.addDays(today, 5) });
+  await server.reminders.run();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].body, `RAV4: TAG RENEWAL is due ${due.addDays(today, 5)}`);
+  assert.equal(sent[1].priority, '3');
+
+  // recalls: check, appear as open, mark done, and a recall is a reminder too
+  assert.deepEqual((await call('POST', `/api/vehicles/${v.id}/recalls/check`, {})).body, { count: 1 });
+  v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(v.recall.open, 1);
+  assert.equal(v.recall.items[0].id, '20V682000');
+  assert.equal(v.recalls, undefined);
+  await server.reminders.run();
+  assert.match(sent[2].body, /recall 20V682000/);
+  await call('POST', `/api/vehicles/${v.id}/recalls/done`, { id: '20V682000' });
+  v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(v.recall.open, 0);
+  assert.equal(v.recall.items[0].done, true);
+
+  // the daily tick fires once per day, and not before the configured hour
+  const at = (h) => { const d = new Date(); d.setHours(h, 0, 0, 0); return d; };
+  assert.equal(await server.reminders.tick(at(6)), false);
+  assert.equal(await server.reminders.tick(at(9)), true);
+  assert.equal(await server.reminders.tick(at(10)), false);
+
+  // a vehicle without year/make/model cannot be checked
+  const { body: bare } = await call('POST', '/api/vehicles', { name: 'MYSTERY' });
+  assert.equal((await call('POST', `/api/vehicles/${bare.id}/recalls/check`, {})).status, 400);
 });

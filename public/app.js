@@ -32,7 +32,9 @@
   // Wording for the vehicle's meter: an odometer in miles or an hour meter.
   const HR = { u: 'hr', U: 'HR', meter: 'hour meter', METER: 'HOURS', word: 'hours', per: 'HOUR', stale: 30, jump: 500, mode: 'decimal' };
   const MI = { u: 'mi', U: 'MI', meter: 'odometer', METER: 'ODOMETER', word: 'miles', per: 'MILE', stale: 14, jump: 10000, mode: 'numeric' };
-  const unitOf = (v) => (v && v.unit === 'hr' ? HR : MI);
+  const KM = { u: 'km', U: 'KM', meter: 'odometer', METER: 'ODOMETER', word: 'kilometers', per: 'KM', stale: 14, jump: 16000, mode: 'numeric' };
+  const unitOf = (v) => ({ hr: HR, km: KM }[v?.unit] || MI);
+  const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
   const NOUN = { car: 'car', boat: 'boat', offroad: 'machine' };
 
   // ---------- sound ----------
@@ -59,7 +61,7 @@
   };
 
   // ---------- state ----------
-  const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null, signedOut: false };
+  const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null, signedOut: false, token: null };
   const vehicle = () => S.state?.vehicles.find((v) => v.id === S.vid) || null;
   const sso = () => S.state?.auth.mode === 'oidc';
 
@@ -77,6 +79,11 @@
 
   async function load() {
     S.state = await api('GET', '/api/state');
+    // Announce trophies earned since this browser last looked (not on the very first load).
+    const key = 'trophies:' + S.state.me.id, seen = LS.get(key, null);
+    const fresh = seen ? S.state.trophies.filter((t) => t.earned && !seen.includes(t.id)) : [];
+    LS.set(key, S.state.trophies.filter((t) => t.earned).map((t) => t.id));
+    if (fresh.length) setTimeout(() => { snd.fanfare(); toast(`TROPHY UNLOCKED: ${fresh.map((t) => t.name).join(', ')}`); }, 1800);
     if (!vehicle()) S.vid = S.state.vehicles[0]?.id ?? null;
     LS.set('vid', S.vid);
   }
@@ -102,6 +109,19 @@
     t.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
+  }
+
+  const ATTACH = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
+  // Sends files to a service record one at a time. Returns how many made it.
+  async function uploadFiles(logId, files) {
+    let ok = 0;
+    for (const f of files) {
+      if (!ATTACH.includes(f.type)) { snd.bad(); toast(`${f.name}: PHOTOS AND PDFS ONLY`); continue; }
+      const res = await fetch(`/api/logs/${logId}/attachments`, { method: 'POST', headers: { 'Content-Type': f.type, 'X-Filename': encodeURIComponent(f.name) }, body: f }).catch(() => null);
+      if (res?.ok) ok++;
+      else { snd.bad(); toast((res && (await res.json().catch(() => ({}))).error) || 'UPLOAD FAILED'); }
+    }
+    return ok;
   }
 
   function go(view, arg = null) {
@@ -200,7 +220,34 @@
       'Stale fuel gums up small engines. Run stabilizer or drain it for storage.',
     ],
   };
-  let tipIdx = Math.floor(Math.random() * 97);
+  let tipIdx = 0;
+  const tipOffset = Math.floor(Math.random() * 97);
+
+  // Things Gus has noticed in the history. These come up before the generic tips.
+  function insights(v, u) {
+    const out = [], today = S.state.today;
+    const year = Number(today.slice(0, 4));
+    const spent = (y) => v.logs.filter((l) => l.date.startsWith(String(y))).reduce((t, l) => t + l.cost_cents, 0);
+    if (spent(year) && spent(year - 1)) out.push(`You've put ${money(spent(year))} into ${v.name} this year, against ${money(spent(year - 1))} last year.`);
+    for (const s of v.schedule) {
+      if (!s.interval_miles) continue;
+      const done = v.logs.filter((l) => l.item_ids.includes(s.id)).map((l) => l.odometer).sort((a, b) => a - b);
+      if (done.length < 3) continue;
+      const avg = (done[done.length - 1] - done[0]) / (done.length - 1);
+      if (avg > s.interval_miles * 1.15) {
+        out.push(`I've noticed ${s.name} usually runs about ${mi(Math.round(avg - s.interval_miles))} ${u.u} past its interval. Stretch the interval under SCHEDULE if that's on purpose, or come see me sooner.`);
+        break;
+      }
+    }
+    if (v.logs.length && daysApart(v.logs[0].date, today) > 240) {
+      out.push(`Nothing's been logged on ${v.name} in ${span(daysApart(v.logs[0].date, today))}. Either it's running perfect or the paperwork's behind.`);
+    }
+    const tank = v.fuel.entries.find((e) => e.economy != null), avg = v.fuel.average;
+    if (tank && avg && (v.unit === 'mi' ? tank.economy < avg * 0.85 : tank.economy > avg * 1.15)) {
+      out.push(`Your last tank came in at ${tank.economy} ${X.econLabel(v)}, off your usual ${avg}. Check tire pressure and the air filter.`);
+    }
+    return out;
+  }
 
   const span = (days) => (days >= 90 ? plural(Math.round(days / 30.44), 'month') : plural(days, 'day'));
   const dueText = (s, u) => {
@@ -263,6 +310,11 @@
       stats: 'Here is the damage. Cheaper than a new engine, I promise.',
       options: 'Settings, backups and DLC packs. Back up now and then: I have seen hard drives die younger than timing belts.',
       odometer: u.u === 'hr' ? 'Read me the hour meter.' : 'Read me the number on the dash.',
+      fuel: `Log every fill-up and I'll work out your ${X.econLabel(v)}. Each one counts as a meter reading too.`,
+      glovebox: 'The glovebox: dates you can\'t miss, the part numbers you always have to look up, and recalls.',
+      'date-form': 'Give it a repeat and I\'ll roll it forward each time you mark it done.',
+      'spec-form': 'Copy it off the box or out of the manual. I won\'t guess at part numbers.',
+      trophies: 'Your trophy shelf. Keep at it.',
     };
     if (S.view !== 'home') return say({ key: `view:${S.view}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`, text: lines[S.view] || '...' });
 
@@ -292,7 +344,21 @@
         ],
       });
     }
-    // 3. never recorded
+    // 3. renewal dates
+    const dd = v.dates.find((d) => d.status !== 'ok' && !snoozed(`date:${d.id}`));
+    if (dd) {
+      const late = dd.status === 'overdue';
+      return say({
+        key: `date:${dd.id}:${dd.due_date}`,
+        text: late ? `${dd.name} was due ${fdate(dd.due_date)}. Did that get handled?`
+          : `${dd.name} is due ${fdate(dd.due_date)}, ${dd.days_left === 0 ? 'today' : 'in ' + plural(dd.days_left, 'day')}. Don't let it sneak up on you.`,
+        choices: [
+          { label: 'DONE', primary: late, fn: () => act(() => api('POST', `/api/dates/${dd.id}/done`)) },
+          { label: late ? 'NOT YET' : 'GOT IT', primary: !late, fn: () => { snooze(`date:${dd.id}`, late ? 1 : 7); gus.key = null; render(); } },
+        ],
+      });
+    }
+    // 4. never recorded
     const unknown = pick('unknown');
     if (unknown) {
       const all = v.schedule.filter((s) => s.status === 'unknown');
@@ -308,7 +374,7 @@
         choices,
       });
     }
-    // 4. coming up
+    // 5. coming up
     const soon = pick('soon');
     if (soon) {
       return say({
@@ -320,9 +386,34 @@
         ],
       });
     }
-    // 5. nothing to nag about
+    // 6. recalls (cars only; NHTSA is asked only when you say so)
+    if (v.type === 'car') {
+      const rk = `recall:${v.id}`, model = [v.year, v.make, v.model].filter(Boolean).join(' ');
+      if (v.recall.open && !snoozed(rk)) {
+        return say({
+          key: rk + ':open',
+          text: `NHTSA has ${plural(v.recall.open, 'open recall')} on file for the ${model}. Recall work is free at a dealer.`,
+          choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(rk, 14); gus.key = null; render(); } }],
+        });
+      }
+      if (!v.recall.checked && v.year && v.make && v.model && !snoozed(rk + ':ask')) {
+        return say({
+          key: rk + ':ask',
+          text: `Want me to check NHTSA for safety recalls on your ${model}? Only the year, make and model get sent.`,
+          choices: [
+            { label: 'CHECK', primary: true, fn: async () => {
+              const out = await act(() => api('POST', `/api/vehicles/${v.id}/recalls/check`));
+              if (out) toast(out.count ? `${plural(out.count, 'RECALL')} ON FILE`.toUpperCase() : 'NO RECALLS ON FILE');
+            } },
+            { label: 'NO THANKS', fn: () => { snooze(rk + ':ask', 3650); gus.key = null; render(); } },
+          ],
+        });
+      }
+    }
+    // 7. nothing to nag about: something from the history first, then general tips
     const waiting = v.schedule.some((s) => s.status !== 'ok');
-    const tips = TIPS[v.type] || TIPS.car;
+    const base = TIPS[v.type] || TIPS.car;
+    const tips = [...insights(v, u), ...base.map((_, i) => base[(i + tipOffset) % base.length])];
     say({
       key: `tip:${tipIdx}:${v.id}`,
       text: (waiting ? '' : `${v.name} is in great shape. `) + tips[tipIdx % tips.length],
@@ -370,7 +461,7 @@
   function drawScene() {
     const v = S.state && vehicle();
     const mood = !v ? 'ok' : v.schedule.some((s) => s.status === 'overdue') ? 'bad' : v.schedule.every((s) => s.status === 'ok') ? 'great' : 'ok';
-    Sprites.scene($('#scene').getContext('2d'), { color: v?.color, type: v?.type, frame, mood, showCar: !!v });
+    Sprites.scene($('#scene').getContext('2d'), { color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v });
     Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle');
   }
   setInterval(() => { frame++; drawScene(); }, reduceMotion ? 1500 : 260);
@@ -415,10 +506,13 @@
       return h('nav', { class: 'menu', 'aria-label': 'Main menu' },
         item('QUESTS', 'quests', n || null),
         item('LOG SERVICE', 'log'),
+        item('FUEL', 'fuel'),
         item(unitOf(v).METER, 'odometer'),
         item('HISTORY', 'history'),
         item('SCHEDULE', 'schedule'),
+        item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open || null),
         item('STATS', 'stats'),
+        item('TROPHIES', 'trophies'),
         item('GARAGE', 'garage'),
         item('OPTIONS', 'options'),
       );
@@ -469,6 +563,7 @@
           field('SHOP', inp('shop', log?.shop, { maxlength: 60, placeholder: 'DIY, DEALER...' })),
         ),
         field('NOTES', h('textarea', { name: 'notes', rows: '3', maxlength: '2000' }, log?.notes || '')),
+        log ? null : field('RECEIPTS / PHOTOS', h('input', { type: 'file', name: 'files', multiple: true, accept: 'image/*,application/pdf' }), 'Optional. Photos or PDFs, up to 10 MB each.'),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: log ? 'SAVE CHANGES' : 'SAVE RECORD' })),
       );
       form.addEventListener('submit', async (e) => {
@@ -476,11 +571,14 @@
         const d = formData(form);
         d.item_ids = [...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value));
         delete d.item;
+        delete d.files;
+        const files = log ? [] : [...form.querySelector('input[name=files]').files];
         const before = S.state.xp, lvBefore = S.state.level;
         S.view = log ? 'history' : 'home';
         const ok = await act(() => api(log ? 'PUT' : 'POST', log ? `/api/logs/${log.id}` : `/api/vehicles/${v.id}/logs`, d));
         if (!ok) { S.view = 'log'; return; }
         if (log) { snd.ok(); toast('RECORD UPDATED'); return; }
+        if (files.length && (await uploadFiles(ok.id, files))) { await load(); render(); }
         const gained = S.state.xp - before, lvUp = S.state.level > lvBefore;
         snd.fanfare();
         gus.key = null;
@@ -517,8 +615,25 @@
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: l.title }), l.cost_cents ? h('span', { class: 'cost', text: money(l.cost_cents) }) : null),
           h('div', { class: 'card-meta', text: `${fdate(l.date)} @ ${mi(l.odometer)} ${u.U}${l.shop ? ' / ' + l.shop.toUpperCase() : ''}${shared && l.by ? ' / BY ' + l.by.toUpperCase() : ''}` }),
           l.notes ? h('p', { class: 'notes', text: l.notes }) : null,
+          l.attachments.length ? h('div', { class: 'thumbs' }, l.attachments.map((a) => {
+            const url = `/api/attachments/${a.id}`;
+            const x = dangerBtn('X', () => act(() => api('DELETE', url)));
+            x.classList.add('mini');
+            x.setAttribute('aria-label', `Remove ${a.filename}`);
+            return h('span', { class: 'thumb' },
+              /^image\/(jpeg|png|webp)$/.test(a.mime)
+                ? h('a', { href: url, target: '_blank', rel: 'noopener' }, h('img', { src: url, alt: a.filename, loading: 'lazy' }))
+                : h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: a.filename }),
+              x);
+          })) : null,
           h('div', { class: 'card-actions' },
             h('button', { type: 'button', class: 'btn', text: 'EDIT', onclick: () => go('log', { log: l }) }),
+            h('label', { class: 'btn', for: `file-${l.id}`, text: '+ FILE' }),
+            h('input', { type: 'file', id: `file-${l.id}`, class: 'sr-only', multiple: true, accept: 'image/*,application/pdf', onchange: async (e) => {
+              const n = await uploadFiles(l.id, [...e.target.files]);
+              await load(); render();
+              if (n) { snd.ok(); toast(`${plural(n, 'FILE')} ATTACHED`.toUpperCase()); }
+            } }),
             dangerBtn('DELETE', () => act(() => api('DELETE', `/api/logs/${l.id}`))),
           ),
         ))),
@@ -589,7 +704,7 @@
         v && v.readings.length ? h('div', {}, h('h3', { text: `${unitOf(v).METER} LOG: ${v.name}` }),
           h('ul', { class: 'rows' }, v.readings.slice(0, 30).map((r) => h('li', {},
             h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${unitOf(v).U}` }),
-            r.log_id ? h('span', { class: 'hint', text: 'SERVICE' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
+            r.log_id || r.fuel_id ? h('span', { class: 'hint', text: r.log_id ? 'SERVICE' : 'FUEL' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
           )))) : null,
       );
     },
@@ -597,29 +712,39 @@
     'vehicle-form'() {
       const x = S.arg?.vehicle && S.state.vehicles.find((y) => y.id === S.arg.vehicle.id);
       const st = S.state;
+      const UNIT_NAMES = { mi: 'MILES', km: 'KILOMETERS', hr: 'ENGINE HOURS' };
+      const BODIES = { suv: 'SUV / CROSSOVER', sedan: 'SEDAN', truck: 'PICKUP', moto: 'MOTORCYCLE' };
       // Types you can add: cars always, the rest only with their DLC pack switched on.
       const types = Object.entries(st.types).filter(([, t]) => !t.dlc || st.settings.dlc[t.dlc]);
       const typeSel = h('select', { name: 'type' }, types.map(([k, t]) => h('option', { value: k, text: t.label })));
-      const unitSel = h('select', { name: 'unit' }, h('option', { value: 'hr', text: 'ENGINE HOURS' }), h('option', { value: 'mi', text: 'MILES' }));
-      const unitField = field('TRACK BY', unitSel);
+      const unitSel = h('select', { name: 'unit' });
+      const typeField = field('TYPE', typeSel), unitField = field('TRACK BY', unitSel);
+      const styleField = field('BODY', h('select', { name: 'style' }, Object.entries(BODIES).map(([k, l]) => h('option', { value: k, selected: (x?.style || 'suv') === k, text: l }))));
       const odoLabel = h('span', { class: 'field-label', text: 'ODOMETER' });
       const odoInput = inp('odometer', '', { inputmode: 'decimal', placeholder: 'MILES' });
-      const vinLabel = h('span', { class: 'field-label', text: x?.type === 'boat' ? 'HULL ID' : 'VIN' });
-      const plateLabel = h('span', { class: 'field-label', text: x?.type === 'boat' ? 'REG NO.' : 'PLATE' });
-      const sync = () => {
-        const t = typeSel.value;
-        unitField.hidden = t !== 'offroad';
-        const hours = t === 'boat' || (t === 'offroad' && unitSel.value === 'hr');
-        odoLabel.textContent = hours ? 'ENGINE HOURS' : 'ODOMETER';
-        odoInput.placeholder = hours ? 'HOURS' : 'MILES';
+      const vinLabel = h('span', { class: 'field-label', text: 'VIN' });
+      const plateLabel = h('span', { class: 'field-label', text: 'PLATE' });
+      const decodeBtn = h('button', { type: 'button', class: 'btn', text: 'DECODE', title: 'Look the VIN up at NHTSA and fill in year, make and model' });
+      const sync = (typeChanged) => {
+        const t = x ? x.type : typeSel.value;
+        if (!x) {
+          if (typeChanged) unitSel.replaceChildren(...st.types[t].units.map((k) => h('option', { value: k, text: UNIT_NAMES[k] })));
+          typeField.hidden = types.length < 2;
+          unitField.hidden = st.types[t].units.length < 2;
+          odoLabel.textContent = unitSel.value === 'hr' ? 'ENGINE HOURS' : 'ODOMETER';
+          odoInput.placeholder = unitSel.value === 'hr' ? 'HOURS' : UNIT_NAMES[unitSel.value];
+        }
+        styleField.hidden = t !== 'car';
+        decodeBtn.hidden = t !== 'car';
         vinLabel.textContent = t === 'boat' ? 'HULL ID' : 'VIN';
         plateLabel.textContent = t === 'boat' ? 'REG NO.' : 'PLATE';
       };
-      typeSel.addEventListener('change', sync);
-      unitSel.addEventListener('change', sync);
+      typeSel.addEventListener('change', () => sync(true));
+      unitSel.addEventListener('change', () => sync(false));
       const form = h('form', { class: 'form' },
-        !x && types.length > 1 ? h('div', { class: 'row2' }, field('TYPE', typeSel), unitField) : null,
+        x ? null : h('div', { class: 'row2' }, typeField, unitField),
         field('NICKNAME', inp('name', x?.name, { required: true, maxlength: 24, placeholder: 'RAV4' })),
+        h('div', { class: 'inline' }, h('label', { class: 'field' }, vinLabel, inp('vin', x?.vin, { maxlength: 17 })), decodeBtn),
         h('div', { class: 'row2' },
           field('YEAR', inp('year', x?.year, { inputmode: 'numeric', maxlength: 4 })),
           field('MAKE', inp('make', x?.make, { maxlength: 40, placeholder: 'TOYOTA' })),
@@ -629,11 +754,11 @@
           field('TRIM', inp('trim', x?.trim, { maxlength: 40 })),
         ),
         h('div', { class: 'row2' },
-          h('label', { class: 'field' }, vinLabel, inp('vin', x?.vin, { maxlength: 17 })),
           h('label', { class: 'field' }, plateLabel, inp('plate', x?.plate, { maxlength: 12 })),
+          field('PAINT', h('select', { name: 'color' }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
         ),
         h('div', { class: 'row2' },
-          field('PAINT', h('select', { name: 'color' }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
+          styleField,
           x ? null : h('label', { class: 'field' }, odoLabel, odoInput),
         ),
         x ? null : h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'std', checked: true }), h('span', { text: 'START WITH THE STANDARD SCHEDULE' })),
@@ -642,13 +767,24 @@
           x ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
         ),
       );
-      if (!x) sync();
+      sync(true);
+      // VIN lookup at NHTSA (free). Only the VIN is sent, and only when this button is pressed.
+      decodeBtn.addEventListener('click', async () => {
+        const el = (n) => form.querySelector(`[name=${n}]`);
+        try {
+          toast('ASKING NHTSA...');
+          const r = await api('POST', '/api/vin/decode', { vin: el('vin').value });
+          for (const k of ['year', 'make', 'model', 'trim']) if (r[k]) el(k).value = r[k];
+          if (!el('name').value && r.model) el('name').value = String(r.model).slice(0, 24);
+          snd.ok();
+          toast(`${[r.year, r.make, r.model].filter(Boolean).join(' ')} FOUND`.toUpperCase());
+        } catch (e) { snd.bad(); toast(e.message); }
+      });
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const d = formData(form);
         d.template = d.std ? 'standard' : 'none';
         delete d.std;
-        if (d.type !== 'offroad') delete d.unit; // cars are miles, boats are hours
         S.view = x ? 'garage' : 'home';
         const out = await act(async () => {
           const r = await api(x ? 'PUT' : 'POST', x ? `/api/vehicles/${x.id}` : '/api/vehicles', d);
@@ -673,7 +809,13 @@
         share = h('div', {}, h('h3', { text: 'SHARED WITH' }),
           h('ul', { class: 'rows' },
             x.members.map((m) => h('li', {}, h('span', { text: `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}` }),
-              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))))),
+              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : [
+                dangerBtn('MAKE OWNER', async () => {
+                  S.view = 'garage';
+                  if (await act(() => api('POST', `/api/vehicles/${x.id}/transfer`, { user_id: m.id }))) { snd.ok(); toast(`${m.name.toUpperCase()} NOW OWNS ${x.name.toUpperCase()}`); } else S.view = 'vehicle-form';
+                }),
+                dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))),
+              ])),
             x.invites.map((em) => h('li', {}, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
               dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))))),
           ),
@@ -705,6 +847,8 @@
           stat(`${u.word.toUpperCase()} TRACKED`, mi(miles)),
           stat(`COST PER ${u.per}`, miles ? '$' + (total / 100 / miles).toFixed(u.u === 'hr' ? 2 : 3) : '---'),
           stat(`${u.word.toUpperCase()} PER DAY`, v.estimate ? String(v.estimate.per_day) : '---'),
+          v.fuel.entries.length ? stat('FUEL SPENT', money(v.fuel.total_cents)) : null,
+          v.fuel.entries.length ? stat(`AVERAGE ${X.econLabel(v)}`, v.fuel.average != null ? String(v.fuel.average) : '---') : null,
         ),
         years.length ? h('div', {}, h('h3', { text: 'SPEND BY YEAR' }),
           h('ul', { class: 'yearbars' }, years.map((y) => h('li', {}, h('span', { class: 'lbl', text: y }), bar(byYear[y] / maxY, 'xp'), h('span', { class: 'num', text: money(byYear[y]) }))))) : null,
@@ -746,6 +890,22 @@
           $('#dialog').scrollIntoView({ block: 'start' });
         } else toast(`${p.name} SWITCHED OFF`);
       };
+      const reminders = () => {
+        if (!st.features.reminders) return h('p', { class: 'hint', text: 'Not set up on this server. Set NTFY_URL to turn reminders on.' });
+        const n = st.settings.notify;
+        const topic = h('input', { type: 'text', value: n.topic, placeholder: 'TOPIC NAME', 'aria-label': 'ntfy topic', autocomplete: 'off', maxlength: 64 });
+        const save = async (enabled) => {
+          if (await act(() => api('PUT', '/api/me/settings', { notify: { topic: topic.value.trim(), enabled } }))) { snd.ok(); toast(enabled ? 'REMINDERS ON' : 'REMINDERS OFF'); }
+        };
+        return h('div', { class: 'form' },
+          h('p', { class: 'hint', text: 'Gus sends a push through your ntfy server when something comes due. Pick a topic name and subscribe to it in the ntfy app.' }),
+          h('div', { class: 'share-row' }, topic, h('button', { type: 'button', class: 'btn primary', text: n.enabled ? 'SAVE' : 'TURN ON', onclick: () => save(true) })),
+          n.topic ? h('div', { class: 'form-actions' },
+            h('button', { type: 'button', class: 'btn', text: 'SEND TEST', onclick: () => api('POST', '/api/me/notify/test').then(() => { snd.ok(); toast('TEST SENT'); }, (e) => { snd.bad(); toast(e.message); }) }),
+            n.enabled ? h('button', { type: 'button', class: 'btn', text: 'TURN OFF', onclick: () => save(false) }) : null,
+          ) : null,
+        );
+      };
       return h('div', {}, head('OPTIONS'),
         h('div', { class: 'form' },
           sso() ? h('div', { class: 'opt-row' }, h('span', { text: `PLAYER: ${(st.me.name || st.me.email).toUpperCase()}` }),
@@ -753,8 +913,26 @@
           field('SCREEN', h('select', { onchange: (e) => { LS.set('theme', e.target.value); applyTheme(); } },
             Object.entries(themes).map(([k, label]) => h('option', { value: k, selected: LS.get('theme', 'gbc') === k, text: label })))),
           h('div', { class: 'opt-row' }, h('span', { text: 'SOUND' }), h('button', { type: 'button', class: 'btn', text: snd.on ? 'ON' : 'OFF', onclick: () => { toggleSound(); render(); } })),
+          h('div', { class: 'opt-row' }, h('span', { text: 'MUSIC' }), h('button', { type: 'button', class: 'btn', text: LS.get('music', false) ? 'ON' : 'OFF', onclick: () => {
+            const on = !LS.get('music', false);
+            LS.set('music', on);
+            if (on) X.music.start(); else X.music.stop();
+            render();
+          } })),
           h('div', { class: 'opt-row' }, h('span', { text: 'BACKUP (JSON)' }), h('a', { class: 'btn', href: '/api/export', download: '', text: 'DOWNLOAD' })),
           h('div', { class: 'opt-row' }, h('span', { text: 'RESTORE BACKUP' }), file, h('label', { class: 'btn', for: 'import-file', text: 'CHOOSE FILE' })),
+        ),
+        h('h3', { text: 'PUSH REMINDERS' }),
+        reminders(),
+        h('h3', { text: 'DASHBOARD TOKEN' }),
+        h('p', { class: 'hint', text: 'A read-only key for /api/summary, for Home Assistant and other dashboards.' }),
+        S.token ? field('COPY IT NOW. IT IS NOT SHOWN AGAIN.', h('input', { type: 'text', readonly: true, class: 'token', value: S.token, onfocus: (e) => e.target.select() })) : null,
+        h('div', { class: 'form-actions' },
+          h('button', { type: 'button', class: 'btn', text: st.features.api_token ? 'REPLACE TOKEN' : 'CREATE TOKEN', onclick: async () => {
+            const out = await act(() => api('POST', '/api/me/token'));
+            if (out) { S.token = out.token; snd.ok(); render(); }
+          } }),
+          st.features.api_token ? dangerBtn('REVOKE', async () => { S.token = null; await act(() => api('DELETE', '/api/me/token')); }) : null,
         ),
         h('h3', { text: 'DLC PACKS' }),
         h('ul', { class: 'cards' }, packs.map((p) => {
@@ -768,6 +946,13 @@
       );
     },
   };
+
+  const X = window.GBExtras({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast });
+  Object.assign(views, X.views);
+  // Browsers only allow audio after a click or key press, so the music waits for one.
+  const startMusic = () => { if (LS.get('music', false)) X.music.start(); };
+  document.addEventListener('pointerdown', startMusic, { once: true });
+  document.addEventListener('keydown', startMusic, { once: true });
 
   function render() {
     if (!S.state) return;

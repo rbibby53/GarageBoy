@@ -3,12 +3,15 @@
 
 const http = require('node:http');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const due = require('./lib/due');
 const { TYPES, scheduleFor, demoVehicle } = require('./lib/templates');
 const { createOidc } = require('./lib/oidc');
+const { HttpError, bad, str, num, dateStr, cents } = require('./lib/validate');
+const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
@@ -113,53 +116,8 @@ ALTER TABLE odometer_readings ADD COLUMN user_id INTEGER REFERENCES users(id) ON
 PRAGMA user_version = 2;
 `;
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-const bad = (msg) => new HttpError(400, msg);
-
-// ---- input validation -------------------------------------------------------
-
-function str(v, name, { max = 200, required = false } = {}) {
-  if (v == null) v = '';
-  if (typeof v !== 'string') throw bad(`${name} must be text`);
-  v = v.trim();
-  if (required && !v) throw bad(`${name} is required`);
-  if (v.length > max) throw bad(`${name} is too long (max ${max})`);
-  return v;
-}
-
-// Whole number by default; `decimals: 1` allows tenths (hour meters).
-function num(v, name, { min = 0, max = 9999999, required = false, decimals = 0 } = {}) {
-  if (v === '' || v == null) {
-    if (required) throw bad(`${name} is required`);
-    return null;
-  }
-  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));
-  const scaled = n * 10 ** decimals;
-  if (!Number.isFinite(n) || Math.abs(scaled - Math.round(scaled)) > 1e-6 || n < min || n > max) {
-    throw bad(`${name} must be a ${decimals ? 'number' : 'whole number'} from ${min} to ${max}`);
-  }
-  return Math.round(scaled) / 10 ** decimals;
-}
-
-function dateStr(v, name, fallback) {
-  if ((v === '' || v == null) && fallback) return fallback;
-  if (!due.isDate(v)) throw bad(`${name} must be a date (YYYY-MM-DD)`);
-  return v;
-}
-
-function cents(v) {
-  if (v === '' || v == null) return 0;
-  const n = typeof v === 'number' ? v : Number(String(v).replace(/[$,\s]/g, ''));
-  if (!Number.isFinite(n) || n < 0 || n > 1e7) throw bad('cost must be a dollar amount');
-  return Math.round(n * 100);
-}
-
 const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold'];
+const STYLES = ['suv', 'sedan', 'truck', 'moto']; // which sprite a car/truck is drawn with
 const meterDecimals = (unit) => (unit === 'hr' ? 1 : 0);
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -185,6 +143,11 @@ function createApp(dbPath, config = {}) {
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec('BEGIN');
     db.exec(MIGRATE_V2);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 3) {
+    db.exec('BEGIN');
+    db.exec(MIGRATE_V3);
     db.exec('COMMIT');
   }
 
@@ -268,7 +231,8 @@ function createApp(dbPath, config = {}) {
   const settingsOf = (user) => {
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
-    return { dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad } };
+    const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
+    return { dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
@@ -290,10 +254,17 @@ function createApp(dbPath, config = {}) {
     }
   }
 
+  const extras = createExtras({
+    q, tx, config, vehicleFor, vehicleOfRow, settingsOf,
+    vehiclesFor: (user) => vehiclesFor(user),
+    // Uploaded files sit next to the database.
+    filesDir: config.filesDir || (dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'garageboy-files-')) : path.join(path.dirname(dbPath), 'files')),
+  });
+
   // ---- state ----------------------------------------------------------------
 
   function vehicleState(v, today) {
-    const readings = q('SELECT id, date, miles, log_id FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
+    const readings = q('SELECT id, date, miles, log_id, fuel_id FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
     const logs = q(`SELECT l.id, l.date, l.odometer, l.title, l.cost_cents, l.shop, l.notes, u.name AS by
                     FROM service_logs l LEFT JOIN users u ON u.id = l.user_id
                     WHERE l.vehicle_id = ? ORDER BY l.date DESC, l.odometer DESC, l.id DESC`).all(v.id);
@@ -332,25 +303,35 @@ function createApp(dbPath, config = {}) {
       readings,
       members,
       invites: v.role === 'owner' ? q('SELECT email FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id).map((r) => r.email) : [],
+      ...extras.vehicleExtra(v, logs, today),
+      recalls: undefined, recalls_done: undefined, // raw columns; see `recall`
     };
+  }
+
+  function vehiclesFor(user) {
+    const today = due.today();
+    return q('SELECT v.*, m.role FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? ORDER BY v.id')
+      .all(user.id).map((v) => vehicleState(v, today));
   }
 
   function buildState(user) {
     const today = due.today();
-    const vehicles = q('SELECT v.*, m.role FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? ORDER BY v.id')
-      .all(user.id).map((v) => vehicleState(v, today));
+    const vehicles = vehiclesFor(user);
     // XP is personal: you earn it for what you logged yourself.
     const n = (sql) => q(sql).get(user.id).n;
     const xp = n('SELECT COUNT(*) AS n FROM service_logs WHERE user_id = ?') * 40
       + n('SELECT COUNT(*) AS n FROM service_log_items i JOIN service_logs l ON l.id = i.log_id WHERE l.user_id = ?') * 15
-      + n('SELECT COUNT(*) AS n FROM odometer_readings WHERE user_id = ? AND log_id IS NULL') * 5;
+      + n('SELECT COUNT(*) AS n FROM odometer_readings WHERE user_id = ? AND log_id IS NULL AND fuel_id IS NULL') * 5
+      + n('SELECT COUNT(*) AS n FROM fuel_logs WHERE user_id = ?') * 10;
     const level = due.levelFor(xp);
     return {
       today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
       me: { id: user.id, name: user.name, email: user.email },
       auth: { mode: oidc ? 'oidc' : 'none' },
       settings: settingsOf(user),
-      types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, dlc: t.dlc }])),
+      trophies: extras.achievements(user, vehicles),
+      features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user) },
+      types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
   }
 
@@ -368,6 +349,7 @@ function createApp(dbPath, config = {}) {
       vin: str(b.vin, 'VIN / hull ID', { max: 17 }).toUpperCase(),
       plate: str(b.plate, 'plate', { max: 12 }).toUpperCase(),
       color,
+      style: STYLES.includes(b.style) ? b.style : 'suv',
     };
   }
 
@@ -376,7 +358,7 @@ function createApp(dbPath, config = {}) {
     const type = str(b.type, 'type') || 'car';
     if (!TYPES[type]) throw bad('unknown vehicle type');
     const unit = str(b.unit, 'meter') || TYPES[type].unit;
-    if (unit !== 'mi' && unit !== 'hr') throw bad('meter must be miles or hours');
+    if (!TYPES[type].units.includes(unit)) throw bad(`a ${TYPES[type].label.toLowerCase()} cannot be tracked that way`);
     return { type, unit };
   }
 
@@ -423,8 +405,8 @@ function createApp(dbPath, config = {}) {
   }
 
   function insertVehicle(f, kind, userId) {
-    const { lastInsertRowid } = q('INSERT INTO vehicles (name, year, make, model, trim, vin, plate, color, type, unit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, kind.type, kind.unit, due.today());
+    const { lastInsertRowid } = q('INSERT INTO vehicles (name, year, make, model, trim, vin, plate, color, style, type, unit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, f.style, kind.type, kind.unit, due.today());
     const id = Number(lastInsertRowid);
     q("INSERT INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'owner')").run(id, userId);
     return id;
@@ -454,6 +436,15 @@ function createApp(dbPath, config = {}) {
     ['PUT', /^\/api\/me\/settings$/, (m, b, user) => {
       const s = settingsOf(user);
       for (const k of Object.keys(s.dlc)) if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      if (b.notify && typeof b.notify === 'object') {
+        if (b.notify.topic != null) {
+          const topic = str(b.notify.topic, 'topic', { max: 64 });
+          if (topic && !/^[A-Za-z0-9_-]+$/.test(topic)) throw bad('a topic is letters, digits, dashes and underscores');
+          s.notify.topic = topic;
+        }
+        if (typeof b.notify.enabled === 'boolean') s.notify.enabled = b.notify.enabled;
+        s.notify.enabled = s.notify.enabled && !!s.notify.topic;
+      }
       q('UPDATE users SET settings = ? WHERE id = ?').run(JSON.stringify(s), user.id);
       return s;
     }],
@@ -471,13 +462,15 @@ function createApp(dbPath, config = {}) {
     ['PUT', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
       vehicleFor(user, m[1], true);
       const f = vehicleFields(b);
-      q('UPDATE vehicles SET name=?, year=?, make=?, model=?, trim=?, vin=?, plate=?, color=? WHERE id=?')
-        .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, m[1]);
+      q('UPDATE vehicles SET name=?, year=?, make=?, model=?, trim=?, vin=?, plate=?, color=?, style=? WHERE id=?')
+        .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, f.style, m[1]);
       return { ok: true };
     }],
     ['DELETE', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
       vehicleFor(user, m[1], true);
+      const files = extras.attachmentIds('vehicle_id', m[1]);
       q('DELETE FROM vehicles WHERE id = ?').run(m[1]);
+      extras.removeFiles(files);
       return { ok: true };
     }],
 
@@ -589,7 +582,9 @@ function createApp(dbPath, config = {}) {
     })],
     ['DELETE', /^\/api\/logs\/(\d+)$/, (m, b, user) => {
       vehicleOfRow(user, 'service_logs', m[1], 'record');
+      const files = extras.attachmentIds('log_id', m[1]);
       q('DELETE FROM service_logs WHERE id = ?').run(m[1]);
+      extras.removeFiles(files);
       return { ok: true };
     }],
 
@@ -614,7 +609,8 @@ function createApp(dbPath, config = {}) {
           baseline_date: s.baseline_date, baseline_odometer: s.baseline_odometer,
         })),
         logs: v.logs.map((l) => ({ date: l.date, odometer: l.odometer, title: l.title, cost_cents: l.cost_cents, shop: l.shop, notes: l.notes, item_ids: l.item_ids })),
-        readings: v.readings.filter((r) => !r.log_id).map((r) => ({ date: r.date, miles: r.miles })),
+        readings: v.readings.filter((r) => !r.log_id && !r.fuel_id).map((r) => ({ date: r.date, miles: r.miles })),
+        ...extras.exportExtra(v),
       }));
       const data = { app: 'garageboy', version: 2, exported_at: new Date().toISOString(), vehicles };
       return { raw: JSON.stringify(data, null, 2), type: 'application/json; charset=utf-8', filename: `garageboy-backup-${today}.json` };
@@ -648,9 +644,11 @@ function createApp(dbPath, config = {}) {
           q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)')
             .run(vid, dateStr(r?.date, 'date'), num(r?.miles, 'reading', { required: true, decimals: dec }), user.id);
         }
+        extras.importExtra({ id: vid, unit: kind.unit }, bv, user.id);
       }
       return { ok: true, vehicles: b.vehicles.length };
     })],
+    ...extras.routes,
   ];
 
   // ---- http plumbing --------------------------------------------------------
@@ -676,6 +674,23 @@ function createApp(dbPath, config = {}) {
           reject(bad('invalid JSON'));
         }
       });
+      req.on('error', reject);
+    });
+  }
+
+  function readRaw(req, limit) {
+    return new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0;
+      req.on('data', (c) => {
+        size += c.length;
+        if (size > limit) {
+          reject(new HttpError(413, `that file is too big (max ${Math.round(limit / 1048576)} MB)`));
+          req.resume(); // let the rest drain so the browser gets the answer
+          req.removeAllListeners('data');
+        } else chunks.push(c);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
       req.on('error', reject);
     });
   }
@@ -734,6 +749,10 @@ function createApp(dbPath, config = {}) {
         console.error('sign-in failed:', e.message);
         throw new HttpError(400, 'sign-in failed: ' + e.message);
       }
+      const group = config.oidc.allowedGroup;
+      if (group && !(Array.isArray(claims.groups) && claims.groups.includes(group))) {
+        throw new HttpError(403, `your account is not in the "${group}" group`);
+      }
       const user = userFromClaims(claims);
       const token = crypto.randomBytes(32).toString('base64url');
       const now = Math.floor(Date.now() / 1000);
@@ -766,19 +785,32 @@ function createApp(dbPath, config = {}) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
         return serveStatic(req, res, pathname);
       }
-      const user = currentUser(req);
-      if (!user) throw new HttpError(401, 'sign in first');
-      for (const [method, re, handler] of routes) {
+      // A read-only API token (for dashboards) is good for the summary and nothing else.
+      const bearer = /^Bearer\s+(gb_[\w-]+)$/.exec(req.headers.authorization || '');
+      if (bearer && !(req.method === 'GET' && pathname === '/api/summary')) throw new HttpError(403, 'API tokens can only read /api/summary');
+      const user = bearer ? extras.userForToken(bearer[1]) : currentUser(req);
+      if (!user) throw new HttpError(401, bearer ? 'unknown API token' : 'sign in first');
+      for (const [method, re, handler, opts] of routes) {
         const m = req.method === method && re.exec(pathname);
         if (!m) continue;
         let body = {};
-        if (method !== 'GET' && method !== 'DELETE') {
+        if (opts?.rawBody) {
+          // File upload. The custom header means a cross-site page cannot send this without a CORS preflight.
+          if (!req.headers['x-filename']) throw bad('missing X-Filename header');
+          body = await readRaw(req, opts.rawBody);
+        } else if (method !== 'GET' && method !== 'DELETE') {
           requireJson(req);
           body = await readBody(req);
         }
-        const out = handler(m, body, user);
+        const out = await handler(m, body, user, req);
         if (out && out.raw != null) {
-          res.writeHead(200, { 'Content-Type': out.type, 'Content-Disposition': `attachment; filename="${out.filename}"`, 'Cache-Control': 'no-store' });
+          const safeName = out.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
+          res.writeHead(200, {
+            'Content-Type': out.type,
+            'Content-Disposition': `${out.inline ? 'inline' : 'attachment'}; filename="${safeName}"`,
+            'Cache-Control': out.inline ? 'private, max-age=3600' : 'no-store',
+            ...(out.inline ? { 'Content-Security-Policy': "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox" } : {}),
+          });
           return res.end(out.raw);
         }
         return sendJson(res, 200, out);
@@ -798,6 +830,7 @@ function createApp(dbPath, config = {}) {
   });
 
   server.on('close', () => db.close());
+  server.reminders = { tick: extras.tick, run: extras.runNotifications };
   return server;
 }
 
@@ -807,7 +840,16 @@ function configFromEnv(env = process.env) {
     for (const k of ['OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'BASE_URL']) {
       if (!env[k]) throw new Error(`OIDC_ISSUER is set, so ${k} is required too`);
     }
-    config.oidc = { issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET, scopes: env.OIDC_SCOPES || undefined };
+    config.oidc = {
+      issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET,
+      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined,
+    };
+  }
+  if (env.NTFY_URL) {
+    if (!/^https?:\/\//i.test(env.NTFY_URL)) throw new Error('NTFY_URL must start with http:// or https://');
+    config.ntfy = { url: env.NTFY_URL, token: env.NTFY_TOKEN || undefined };
+    const hour = Number(env.NOTIFY_HOUR ?? 8);
+    config.notifyHour = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 8;
   }
   return config;
 }
@@ -822,7 +864,11 @@ if (require.main === module) {
   const server = createApp(path.join(dataDir, 'garageboy.db'), config);
   server.listen(port, '0.0.0.0', () => {
     console.log(`GarageBoy listening on :${port} (data in ${dataDir})`);
+    console.log(config.ntfy ? `Reminders: ntfy at ${config.ntfy.url}, checked daily from ${config.notifyHour}:00` : 'Reminders: off. Set NTFY_URL to turn them on.');
     console.log(config.oidc ? `Sign-in: OIDC via ${config.oidc.issuer} (redirect URI ${config.baseUrl}/auth/callback)` : 'Sign-in: off (single local user). Set OIDC_* to turn it on.');
   });
+  const tick = () => server.reminders.tick().catch((e) => console.error('reminder run failed:', e.message));
+  setInterval(tick, 10 * 60 * 1000).unref();
+  setTimeout(tick, 15 * 1000).unref();
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
 }
