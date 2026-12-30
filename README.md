@@ -192,6 +192,14 @@ link and the message shows a card: the title over Gus and a car in the garage.
 The images are drawn from the app's own sprites by `node dev/make-icons.js` (needs Playwright, which the app itself
 does not) and committed to `public/`.
 
+### GarageBoy Advance
+
+OPTIONS has a CONSOLE choice: GARAGEBOY COLOR (the default) or GARAGEBOY ADVANCE. Advance keeps the same pixel art and
+font, and draws the garage, the vehicles and the faces at twice the resolution with rounded-off edges and shading, on
+bevelled panels in a silver handheld. It works with every SCREEN palette.
+
+The choice is saved on your account, so it follows you to every device you sign in on. Each person picks their own.
+
 ## DLC packs
 
 Each person switches packs on for themselves under OPTIONS.

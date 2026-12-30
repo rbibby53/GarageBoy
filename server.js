@@ -363,12 +363,14 @@ function createApp(dbPath, config = {}) {
   };
   const adminOnly = (user) => { if (!user.admin) throw new HttpError(403, 'admins only'); };
 
+  // Which handheld the app looks like: the Game Boy Color original, or GarageBoy Advance.
+  const CONSOLES = ['color', 'advance'];
   const settingsOf = (user) => {
     const packs = instance().packs;
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
     const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
-    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
+    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', console: CONSOLES.includes(s.console) ? s.console : 'color', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
@@ -628,6 +630,10 @@ function createApp(dbPath, config = {}) {
         if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
       }
       if (b.call_me != null) s.call_me = str(b.call_me, 'name', { max: 24 });
+      if (b.console != null) {
+        if (!CONSOLES.includes(b.console)) throw bad('console is color or advance');
+        s.console = b.console;
+      }
       if (b.notify && typeof b.notify === 'object') {
         if (b.notify.topic != null) {
           const topic = str(b.notify.topic, 'topic', { max: 64 });
