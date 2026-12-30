@@ -1265,9 +1265,9 @@
             h('button', { type: 'button', class: 'btn', text: 'SIGN OUT', onclick: async () => { await api('POST', '/auth/logout').catch(() => {}); forgetSaved(); location.reload(); } })) : null,
           field('CONSOLE', h('select', { onchange: async (e) => {
             const console_ = e.target.value;
-            if (await act(() => api('PUT', '/api/me/settings', { console: console_ }))) { snd.ok(); toast(console_ === 'advance' ? 'GARAGEBOY ADVANCE' : 'GARAGEBOY COLOR'); }
-          } }, [['color', 'GARAGEBOY COLOR'], ['advance', 'GARAGEBOY ADVANCE']].map(([k, label]) => h('option', { value: k, selected: (st.settings.console || 'color') === k, text: label })))),
-          field('SCREEN', h('select', { onchange: (e) => { LS.set('theme', e.target.value); applyTheme(); } },
+            if (await act(() => api('PUT', '/api/me/settings', { console: console_ }))) { snd.ok(); toast(`GARAGEBOY ${console_.toUpperCase()}`); }
+          } }, [['color', 'GARAGEBOY COLOR'], ['advance', 'GARAGEBOY ADVANCE'], ['classic', 'GARAGEBOY CLASSIC']].map(([k, label]) => h('option', { value: k, selected: (st.settings.console || 'color') === k, text: label })))),
+          field(st.settings.console === 'classic' ? 'SCREEN (CLASSIC IS ALWAYS GREEN)' : 'SCREEN', h('select', { disabled: st.settings.console === 'classic', onchange: (e) => { LS.set('theme', e.target.value); applyTheme(); } },
             Object.entries(themes).map(([k, label]) => h('option', { value: k, selected: LS.get('theme', 'gbc') === k, text: label })))),
           h('div', { class: 'opt-row' }, h('span', { text: 'SOUND' }), h('button', { type: 'button', class: 'btn', text: snd.on ? 'ON' : 'OFF', onclick: () => { toggleSound(); render(); } })),
           h('div', { class: 'opt-row' }, h('span', { text: 'MUSIC' }), h('button', { type: 'button', class: 'btn', text: LS.get('music', false) ? 'ON' : 'OFF', onclick: () => {
@@ -1359,9 +1359,9 @@
   function applyTheme() { document.documentElement.dataset.theme = LS.get('theme', 'gbc'); }
   // The console is saved on the account; this browser remembers the last answer so the page opens in the right one.
   function applyConsole() {
-    const advance = LS.get('console', 'color') === 'advance';
-    document.documentElement.dataset.console = advance ? 'advance' : 'color';
-    window.GBAdvance.set(advance);
+    const c = LS.get('console', 'color');
+    window.GBAdvance.set(c);
+    document.documentElement.dataset.console = window.GBAdvance.mode;
   }
   function toggleSound() {
     snd.on = !snd.on;

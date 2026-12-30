@@ -1735,6 +1735,7 @@ test('console: GarageBoy Advance is a setting saved on the account', async (t) =
   // other settings leave it alone
   await call('PUT', '/api/me/settings', { call_me: 'Boss' });
   assert.equal((await call('GET', '/api/state')).body.settings.console, 'advance');
+  assert.equal((await call('PUT', '/api/me/settings', { console: 'classic' })).body.console, 'classic');
   assert.equal((await call('PUT', '/api/me/settings', { console: 'color' })).body.console, 'color');
   assert.equal((await fetch(base + '/advance.js')).status, 200);
 });
