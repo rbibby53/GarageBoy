@@ -77,9 +77,38 @@ GarageBoy can push through your own [ntfy](https://ntfy.sh) server when somethin
 
 It checks once a day, from `NOTIFY_HOUR` onward, and sends one message per person listing only what changed since the last one. If you use ntfy access control, the token needs write access to the topics people choose.
 
+### OBD dongle
+
+A small dongle in the car's OBD-II port can keep GarageBoy up to date by itself. **The server side is finished; the hardware and its firmware are not built yet.** Until then `dev/sim-dongle.js` plays the part of a car and a dongle.
+
+What it brings in:
+
+- **Meter readings.** One a day, with no XP. A reading that does not fit the ones around it is held in the glovebox for you to accept or ignore.
+- **Trouble codes**, with the conditions when they were set. Gus speaks up, and a stored code goes out as a push right away if reminders are on.
+- **Battery**: a warning after two checks in a row under 12.2 V with the engine off.
+- **Emissions test**: whether the car's self-tests have finished. "LIKELY READY" follows EPA guidance (one unfinished test allowed, two for 1996-2000 cars). States differ, so check yours.
+- **Recordings**: second-by-second readings from two minutes before to one minute after a new code, overheating or a voltage drop, as CSV.
+- **Trips** (off until the vehicle's owner turns them on under GLOVEBOX > TRIPS): time, distance, idling, top speed and estimated fuel. Never location. Everyone the vehicle is shared with can see them. While trips are off, speeds are left out of recordings too.
+
+Setup:
+
+1. **OPTIONS > OBD DONGLES > ADD DONGLE** and copy the key into the dongle. The key can post reports and nothing else.
+2. Put the VIN on the vehicle. Reports from an unknown VIN wait under OPTIONS until you say which car it is.
+3. If the car does not report its odometer, the glovebox asks for the number on the dash once and counts from there. Clearing codes resets that count, so it asks again.
+
+A dongle reaches only vehicles its owner has or shares. Trips, codes and recordings are in the daily database snapshots but not in the JSON backup.
+
+Try it without hardware:
+
+```sh
+node dev/sim-dongle.js --token gbd_... --trips 3 --odometer 58300 --fault misfire
+```
+
+The other switches are listed at the top of that file. The wire format for the firmware is in [docs/obd-protocol.md](docs/obd-protocol.md).
+
 ### Home Assistant and other dashboards
 
-`GET /api/summary` returns one small JSON document: per vehicle, the meter, HP, counts of overdue / due-soon items, renewals due, open recalls, fuel economy and the next item due.
+`GET /api/summary` returns one small JSON document: per vehicle, the meter, HP, counts of overdue / due-soon items, renewals due, open recalls, stored trouble codes and battery voltage (with an OBD dongle), fuel economy and the next item due.
 
 Create a read-only token under **OPTIONS → DASHBOARD TOKEN**. It works for `/api/summary` and nothing else, and it is shown once. A RESTful sensor in Home Assistant's `configuration.yaml`:
 
@@ -157,7 +186,7 @@ The request goes from the Authentik server (its worker) straight to that address
 - Signing out on one device leaves your other devices signed in. If Authentik ends all your sessions, all of them end here.
 - A session that expires or is removed in Authentik counts as signed out, so GarageBoy sessions can end before `SESSION_DAYS`.
 - Sessions started before version 1.0.1 are not tied to an Authentik session. All of yours end the first time you sign out anywhere.
-- Dashboard tokens keep working. Losing access is what revokes them (see the people directory below).
+- Dashboard tokens and dongle keys keep working. Losing access is what revokes them (see the people directory below).
 
 ### Names and nicknames
 
@@ -189,7 +218,7 @@ Set `OIDC_ALLOWED_GROUP` to a group name and only people whose ID token carries 
 Give GarageBoy an authentik API token and it reads the list of people from authentik itself, once an hour:
 
 - **Share with a tap.** EDIT / SHARE lists everyone who is allowed to sign in, including people who have never opened GarageBoy. Pick one and the vehicle is waiting for them at first sign-in.
-- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token at the next read. Without the directory a session lasts until it expires (`SESSION_DAYS`).
+- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token and dongle keys at the next read. Without the directory a session lasts until it expires (`SESSION_DAYS`).
 
 Setup:
 
@@ -279,7 +308,7 @@ npm test
 ```
 
 The backend is `server.js` plus `lib/` (Node's built-in `http` and `sqlite` modules). `dev/mock-idp.js`
-is a stand-in identity provider used by the tests. The front end
+is a stand-in identity provider used by the tests, and `dev/sim-dongle.js` a stand-in car and OBD dongle. The front end
 is plain HTML, CSS and JavaScript in `public/`. Sprites are drawn in code in `public/sprites.js`.
 
 The font is [Press Start 2P](https://fonts.google.com/specimen/Press+Start+2P), bundled under the

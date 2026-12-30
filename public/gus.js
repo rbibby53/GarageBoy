@@ -88,6 +88,9 @@ window.GusLines = (() => {
   ];
   const DATE_SOON = ['{item} is due {date}, {when}. Don\'t let it sneak up on you.', '{item}: {date}, {when}. Paperwork waits for nobody.', 'On the calendar: {item}, {date} ({when}).'];
   const DATE_LATE = ['{item} was due {date}. Did that get handled?', '{item} passed on {date}. Tell me that is taken care of.'];
+  const CODE = ['The dongle pulled {code} off {name}.{text} Worth a look before it gets expensive.', '{name} is trying to tell us something: {code}.{text}'];
+  const BATTERY = ['{name}\'s battery is resting at {volts} volts. That is on the weak side. Test it before it strands you.', 'Only {volts} volts with the engine off. {name} may want a battery soon.'];
+  const STRAY = ['A dongle checked in from a car I don\'t know. VIN ends in {vin}. Whose is it?', 'I have reports for a VIN ending in {vin}, and no car to file them under.'];
   const RECALL_OPEN = ['NHTSA has {n} on file for the {model}. Recall work is free at a dealer.', '{n} on the {model}, per NHTSA. The dealer fixes those for nothing.'];
   const RECALL_ASK = ['Want me to check NHTSA for safety recalls on your {model}? Only the year, make and model get sent.', 'I can look up recalls on the {model} with NHTSA. It only sends year, make and model. Want me to?'];
 
@@ -185,6 +188,7 @@ window.GusLines = (() => {
     odometer: ['Read me the number on the dash.', 'What is the odometer showing?'],
     hours: ['Read me the hour meter.', 'What does the hour meter say?'],
     fuel: ['Log every fill-up and I\'ll work out your {econ}. Each one counts as a meter reading too.', 'Fill-ups go here. Two full tanks and I can tell you your {econ}.', 'Gallons in, miles out. I do the division.'],
+    trips: ['Every drive the dongle saw. How far and how long, not where.', 'Where you went is your business. I just count the miles.'],
     glovebox: ['The glovebox: dates you can\'t miss, the part numbers you always have to look up, and recalls.', 'Everything you would dig through the glovebox for, minus the napkins.', 'Renewals, specs and recalls. The boring stuff that saves you later.'],
     'date-form': ['Give it a repeat and I\'ll roll it forward each time you mark it done.', 'Yearly things get a 12. One-offs, leave it blank.'],
     'spec-form': ['Copy it off the box or out of the manual. I won\'t guess at part numbers.', 'Write down what is actually on the {ride}, not what the internet says fits.'],
@@ -349,7 +353,7 @@ window.GusLines = (() => {
   return {
     LOOK, pick, line, fmt, ride, kindOf, milestone, tipsFor, TITLES, LEVEL_UP, TAGLINES,
     HELLO, HELLO_EVENT, HELLO_SEASON, HELLO_TYPE, AWAY, STATUS, WELCOME,
-    ODO_FIRST, ODO_STALE, OVER_MILD, OVER_BAD, OVER_SEVERE, SOON, UNKNOWN, DATE_SOON, DATE_LATE, RECALL_OPEN, RECALL_ASK, NUDGE,
+    ODO_FIRST, ODO_STALE, OVER_MILD, OVER_BAD, OVER_SEVERE, SOON, UNKNOWN, DATE_SOON, DATE_LATE, CODE, BATTERY, STRAY, RECALL_OPEN, RECALL_ASK, NUDGE,
     PRAISE, PRAISE_KIND, PRAISE_FIRST, PRAISE_DIY, PRAISE_PRICEY, PRAISE_BIG, PRAISE_CLEAN,
     FUEL_BEST, FUEL_GOOD, FUEL_BAD, FUEL_FIRST, VIEW, POKE, BACKWARDS, JUMP,
   };

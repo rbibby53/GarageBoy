@@ -656,11 +656,12 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
 
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
-  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; PRAGMA user_version = 4;');
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE odometer_readings DROP COLUMN source; ' +
+    ['devices', 'seen', 'pending', 'state', 'codes', 'trips', 'events'].map((x) => `DROP TABLE obd_${x};`).join(' ') + ' PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v6.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v7.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -864,4 +865,299 @@ test('nested groups: the claim can be chosen, and the directory follows parents'
   idp.groups.find((g) => g.name === 'family').parent = null;
   assert.deepEqual((await server.directory.sync()).revoked, ['grandchild@example.com']);
   assert.deepEqual([await direct.status(), await grandchild.status()], [200, 401]);
+});
+
+// ---- OBD dongle ---------------------------------------------------------------
+
+const { SimCar, SimDongle, commute, FAULTS, decodeReadiness, decodeDtc } = require('../dev/sim-dongle');
+const { checkReading } = require('../lib/obd');
+const MI = 1.609344;
+const DAY = 864e5;
+
+// An app with one car, a dongle token and a simulated car + dongle that share a VIN.
+async function obdRig(t, { car = {}, vehicle = {}, config = {}, typed = true, ...dongle } = {}) {
+  const server = createApp(':memory:', config);
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const sim = new SimCar({ odometerKm: 58300.5 * MI, ...car });
+  const { body: v } = await call('POST', '/api/vehicles', { name: 'RAV4', year: 2019, vin: sim.vin, ...vehicle });
+  if (typed) await call('POST', `/api/vehicles/${v.id}/odometer`, { miles: 58200, date: due.addDays(due.today(), -30) });
+  const { body: dev } = await call('POST', '/api/obd/devices', { name: 'GLOVEBOX DONGLE' });
+  const d = new SimDongle({ car: sim, url: base, token: dev.token, now: Date.now() - 6 * 3600e3, ...dongle });
+  const state = async () => (await call('GET', '/api/state')).body;
+  const post = (records, token = dev.token) => call('POST', '/api/obd/report', { v: 1, records }, { Authorization: `Bearer ${token}` });
+  const check = (o = {}) => ({ id: crypto.randomUUID(), kind: 'check', vin: sim.vin, at: new Date().toISOString(), ...o });
+  return { server, base, call, car: sim, dongle: d, id: v.id, dev, state, post, check, veh: async () => (await state()).vehicles.find((x) => x.id === v.id) };
+}
+
+test('OBD decoding: readiness bits and trouble codes', () => {
+  // light on, 1 code; all three continuous monitors; catalyst, EVAP, O2 sensor, O2 heater, EGR present, EVAP unfinished
+  assert.deepEqual(decodeReadiness([0x81, 0x07, 0xe5, 0x04]), {
+    mil: true, monitors: { misfire: true, fuel_system: true, components: true, catalyst: true, evap: false, o2_sensor: true, o2_heater: true, egr: true },
+  });
+  assert.equal(decodeDtc(0x03, 0x01), 'P0301');
+  assert.equal(decodeDtc(0xc1, 0x23), 'U0123');
+  assert.equal(decodeDtc(0x5a, 0xbc), 'C1ABC');
+});
+
+test('OBD meter check: wild values are caught, late ones are not', () => {
+  const r = [{ date: '2026-06-01', miles: 50000 }, { date: '2026-07-01', miles: 51000 }];
+  assert.equal(checkReading(51200, '2026-07-05', r, 'mi'), null);
+  assert.equal(checkReading(50500, '2026-06-15', r, 'mi'), null); // uploaded late, fits between
+  assert.equal(checkReading(51900, '2026-06-15', r, 'mi').kind, 'high');
+  assert.equal(checkReading(50000, '2026-07-05', r, 'mi').kind, 'low');
+  assert.equal(checkReading(50998, '2026-07-05', r, 'mi'), null); // rounding
+  assert.equal(checkReading(429496729, '2026-07-05', r, 'mi').kind, 'jump');
+  assert.equal(checkReading(58000, '2026-07-01', r, 'mi').kind, 'jump'); // same day
+  assert.equal(checkReading(123456, '2026-07-01', [], 'mi'), null);
+});
+
+test('OBD drive: uploads once however often it is sent, no XP, trips only when switched on', async (t) => {
+  const { dongle, car, state, veh, call, id } = await obdRig(t);
+  const xp = (await state()).xp;
+
+  dongle.drive(commute(20));
+  assert.deepEqual(dongle.queue.map((r) => r.kind), ['check', 'trip']);
+  const kept = [...dongle.queue];
+  await assert.rejects(dongle.upload({ loseAnswer: true }), /lost/);
+  assert.equal(dongle.queue.length, 2); // still there, the dongle never heard back
+  assert.deepEqual((await dongle.upload()).map((r) => r.status), ['duplicate', 'duplicate']);
+  assert.equal(dongle.queue.length, 0);
+
+  let v = await veh();
+  assert.equal(v.odometer, Math.floor(car.odometerKm / MI));
+  assert.equal(v.readings.filter((r) => r.source === 'obd').length, 1);
+  assert.equal((await state()).xp, xp);
+  assert.equal(v.obd.trip_count, 0); // off until the owner says so
+  assert.equal(v.obd.meter_source, 'odometer');
+  assert.equal(v.obd.battery.low, false);
+  assert.deepEqual([v.obd.emissions.status, v.obd.emissions.not_ready], ['probably', ['evap']]);
+
+  await call('PUT', `/api/vehicles/${id}/obd`, { trips: true });
+  dongle.drive(commute(20));
+  dongle.drive(commute(15));
+  await dongle.upload();
+  v = await veh();
+  assert.equal(v.obd.trip_count, 2);
+  const [last] = v.obd.trips;
+  assert.equal(last.duration_s, 900);
+  assert.ok(last.distance > 5 && last.distance < 12, String(last.distance));
+  assert.equal(last.max_speed, 40);
+  assert.ok(last.fuel > 0.1 && last.fuel < 0.6, String(last.fuel));
+  // the day's meter reading moves up instead of piling up
+  assert.equal(v.odometer, Math.floor(car.odometerKm / MI));
+  assert.ok(v.readings.filter((r) => r.source === 'obd').length <= 2); // two only when the test runs across midnight
+  assert.ok(kept.length);
+
+  assert.equal((await call('DELETE', `/api/vehicles/${id}/trips`)).body.deleted, 2);
+  // a backup keeps dongle readings as dongle readings
+  const backup = (await call('GET', '/api/export')).body;
+  const before = (await state()).xp;
+  await call('POST', '/api/import', backup);
+  assert.equal((await state()).vehicles[1].readings.some((r) => r.source === 'obd'), true);
+  assert.equal((await state()).xp - before, 5); // just the one typed reading
+});
+
+test('OBD upload delayed for days: each drive lands on its own day', async (t) => {
+  const { dongle, veh, call, id } = await obdRig(t, { typed: false });
+  await call('PUT', `/api/vehicles/${id}/obd`, { trips: true });
+  const start = Date.now() - 5 * DAY - 3600e3;
+  for (let i = 0; i < 6; i++) { dongle.now = start + i * DAY; dongle.drive(commute(15)); }
+  assert.equal(dongle.queue.length, 12);
+  // reversed: an older check must not overwrite what is known about now, but its reading still counts
+  dongle.queue.reverse();
+  await dongle.upload();
+  const v = await veh();
+  assert.equal(new Set(v.readings.map((r) => r.date)).size, 6);
+  assert.equal(v.obd.trip_count, 6);
+  assert.ok(Date.parse(v.obd.checked_at) > Date.now() - DAY);
+  assert.equal(v.obd.held, null);
+});
+
+test('OBD faults: codes with freeze frame, recordings, and a push right away', async (t) => {
+  const sent = [];
+  const fakeFetch = async (url, init) => { sent.push({ title: init.headers.Title, body: init.body, priority: init.headers.Priority }); return new Response('{}'); };
+  const { server, dongle, car, veh, call, id, base, post, check } = await obdRig(t, { config: { fetch: fakeFetch, ntfy: { url: 'https://ntfy.test' } } });
+  await call('PUT', '/api/me/settings', { notify: { topic: 'garage', enabled: true } });
+  await server.reminders.run();
+  sent.length = 0;
+  const settle = () => new Promise((r) => setTimeout(r, 30));
+
+  car.pending = ['P0171'];
+  dongle.drive(commute(20), FAULTS.misfire);
+  assert.deepEqual(dongle.queue.map((r) => r.kind), ['event', 'check', 'trip']);
+  await dongle.upload();
+  await settle();
+  let v = await veh();
+  assert.deepEqual(v.obd.codes.map((c) => [c.code, c.state]), [['P0301', 'stored'], ['P0171', 'pending']]);
+  assert.equal(v.obd.codes[0].text, 'Cylinder 1 misfire');
+  assert.ok(v.obd.codes[0].freeze.rpm > 700);
+  assert.equal(v.obd.emissions.status, 'light_on');
+  assert.deepEqual(sent, [{ title: 'GarageBoy: RAV4', body: 'RAV4: trouble code P0301 (Cylinder 1 misfire)', priority: '4' }]);
+  await server.reminders.run(); // the daily run does not repeat it
+  assert.equal(sent.length, 1);
+  assert.deepEqual((await call('GET', '/api/summary')).body.vehicles[0].trouble_codes, ['P0301']);
+
+  // two minutes before to one after, and no speeds while trips are off
+  const csv = (await (await fetch(`${base}/api/obd/events/${v.obd.events[0].id}.csv`)).text()).trim().split('\r\n');
+  assert.equal(csv.length, 1 + 181);
+  assert.ok(csv[1].startsWith('-120,') && csv.at(-1).startsWith('60,'));
+  assert.ok(!csv[0].includes('speed_kmh') && csv[0].includes('rpm'));
+
+  // cleared codes move to the past
+  car.clearCodes();
+  dongle.drive(commute(15));
+  await dongle.upload();
+  v = await veh();
+  assert.equal(v.obd.codes.length, 0);
+  assert.equal(v.obd.cleared.length, 2);
+  assert.equal(v.obd.emissions.status, 'not_ready');
+
+  // one low reading is a cold morning, two are a weak battery
+  await post([check({ battery_rest_v: 11.9 })]);
+  assert.equal((await veh()).obd.battery.low, false);
+  await post([check({ battery_rest_v: 11.8 })]);
+  await settle();
+  assert.equal((await veh()).obd.battery.low, true);
+  assert.equal(sent.at(-1).body, 'RAV4: battery is weak (11.8 V at rest)');
+
+  for (const fault of ['overheat', 'voltage']) {
+    dongle.queue = [];
+    dongle.drive(commute(20), FAULTS[fault]);
+    assert.equal(dongle.queue.find((r) => r.kind === 'event').reason, fault);
+    Object.assign(car, { overheating: false, coolant: 15 });
+  }
+  assert.deepEqual((await dongle.upload()).map((r) => r.status), ['ok', 'ok', 'ignored']);
+  assert.equal((await call('DELETE', `/api/obd/events/${v.obd.events[0].id}`)).status, 200);
+  assert.ok(id);
+});
+
+test('OBD without an odometer PID: counts from a starting point until codes are cleared', async (t) => {
+  const { dongle, car, veh, call, id } = await obdRig(t, { car: { hasOdometer: false } });
+  dongle.drive(commute(20));
+  await dongle.upload();
+  let v = await veh();
+  assert.equal(v.odometer, 58200);
+  assert.equal(v.obd.needs_start, true);
+  const dash = Math.floor(car.odometerKm / MI);
+  assert.equal((await call('POST', `/api/vehicles/${id}/obd/start`, { miles: dash })).status, 200);
+  dongle.now = Date.now() - 2 * 3600e3; // the last of the four ends now
+  for (let i = 0; i < 4; i++) dongle.drive(commute(30));
+  await dongle.upload();
+  v = await veh();
+  assert.ok(Math.abs(v.odometer - car.odometerKm / MI) <= 2, `${v.odometer} vs ${car.odometerKm / MI}`);
+  assert.ok(v.odometer > dash);
+
+  const frozen = v.odometer;
+  car.clearCodes();
+  dongle.drive(commute(5));
+  await dongle.upload();
+  v = await veh();
+  assert.equal(v.obd.needs_start, true);
+  assert.equal(v.odometer, frozen);
+});
+
+test('OBD wrong readings are held for a person to judge', async (t) => {
+  const { veh, call, id, post, check } = await obdRig(t);
+  await post([check({ odometer_km: 429496729.5 / 100 })]);
+  let v = await veh();
+  assert.equal(v.odometer, 58200);
+  assert.equal(v.obd.held.kind, 'jump');
+  await call('POST', `/api/vehicles/${id}/obd/held`, { accept: false });
+  assert.equal((await veh()).obd.held, null);
+  // a real one: the car sat unrecorded
+  await post([check({ odometer_km: 62000.4 * MI })]);
+  await call('POST', `/api/vehicles/${id}/obd/held`, { accept: true });
+  v = await veh();
+  assert.equal(v.odometer, 62000);
+  assert.equal((await call('POST', `/api/vehicles/${id}/obd/held`, { accept: true })).status, 404);
+});
+
+test('OBD unknown VIN waits to be claimed; the lost clock is marked', async (t) => {
+  const { dongle, call, id, state, veh } = await obdRig(t, { vehicle: { vin: '' }, clock: false });
+  dongle.drive(commute(15));
+  assert.deepEqual((await dongle.upload()).map((r) => r.status), ['unclaimed', 'ignored']);
+  const vin = dongle.vin;
+  let st = await state();
+  assert.deepEqual(st.obd.unclaimed.map((x) => [x.vin, x.records]), [[vin, 1]]);
+  assert.equal(st.vehicles[0].obd, null);
+  assert.equal((await call('POST', '/api/obd/claim', { vin, vehicle_id: id })).status, 200);
+  st = await state();
+  assert.equal(st.obd.unclaimed.length, 0);
+  assert.equal(st.vehicles[0].vin, vin);
+  assert.ok(st.vehicles[0].odometer > 58300);
+
+  await call('PUT', `/api/vehicles/${id}/obd`, { trips: true });
+  dongle.drive(commute(15));
+  await dongle.upload();
+  assert.equal((await veh()).obd.trips[0].approx, true);
+
+  // adding a car with the waiting VIN files its reports too
+  const other = new SimDongle({ car: new SimCar({ vin: 'JTMS1M00000000002', odometerKm: 1000 }), url: dongle.url, token: dongle.token, now: Date.now() - 3600e3 });
+  other.drive(commute(15));
+  await other.upload();
+  await call('POST', '/api/vehicles', { name: 'SECOND', vin: 'jtms1m00000000002' });
+  st = await state();
+  assert.equal(st.obd.unclaimed.length, 0);
+  assert.ok(st.vehicles[1].odometer > 620);
+});
+
+test('OBD report endpoint: only dongle tokens, and one bad record does not sink the rest', async (t) => {
+  const { call, dev, post, check, base } = await obdRig(t);
+  assert.equal((await call('POST', '/api/obd/report', { v: 1, records: [] })).status, 401); // even with sign-in off
+  assert.equal((await post([], 'gbd_wrong')).status, 401);
+  for (const [m, u] of [['GET', '/api/state'], ['GET', '/api/summary'], ['POST', '/api/obd/devices']]) {
+    assert.equal((await call(m, u, m === 'POST' ? { name: 'X' } : null, { Authorization: `Bearer ${dev.token}` })).status, 403);
+  }
+  const { body: dash } = await call('POST', '/api/me/token', {});
+  assert.equal((await post([], dash.token)).status, 401);
+
+  const out = (await post([
+    check({ odometer_km: 'lots' }), check({ at: new Date(Date.now() + DAY).toISOString() }), check({ vin: 'NOPE' }), check({ codes: [{ code: '<b>', state: 'stored' }] }),
+    check({ id: 'x' }), { ...check(), kind: 'party' }, null, check({ kind: 'trip', duration_s: 60, distance_km: 400, idle_s: 0, max_kmh: 90 }),
+    check({ battery_rest_v: 12.5 }),
+  ])).body.results;
+  assert.deepEqual(out.map((r) => r.status), [...Array(8).fill('rejected'), 'ok']);
+  assert.equal((await post(Array(201).fill(null))).status, 400);
+  assert.equal((await fetch(base + '/api/obd/report', { method: 'POST', body: '{}', headers: { Authorization: `Bearer ${dev.token}` } })).status, 415);
+
+  assert.equal((await call('DELETE', `/api/obd/devices/${dev.id}`)).status, 200);
+  assert.equal((await post([check()])).status, 401);
+});
+
+test('OBD with sign-in: a dongle only reaches vehicles its owner can see, and only the owner turns trips on', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (name) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com` };
+    const a = await u.call('GET', '/auth/login');
+    await u.call('GET', (await u.call('GET', a.location)).location);
+    return u;
+  };
+  const ann = await signIn('ann'), bob = await signIn('bob');
+  const vin = 'JTMS1M00000000001';
+  const { body: v } = await ann.call('POST', '/api/vehicles', { name: 'ANNS', vin });
+  await ann.call('POST', `/api/vehicles/${v.id}/odometer`, { miles: 58200, date: due.addDays(due.today(), -30) });
+  const { body: dev } = await bob.call('POST', '/api/obd/devices', { name: 'BOBS' });
+  const d = new SimDongle({ car: new SimCar({ vin, odometerKm: 58300 * MI }), url: appBase, token: dev.token, now: Date.now() - 3600e3 });
+  d.drive(commute(15));
+  assert.deepEqual((await d.upload()).map((r) => r.status), ['unclaimed', 'ignored']); // does not reveal that the car exists
+  assert.equal((await ann.call('GET', '/api/state')).body.vehicles[0].odometer, 58200);
+  assert.equal((await bob.call('POST', '/api/obd/claim', { vin, vehicle_id: v.id })).status, 404);
+  assert.equal((await ann.call('DELETE', `/api/obd/devices/${dev.id}`)).status, 404);
+
+  await ann.call('POST', `/api/vehicles/${v.id}/share`, { email: 'bob@example.com' });
+  assert.equal((await bob.call('PUT', `/api/vehicles/${v.id}/obd`, { trips: true })).status, 403);
+  assert.equal((await bob.call('DELETE', `/api/vehicles/${v.id}/trips`)).status, 403);
+  d.drive(commute(15));
+  assert.deepEqual((await d.upload()).map((r) => r.status), ['ok', 'ignored']);
+  assert.ok((await ann.call('GET', '/api/state')).body.vehicles[0].odometer > 58300);
 });
