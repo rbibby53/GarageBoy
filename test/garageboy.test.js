@@ -656,11 +656,11 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
 
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
-  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; PRAGMA user_version = 4;');
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; ALTER TABLE users DROP COLUMN admin; PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v7.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v8.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -964,4 +964,74 @@ test('sharing permissions: each person can do only what they were given', async 
   // anyone can still leave
   assert.equal((await viewer.call('POST', V + '/unshare', { user_id: viewer.id })).status, 200);
   assert.equal((await viewer.call('GET', '/api/state')).body.vehicles.length, 0);
+});
+
+test('admins can look at every garage and change none of them', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const cfg = configFromEnv({ BASE_URL: appBase, OIDC_ISSUER: idp.base + '/application/o/garageboy/', OIDC_CLIENT_ID: 'gb', OIDC_CLIENT_SECRET: 'shh', OIDC_ADMIN_GROUP: 'garage-admins' });
+  assert.equal(cfg.oidc.adminGroup, 'garage-admins');
+  const server = createApp(':memory:', { ...cfg, quiet: true });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (name, groups = []) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com`, groups };
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return u;
+  };
+  const sam = await signIn('sam'), pat = await signIn('pat');
+  let boss = await signIn('boss', ['users', 'garage-admins']);
+  const { body: car } = await sam.call('POST', '/api/vehicles', { name: 'CIVIC', odometer: 100 });
+  const { body: log } = await sam.call('POST', `/api/vehicles/${car.id}/logs`, { odometer: 150, title: 'OIL' });
+  await sam.call('POST', `/api/logs/${log.id}/attachments`, Buffer.from([0xff, 0xd8, 0xff, 0xe0]), { 'Content-Type': 'image/jpeg', 'X-Filename': 'r.jpg' }).catch(() => {});
+  await pat.call('POST', '/api/vehicles', { name: 'TRUCK', odometer: 5 });
+  const V = `/api/vehicles/${car.id}`;
+
+  // ordinary people: no admin routes, no other garages
+  assert.equal((await sam.call('GET', '/api/state')).body.me.admin, false);
+  assert.equal((await sam.call('GET', '/api/admin/garages')).status, 403);
+  assert.equal((await pat.call('GET', `/api/admin/vehicles/${car.id}`)).status, 403);
+  assert.equal((await pat.call('GET', V + '/logs.csv')).status, 404);
+
+  // the admin sees everyone, but their own garage stays their own
+  const me = (await boss.call('GET', '/api/state')).body;
+  assert.equal(me.me.admin, true);
+  assert.equal(me.vehicles.length, 0);
+  const { people } = (await boss.call('GET', '/api/admin/garages')).body;
+  assert.deepEqual(people.map((p) => [p.name, p.vehicles.map((v) => v.name)]), [['boss', []], ['pat', ['TRUCK']], ['sam', ['CIVIC']]]);
+  assert.equal(people[2].vehicles[0].odometer, 150);
+  const seen = (await boss.call('GET', `/api/admin/vehicles/${car.id}`)).body.vehicle;
+  assert.equal(seen.role, 'admin');
+  assert.deepEqual(seen.perms, []);
+  assert.equal(seen.logs[0].title, 'OIL');
+  assert.equal((await boss.call('GET', V + '/logs.csv')).status, 200);
+  assert.equal((await boss.call('GET', '/api/admin/vehicles/999')).status, 404);
+
+  // and can change nothing there
+  const item = seen.schedule[0]?.id;
+  const writes = [
+    ['POST', V + '/odometer', { miles: 200 }], ['POST', V + '/fuel', { odometer: 210, volume: 10 }], ['POST', V + '/logs', { odometer: 220, title: 'X' }],
+    ['PUT', `/api/logs/${log.id}`, { odometer: 150, title: 'Y' }], ['DELETE', `/api/logs/${log.id}`], ['POST', V + '/schedule', { name: 'N', interval_miles: 1000 }],
+    ['POST', V + '/specs', { label: 'A', value: 'B' }], ['POST', V + '/dates', { name: 'TAG', due_date: '2030-01-01' }], ['POST', V + '/recalls/done', { id: 'x' }],
+    ['PUT', V, { name: 'MINE' }], ['DELETE', V], ['POST', V + '/share', { email: 'boss@example.com' }], ['PUT', V + '/perms', { email: 'x@example.com', perms: [] }],
+    ['POST', V + '/transfer', { user_id: 1 }], ...(item ? [['DELETE', `/api/schedule/${item}`], ['POST', `/api/schedule/${item}/baseline`, {}]] : []),
+  ];
+  for (const [method, path, body] of writes) assert.equal((await boss.call(method, path, body)).status, 403, `${method} ${path} as admin`);
+  assert.equal((await boss.call('POST', V + '/unshare', { user_id: (await sam.call('GET', '/api/state')).body.me.id })).status, 403);
+  const after = (await sam.call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(after.name, 'CIVIC');
+  assert.equal(after.logs.length, 1);
+  assert.equal(after.members.length, 1);
+
+  // leaving the admin group takes effect at the next sign-in
+  boss = await signIn('boss', ['users']);
+  assert.equal((await boss.call('GET', '/api/state')).body.me.admin, false);
+  assert.equal((await boss.call('GET', '/api/admin/garages')).status, 403);
+  assert.equal((await boss.call('GET', V + '/logs.csv')).status, 404);
 });

@@ -19,11 +19,35 @@ jobs:
           node-version: 26
       - run: npm test
 
+  version:
+    # On main: does package.json name a version that has not been released yet?
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      minor: ${{ steps.v.outputs.minor }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then echo "package.json version \"$version\" is not x.y.z"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "minor=${version%.*}" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"; echo "v$version is already released."
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"; echo "v$version is new: it will be released."
+          fi
+
   image:
     # Publishes ghcr.io/<owner>/garageboy (amd64 + arm64) once tests pass:
-    # `latest` and `sha-...` from main, `1.2.3` and `1.2` from a v1.2.3 tag.
-    needs: test
-    if: github.event_name == 'push'
+    # `latest` and `sha-...` from main, plus `1.2.3` and `1.2` when main carries a new version
+    # (or when a v1.2.3 tag is pushed by hand).
+    needs: [test, version]
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.test.result == 'success' && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -46,6 +70,8 @@ jobs:
             type=sha
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ needs.version.outputs.version || 'unreleased' }},enable=${{ needs.version.outputs.new == 'true' }}
+            type=raw,value=${{ needs.version.outputs.minor || 'unreleased-minor' }},enable=${{ needs.version.outputs.new == 'true' }}
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -53,3 +79,18 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  release:
+    # A new version on main becomes a tag and a GitHub release, after its image is published.
+    # To release: change "version" in package.json and merge.
+    needs: [version, image]
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh release create "v$VERSION" --target "$GITHUB_SHA" --title "GarageBoy $VERSION" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}

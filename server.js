@@ -18,7 +18,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -236,6 +236,11 @@ function createApp(dbPath, config = {}) {
              PRAGMA user_version = 7;`);
     db.exec('COMMIT');
   }
+  if (db.prepare('PRAGMA user_version').get().user_version < 8) {
+    db.exec('BEGIN');
+    db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 8;');
+    db.exec('COMMIT');
+  }
 
   const q = (sql) => db.prepare(sql);
   const tx = (fn) => {
@@ -334,7 +339,12 @@ function createApp(dbPath, config = {}) {
   // Returns the vehicle (with the caller's role and permissions) or throws. Unknown and not-shared look the same.
   // need: nothing to just look, true for owner only, or the name of a permission.
   function vehicleFor(user, id, need) {
-    const v = q('SELECT v.*, m.role, m.perms FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? WHERE v.id = ?').get(user.id, id);
+    let v = q('SELECT v.*, m.role, m.perms FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? WHERE v.id = ?').get(user.id, id);
+    // An admin may look at any vehicle, and change none they have not been given.
+    if (!v && user.admin) {
+      v = q('SELECT * FROM vehicles WHERE id = ?').get(id);
+      if (v) Object.assign(v, { role: 'admin', perms: '' });
+    }
     if (!v) throw new HttpError(404, 'vehicle not found');
     if (need === true && v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
     if (typeof need === 'string' && !can(v, need)) throw new HttpError(403, `you do not have permission to ${NEEDS[need]} on ${v.name}`);
@@ -440,7 +450,7 @@ function createApp(dbPath, config = {}) {
     return {
       today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
       // call_me: what Gus says. Your own choice wins, then the provider's nickname, then your first name.
-      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '', avatar: avatarOf(user) },
+      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '', avatar: avatarOf(user), admin: !!user.admin },
       auth: { mode: oidc ? 'oidc' : 'none' },
       settings: settingsOf(user),
       trophies: extras.achievements(user, vehicles),
@@ -798,6 +808,30 @@ function createApp(dbPath, config = {}) {
       }
       return { ok: true, vehicles: b.vehicles.length };
     })],
+    // ---- admin: look at everyone's garage, change nothing ----
+    ['GET', /^\/api\/admin\/garages$/, (m, b, user) => {
+      if (!user.admin) throw new HttpError(403, 'admins only');
+      const today = due.today();
+      const people = q("SELECT * FROM users WHERE sub != 'local' ORDER BY name COLLATE NOCASE, id").all().map((u) => ({
+        id: u.id, name: u.name, email: u.email, avatar: avatarOf(u), admin: !!u.admin, signed_in: !!q('SELECT 1 FROM sessions WHERE user_id = ? AND expires_at > ?').get(u.id, Math.floor(Date.now() / 1000)),
+        vehicles: q("SELECT v.* FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? AND m.role = 'owner' ORDER BY v.id").all(u.id).map((row) => {
+          const v = vehicleState({ ...row, role: 'admin', perms: '' }, today);
+          return {
+            id: v.id, name: v.name, year: v.year, make: v.make, model: v.model, trim: v.trim, type: v.type, style: v.style, color: v.color, unit: v.unit,
+            odometer: v.odometer, hp: v.hp, overdue: v.schedule.filter((s) => s.status === 'overdue').length, soon: v.schedule.filter((s) => s.status === 'soon').length,
+            last_log: v.logs[0]?.date || null, shared_with: v.members.filter((x) => x.role !== 'owner').map((x) => x.name),
+          };
+        }),
+      }));
+      return { people };
+    }],
+    ['GET', /^\/api\/admin\/vehicles\/(\d+)$/, (m, b, user) => {
+      if (!user.admin) throw new HttpError(403, 'admins only');
+      const row = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
+      if (!row) throw new HttpError(404, 'vehicle not found');
+      if (!config.quiet) console.log(`admin view: ${user.email || user.name} opened vehicle ${row.id} (${row.name})`);
+      return { vehicle: vehicleState({ ...row, role: 'admin', perms: '' }, due.today()) };
+    }],
     ...extras.routes,
     ...directory.routes,
   ];
@@ -914,6 +948,9 @@ function createApp(dbPath, config = {}) {
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
       const user = userFromClaims(claims);
+      // Admin status follows the admin group, and is looked at again at every sign-in.
+      const admin = config.oidc.adminGroup && Array.isArray(groups) && groups.includes(config.oidc.adminGroup) ? 1 : 0;
+      if (admin !== user.admin) q('UPDATE users SET admin = ? WHERE id = ?').run(admin, user.id);
       directory.link(user);
       const token = crypto.randomBytes(32).toString('base64url');
       const now = Math.floor(Date.now() / 1000), life = (config.sessionDays || SESSION_DAYS) * 86400;
@@ -1019,7 +1056,7 @@ function configFromEnv(env = process.env) {
     }
     config.oidc = {
       issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET,
-      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined,
+      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined, adminGroup: env.OIDC_ADMIN_GROUP || undefined,
       groupsClaim: env.OIDC_GROUPS_CLAIM || undefined, nicknameClaim: env.OIDC_NICKNAME_CLAIM || undefined,
     };
   }

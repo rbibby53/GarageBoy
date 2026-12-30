@@ -207,7 +207,21 @@ What to know:
 - Everyone who is signed in can see the names and email addresses of the people on that list.
 - Tested against authentik 2026.11.
 
-### Sharing a vehicle
+### Admin view
+
+Set `OIDC_ADMIN_GROUP` to an authentik group and its members get an ADMIN item on the main menu.
+
+- It lists every person who has signed in, with the vehicles they own: odometer, HP, overdue and due-soon counts, last job, and who each is shared with.
+- LOOK opens any vehicle with every screen visible and every control off. Admin status grants no write access: the server refuses changes to a vehicle an admin has not been given a share on.
+- Admin status is read from the groups claim at sign-in, so adding or removing someone takes effect the next time they sign in.
+- Each vehicle an admin opens is written to the container log.
+- Not available without SSO.
+
+## Releases
+
+Releases cut themselves. Change `"version"` in `package.json`, merge to `main`, and CI will, once tests pass, publish the image as that version (and `major.minor`), then create the `vX.Y.Z` tag and a GitHub release with generated notes. A merge that leaves the version alone only publishes `latest` and `sha-...`.
+
+## Sharing a vehicle
 
 The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list, or enters their email address.
 
@@ -244,6 +258,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 | `OIDC_CLIENT_SECRET` |         | From the provider                                              |
 | `OIDC_SCOPES`        | `openid profile email` | Scopes to request                               |
 | `OIDC_ALLOWED_GROUP` |         | Only members of this group may sign in                         |
+| `OIDC_ADMIN_GROUP` | *(unset)* | Members of this group get the ADMIN screen: every person's garage, look only. Read from the same groups claim at each sign-in. |
 | `OIDC_GROUPS_CLAIM`  | `groups` | ID token claim holding the group names                          |
 | `OIDC_NICKNAME_CLAIM` | `nickname` | ID token claim holding what Gus should call you             |
 | `AUTHENTIK_TOKEN`    |         | authentik API token. Turns on the people directory (needs sign-in) |

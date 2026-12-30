@@ -80,7 +80,8 @@
 
   // ---------- state ----------
   const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null, signedOut: false, token: null };
-  const vehicle = () => S.state?.vehicles.find((v) => v.id === S.vid) || null;
+  // The vehicle on screen: yours, or one an admin is looking at (S.inspect), which is never among S.state.vehicles.
+  const vehicle = () => S.inspect || S.state?.vehicles.find((v) => v.id === S.vid) || null;
   const sso = () => S.state?.auth.mode === 'oidc';
 
   async function api(method, url, body) {
@@ -314,6 +315,11 @@
   // Decides what Gus says. Questions only come up on the home screen.
   function gusBrain() {
     if (gus.lock) return;
+    if (S.inspect && S.view === 'home') {
+      const x = S.inspect, bad = x.schedule.filter((s) => s.status === 'overdue').length;
+      return say({ key: 'admin:' + x.id, face: bad ? 'worried' : 'idle', text: `Admin view. This is ${ownerFirst(x) || 'someone'}'s ${x.name}: ${bad ? plural(bad, 'job') + ' overdue' : 'nothing overdue'}. Look all you like, but the tools stay on the wall.` });
+    }
+    if (S.view === 'admin') return say({ key: 'view:admin', text: 'Every garage in the shop. Pick a ride to look it over. Looking only.' });
     if (S.view === 'look') {
       const text = S.lookLine || G.pick(S.state.me.avatar ? G.LOOK.again : G.LOOK.intro, S.state.today);
       return say({ key: 'look:' + text, text, face: 'happy' });
@@ -472,12 +478,14 @@
     const sub = [v.year, v.make, v.model, v.trim].filter(Boolean).join(' ');
     const all = st.vehicles;
     const step = (d) => () => selectVehicle(all[(all.findIndex((x) => x.id === v.id) + d + all.length) % all.length].id);
-    const switcher = all.length > 1 && S.view === 'home'
+    const switcher = all.length > 1 && S.view === 'home' && !S.inspect
       ? h('span', { class: 'switcher' },
         h('button', { type: 'button', class: 'btn mini', text: '<', 'aria-label': 'Previous vehicle', onclick: step(-1) }),
         h('button', { type: 'button', class: 'btn mini', text: '>', 'aria-label': 'Next vehicle', onclick: step(1) }))
       : null;
+    const exitAdmin = () => { S.inspect = null; gus.key = null; go('admin'); };
     box.replaceChildren(...[
+      S.inspect ? h('div', { class: 'hud-row admin-bar' }, h('span', { text: 'ADMIN VIEW: LOOK ONLY' }), h('button', { type: 'button', class: 'btn mini', text: 'EXIT', onclick: exitAdmin })) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` }), meBtn),
       sub && sub.toUpperCase() !== v.name.toUpperCase() || ownerFirst(v) ? h('div', { class: 'hud-sub', text: [ownerFirst(v) ? `${ownerFirst(v)}'S` : '', sub].filter(Boolean).join(' ') }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
@@ -565,6 +573,41 @@
   }
 
   const views = {
+    // Admins: every person's garage, to look at.
+    admin() {
+      S.inspect = null;
+      if (!S.adminData && !S.adminBusy) {
+        S.adminBusy = true;
+        api('GET', '/api/admin/garages').then((d) => { S.adminData = d; }).catch((e) => { S.adminData = { people: [], error: e.message }; })
+          .finally(() => { S.adminBusy = false; if (S.view === 'admin') render(); });
+      }
+      const d = S.adminData;
+      const thumb = (x) => { const c = h('canvas', { class: 'thumb-car', width: 56, height: 34, 'aria-hidden': 'true' }); Sprites.thumb(c, x); return c; };
+      const open = async (x) => {
+        try {
+          S.inspect = (await api('GET', `/api/admin/vehicles/${x.id}`)).vehicle;
+          gus.key = null;
+          go('home');
+        } catch (e) { snd.bad(); toast(e.message); }
+      };
+      const cars = d ? d.people.reduce((n, p) => n + p.vehicles.length, 0) : 0;
+      return h('div', {}, head('ADMIN: ALL GARAGES'),
+        ...(!d ? [h('p', { class: 'hint', text: 'LOADING...' })] : [
+          d.error ? h('p', { class: 'notice', text: d.error.toUpperCase() }) : h('p', { class: 'hint', text: `${plural(d.people.length, 'PERSON').replace('PERSONs', 'PEOPLE')}, ${plural(cars, 'VEHICLE').replace('VEHICLEs', 'VEHICLES')}. YOU CAN LOOK AT ANY OF THEM AND CHANGE NONE.` }),
+          ...d.people.map((p) => h('section', { class: 'admin-person' },
+            h('h3', {}, faceOf(p.avatar, p.name), p.name.toUpperCase(), p.admin ? h('span', { class: 'badge', text: 'ADMIN' }) : null),
+            p.email ? h('div', { class: 'hint', text: p.email }) : null,
+            p.vehicles.length
+              ? h('ul', { class: 'cards' }, p.vehicles.map((x) => h('li', { class: 'card' },
+                h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, thumb(x), ' ' + x.name),
+                  x.overdue ? h('span', { class: 'badge bad', text: `${x.overdue} OVERDUE` }) : x.soon ? h('span', { class: 'badge warn', text: `${x.soon} SOON` }) : h('span', { class: 'badge ok', text: 'OK' })),
+                h('div', { class: 'card-meta', text: [[x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} ${unitOf(x).U}` : null, `HP ${x.hp}`, x.last_log ? 'LAST JOB ' + fdate(x.last_log) : 'NO JOBS LOGGED'].filter(Boolean).join(' / ') }),
+                x.shared_with.length ? h('div', { class: 'card-meta', text: 'SHARED WITH ' + x.shared_with.join(', ').toUpperCase() }) : null,
+                h('div', { class: 'card-actions' }, h('button', { type: 'button', class: 'btn', text: 'LOOK', 'aria-label': `Look at ${p.name}'s ${x.name}`, onclick: () => open(x) })))))
+              : h('p', { class: 'hint', text: 'NO VEHICLES OF THEIR OWN.' }))),
+          h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn', text: 'REFRESH', onclick: () => { S.adminData = null; render(); } })),
+        ]));
+    },
     // The character creator. Shown once to a new player, and from OPTIONS after that.
     look() {
       const st = S.state, first = !st.me.avatar, N = Sprites.player.NAMES;
@@ -610,10 +653,12 @@
     home() {
       const v = vehicle();
       const item = (label, view, badge) => h('button', { type: 'button', class: 'menu-item', onclick: () => go(view) }, h('span', { text: label }), badge ? h('span', { class: 'badge bad', text: badge }) : null);
-      if (!v) return h('nav', { class: 'menu', 'aria-label': 'Main menu' }, item('OPTIONS', 'options'));
+      const admin = S.state.me.admin ? item('ADMIN', 'admin') : null;
+      if (!v) return h('nav', { class: 'menu', 'aria-label': 'Main menu' }, item('OPTIONS', 'options'), admin);
       const n = v.schedule.filter((s) => s.status === 'overdue' || s.status === 'soon').length;
       return h('nav', { class: 'menu', 'aria-label': 'Main menu' },
         item('QUESTS', 'quests', n || null),
+        S.inspect ? item('< BACK TO ADMIN', 'admin') : null,
         can(v, 'log') ? item('LOG SERVICE', 'log') : null,
         item('FUEL', 'fuel'),
         can(v, 'meter') ? item(unitOf(v).METER, 'odometer') : null,
@@ -1108,7 +1153,8 @@
 
   function render() {
     if (!S.state) return;
-    const needsVehicle = !['home', 'vehicle-form', 'options', 'look'].includes(S.view);
+    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'admin'].includes(S.view);
+    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look'].includes(S.view)) S.inspect = null; // those screens are about you
     // A new player makes their sprite first (LATER puts it off until the next visit).
     let later = false;
     try { later = sessionStorage.getItem('gb.lookLater') === '1'; } catch { /* ignore */ }
@@ -1120,7 +1166,7 @@
     const need = VIEW_NEEDS[S.view], cur = vehicle();
     if (need && cur && !can(cur, need)) {
       for (const el of $('#view').querySelectorAll('button:not(.back), input, select, textarea')) el.disabled = true;
-      $('#view').querySelector('.view-head')?.after(h('p', { class: 'notice', text: `LOOK ONLY: ${(cur.members.find((m) => m.role === 'owner')?.name || 'THE OWNER').toUpperCase()} HAS NOT LET YOU ${PERM_HELP[need].toUpperCase()}.` }));
+      $('#view').querySelector('.view-head')?.after(h('p', { class: 'notice', text: cur.role === 'admin' ? 'ADMIN VIEW: LOOK ONLY.' : `LOOK ONLY: ${(cur.members.find((m) => m.role === 'owner')?.name || 'THE OWNER').toUpperCase()} HAS NOT LET YOU ${PERM_HELP[need].toUpperCase()}.` }));
     }
     gusBrain();
     drawScene();
