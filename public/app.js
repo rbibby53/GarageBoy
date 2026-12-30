@@ -41,7 +41,7 @@
   const PRESETS = [['MECHANIC', ['meter', 'log', 'schedule', 'glovebox']], ['VIEW ONLY', []], ['DRIVER', ['meter']], ['MANAGER', ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share']]];
   const presetName = (perms) => (PRESETS.find(([, p]) => p.length === perms.length && p.every((k) => perms.includes(k))) || ['CUSTOM'])[0];
   // The permission a screen needs before anything on it can be changed.
-  const VIEW_NEEDS = { log: 'log', history: 'log', quests: 'log', odometer: 'meter', fuel: 'meter', schedule: 'schedule', 'schedule-form': 'schedule', glovebox: 'glovebox', 'date-form': 'glovebox', 'spec-form': 'glovebox', trips: 'meter' };
+  const VIEW_NEEDS = { import: 'log', log: 'log', history: 'log', quests: 'log', odometer: 'meter', fuel: 'meter', schedule: 'schedule', 'schedule-form': 'schedule', glovebox: 'glovebox', 'date-form': 'glovebox', 'spec-form': 'glovebox', trips: 'meter' };
   const KM = { u: 'km', U: 'KM', meter: 'odometer', METER: 'ODOMETER', word: 'kilometers', per: 'KM', stale: 14, jump: 16000, mode: 'numeric' };
   const unitOf = (v) => ({ hr: HR, km: KM }[v?.unit] || MI);
   const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
@@ -86,14 +86,66 @@
 
   // An admin who has switched edit mode on, while looking at someone else's vehicle.
   const adminHeader = () => (S.inspect && S.adminEdit ? { 'X-Admin-Edit': '1' } : {});
+  // ---------- no signal ----------
+  // A meter reading, service record or fill-up made with no connection is kept on this device and sent later.
+  const QUEUEABLE = /^\/api\/vehicles\/(\d+)\/(odometer|logs|fuel)$/;
+  const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const outbox = {
+    all: () => LS.get('outbox', []),
+    mine: () => outbox.all().filter((e) => e.uid === S.state?.me.id),
+    add(url, body) {
+      const [, vid, kind] = QUEUEABLE.exec(url);
+      const name = S.state.vehicles.find((v) => v.id === Number(vid))?.name || 'VEHICLE';
+      const what = kind === 'odometer' ? `${unitOf(vehicle()).METER} ${mi(Number(body.miles))}`
+        : kind === 'fuel' ? `FILL-UP ${body.volume}`
+        : `SERVICE: ${body.title || S.state.vehicles.find((v) => v.id === Number(vid))?.schedule.filter((s) => (body.item_ids || []).includes(s.id)).map((s) => s.name).join(' + ') || 'RECORD'}`;
+      // The date is fixed now, so an entry sent tomorrow still says today.
+      LS.set('outbox', [...outbox.all(), { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, uid: S.state.me.id, url, body: { date: localToday(), ...body }, at: new Date().toISOString(), label: `${name}: ${what}`.toUpperCase() }]);
+    },
+    remove(id) { LS.set('outbox', outbox.all().filter((e) => e.id !== id)); },
+    fail(id, error) { LS.set('outbox', outbox.all().map((e) => (e.id === id ? { ...e, error } : e))); },
+  };
+  async function flush(manual) {
+    if (S.flushing || !S.state || !outbox.mine().length) return;
+    S.flushing = true;
+    let sent = 0, refused = 0;
+    try {
+      for (const e of outbox.mine()) {
+        if (e.error && !manual) continue; // already refused once: wait to be asked
+        let res;
+        try { res = await fetch(e.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(e.body) }); } catch { break; }
+        if (res.ok) { outbox.remove(e.id); sent++; }
+        else if (res.status === 401 || res.status >= 500) break; // signed out or the server is unwell: keep everything
+        else { outbox.fail(e.id, (await res.json().catch(() => ({}))).error || `refused (${res.status})`); refused++; }
+      }
+    } finally { S.flushing = false; }
+    if (sent) await load().catch(() => {});
+    if (sent || refused || manual) render();
+    if (sent) { snd.ok(); toast(`${plural(sent, 'SAVED ENTRY').replace('ENTRYs', 'ENTRIES')} SENT`); }
+    else if (refused) { snd.bad(); toast('THE SERVER REFUSED A SAVED ENTRY. SEE WAITING TO SEND.'); }
+    else if (manual) toast('STILL NO SIGNAL.');
+  }
+  window.addEventListener('online', () => flush());
+  const forgetSaved = () => { try { window.caches?.delete('garageboy-data'); } catch { /* not supported */ } };
+
   async function api(method, url, body) {
-    const res = await fetch(url, {
-      method,
-      headers: { ...(method === 'GET' || method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }), ...adminHeader() },
-      body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(body || {}),
-    });
+    let res;
+    try {
+      res = await fetch(url, {
+        method,
+        headers: { ...(method === 'GET' || method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }), ...adminHeader() },
+        body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(body || {}),
+      });
+    } catch {
+      if (method === 'POST' && QUEUEABLE.test(url) && S.state && !S.inspect) { outbox.add(url, body || {}); S.queued = true; return { queued: true }; }
+      throw new Error('NO SIGNAL. TRY AGAIN WHEN YOU ARE BACK ONLINE.');
+    }
+    if (url === '/api/state') S.offline = res.headers.get('X-GarageBoy-Offline') === '1';
+    else if (res.status === 503 && method === 'POST' && QUEUEABLE.test(url) && S.state && !S.inspect && !(res.headers.get('content-type') || '').includes('json')) {
+      outbox.add(url, body || {}); S.queued = true; return { queued: true }; // a proxy answering for a server that is down
+    }
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401) { S.signedOut = true; titleScreen(); }
+    if (res.status === 401) { S.signedOut = true; forgetSaved(); titleScreen(); }
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }
@@ -115,6 +167,14 @@
   async function act(fn) {
     try {
       const out = await fn();
+      if (S.queued) {
+        S.queued = false;
+        await load().catch(() => {});
+        render();
+        snd.ok();
+        setTimeout(() => toast('NO SIGNAL. SAVED ON THIS DEVICE. I WILL SEND IT WHEN YOU ARE BACK.'), 60);
+        return out;
+      }
       await load();
       render();
       return out === undefined ? true : out;
@@ -278,7 +338,9 @@
     }
     const before = v.odometer;
     gus.lock = false; gus.key = null;
-    if (await act(() => api('POST', `/api/vehicles/${v.id}/odometer`, { miles: n }))) {
+    const sent = await act(() => api('POST', `/api/vehicles/${v.id}/odometer`, { miles: n }));
+    if (sent?.queued) { if (S.view === 'odometer') go('home'); return; }
+    if (sent) {
       snd.ok();
       toast(before ? `${u.METER} +${mi(n - before)} ${u.U}   +5 XP` : `${u.METER} SET   +5 XP`);
       if (S.view === 'odometer') go('home');
@@ -780,6 +842,7 @@
             s.last ? bar(wear(s), s.status === 'overdue' ? 'bad' : s.status === 'soon' ? 'warn' : 'ok') : null,
             h('div', { class: 'card-detail', text: detail }),
             last ? h('div', { class: 'card-meta', text: last }) : null,
+            s.parts.length ? h('div', { class: 'card-meta parts', text: M.partsLine([s]) }) : null,
             h('div', { class: 'card-actions' },
               h('button', { type: 'button', class: 'btn primary', text: 'DONE!', 'aria-label': `Log ${s.name} as done`, onclick: () => go('log', { items: [s.id] }) }),
               s.status === 'unknown' ? h('button', { type: 'button', class: 'btn', text: 'NO CLUE', title: 'Start counting from today', onclick: () => act(() => api('POST', `/api/schedule/${s.id}/baseline`)) }) : null,
@@ -801,6 +864,7 @@
         h('fieldset', {}, h('legend', { text: 'WHAT GOT DONE?' }),
           h('div', { class: 'checks' }, v.schedule.map((s) => h('label', { class: 'check' },
             h('input', { type: 'checkbox', name: 'item', value: s.id, checked: checked.has(s.id) }), h('span', { text: s.name })))),
+          h('p', { class: 'hint parts', id: 'log-parts', text: M.partsLine(v.schedule.filter((s) => checked.has(s.id))) }),
         ),
         field('OTHER WORK', inp('title', log && !autoTitle ? log.title : '', { maxlength: 120, placeholder: 'E.G. NEW TIRES, ALIGNMENT' }), 'Optional if you checked something above.'),
         h('div', { class: 'row2' },
@@ -811,6 +875,11 @@
         log ? null : field('RECEIPTS / PHOTOS', h('input', { type: 'file', name: 'files', multiple: true, accept: 'image/*,application/pdf' }), 'Optional. Photos or PDFs, up to 10 MB each.'),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: log ? 'SAVE CHANGES' : 'SAVE RECORD' })),
       );
+      form.addEventListener('change', (e) => {
+        if (e.target.name !== 'item') return;
+        const on = new Set([...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value)));
+        form.querySelector('#log-parts').textContent = M.partsLine(v.schedule.filter((s) => on.has(s.id)));
+      });
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const d = formData(form);
@@ -822,6 +891,7 @@
         S.view = log ? 'history' : 'home';
         const ok = await act(() => api(log ? 'PUT' : 'POST', log ? `/api/logs/${log.id}` : `/api/vehicles/${v.id}/logs`, d));
         if (!ok) { S.view = 'log'; return; }
+        if (ok.queued) return;
         if (log) { snd.ok(); toast('RECORD UPDATED'); return; }
         if (files.length && (await uploadFiles(ok.id, files))) { await load(); render(); }
         const gained = S.state.xp - before, lvUp = S.state.level > lvBefore;
@@ -861,7 +931,9 @@
       const shared = v.members.length > 1;
       return h('div', {}, head('HISTORY'),
         h('div', { class: 'summary' }, h('span', { text: `${plural(v.logs.length, 'record').toUpperCase()}  TOTAL ${money(total)}` }),
-          v.logs.length ? h('a', { class: 'btn', href: `/api/vehicles/${v.id}/logs.csv`, download: '', text: 'CSV' }) : null),
+          h('span', { class: 'summary-actions' },
+            can(v, 'log') ? h('button', { type: 'button', class: 'btn', text: 'IMPORT', onclick: () => go('import') }) : null,
+            v.logs.length ? h('a', { class: 'btn', href: `/api/vehicles/${v.id}/logs.csv`, download: '', text: 'CSV' }) : null)),
         v.logs.length ? null : h('p', { class: 'empty', text: 'NOTHING LOGGED YET.' }),
         h('ul', { class: 'cards' }, v.logs.map((l) => h('li', { class: 'card' },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: l.title }), l.cost_cents ? h('span', { class: 'cost', text: money(l.cost_cents) }) : null),
@@ -1127,6 +1199,7 @@
           v.fuel.entries.length ? stat('FUEL SPENT', money(v.fuel.total_cents)) : null,
           v.fuel.entries.length ? stat(`AVERAGE ${X.econLabel(v)}`, v.fuel.average != null ? String(v.fuel.average) : '---') : null,
         ),
+        S.inspect ? null : h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn', text: 'GARAGE COSTS', onclick: () => go('costs') })),
         years.length ? h('div', {}, h('h3', { text: 'SPEND BY YEAR' }),
           h('ul', { class: 'yearbars' }, years.map((y) => h('li', {}, h('span', { class: 'lbl', text: y }), bar(byYear[y] / maxY, 'xp'), h('span', { class: 'num', text: money(byYear[y]) }))))) : null,
       );
@@ -1186,7 +1259,7 @@
       return h('div', {}, head('OPTIONS'),
         h('div', { class: 'form' },
           sso() ? h('div', { class: 'opt-row' }, h('span', { text: `PLAYER: ${(st.me.name || st.me.email).toUpperCase()}` }),
-            h('button', { type: 'button', class: 'btn', text: 'SIGN OUT', onclick: async () => { await api('POST', '/auth/logout').catch(() => {}); location.reload(); } })) : null,
+            h('button', { type: 'button', class: 'btn', text: 'SIGN OUT', onclick: async () => { await api('POST', '/auth/logout').catch(() => {}); forgetSaved(); location.reload(); } })) : null,
           field('SCREEN', h('select', { onchange: (e) => { LS.set('theme', e.target.value); applyTheme(); } },
             Object.entries(themes).map(([k, label]) => h('option', { value: k, selected: LS.get('theme', 'gbc') === k, text: label })))),
           h('div', { class: 'opt-row' }, h('span', { text: 'SOUND' }), h('button', { type: 'button', class: 'btn', text: snd.on ? 'ON' : 'OFF', onclick: () => { toggleSound(); render(); } })),
@@ -1224,6 +1297,7 @@
           st.features.api_token ? dangerBtn('REVOKE', async () => { S.token = null; await act(() => api('DELETE', '/api/me/token')); }) : null,
         ),
         O.options(),
+        ...M.options(),
         h('h3', { text: 'DLC PACKS' }),
         h('ul', { class: 'cards' }, packs.filter((p) => st.instance.packs[p.key]).map((p) => {
           const on = st.settings.dlc[p.key];
@@ -1239,7 +1313,8 @@
 
   const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, render: () => render() });
   const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
-  Object.assign(views, X.views, O.views);
+  const M = window.GBMore({ h, api, act, go, S, vehicle, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, render: () => render() });
+  Object.assign(views, X.views, O.views, M.views);
   // Browsers only allow audio after a click or key press, so the music waits for one.
   const startMusic = () => { if (LS.get('music', false)) X.music.start(); };
   document.addEventListener('pointerdown', startMusic, { once: true });
@@ -1247,8 +1322,8 @@
 
   function render() {
     if (!S.state) return;
-    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'admin', 'admin-system'].includes(S.view);
-    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
+    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'admin', 'admin-system', 'costs', 'outbox'].includes(S.view);
+    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look', 'costs', 'outbox'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
     // A new player makes their sprite first (LATER puts it off until the next visit).
     let later = false;
     try { later = sessionStorage.getItem('gb.lookLater') === '1'; } catch { /* ignore */ }
@@ -1256,6 +1331,13 @@
     if (needsVehicle && !vehicle()) S.view = 'home';
     renderHud();
     $('#view').replaceChildren((views[S.view] || views.home)());
+    // No signal, or entries still waiting to go: say so above whatever is on screen.
+    const waiting = outbox.mine().length;
+    if (S.offline || waiting) {
+      $('#view').prepend(h('p', { class: 'notice offline' },
+        h('span', { text: [S.offline ? 'NO SIGNAL. THIS IS YOUR GARAGE AS I LAST SAW IT.' : '', waiting ? `${waiting} ${waiting === 1 ? 'ENTRY' : 'ENTRIES'} WAITING TO SEND.` : ''].filter(Boolean).join(' ') }),
+        waiting && S.view !== 'outbox' ? h('button', { type: 'button', class: 'btn mini', text: 'VIEW', onclick: () => go('outbox') }) : null));
+    }
     // On a shared vehicle you may only look at: say so, and switch the controls off.
     const need = VIEW_NEEDS[S.view], cur = vehicle();
     if (need && cur && !can(cur, need)) {
@@ -1324,7 +1406,8 @@
   }
 
   applyTheme();
-  load().then(() => { render(); titleScreen(); }).catch((e) => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  load().then(() => { render(); titleScreen(); if (!S.offline) flush(); }).catch((e) => {
     if (S.signedOut) return;
     $('#view').replaceChildren(h('p', { class: 'empty', text: 'COULD NOT REACH THE SERVER. ' + e.message }));
   });

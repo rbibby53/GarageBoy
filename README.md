@@ -26,13 +26,13 @@ npm start
 
 - **Quests**: every scheduled item with a status (OVERDUE, DUE SOON, OK, ???), by meter reading and by date, whichever comes first.
 - **Gus**: asks for a reading when the last one goes stale (with a guess based on how much you drive), asks whether overdue jobs got done, and asks about items he has no record of. "NO CLUE" starts the clock from today.
-- **Service log**: one record per visit covering any number of schedule items, with cost, shop and notes. Editable, exportable as CSV.
+- **Service log**: one record per visit covering any number of schedule items, with cost, shop and notes. Editable, exportable as CSV, and past history can be imported from a spreadsheet (see below).
 - **Your mechanic**: the first time you open it you build a little sprite of yourself (skin, hair, shirt, glasses, cap and so on). It stands in the garage next to Gus, high-fives him when you log a job, and its face marks your records and the vehicles you share. Change it any time under OPTIONS.
 - **Schedule**: new vehicles start with a standard list of intervals. All of it is editable.
 - **Garage**: as many vehicles as you like, each with its own schedule, history and paint colour. Switch with the `<` `>` buttons on the home screen or under GARAGE.
 - **Sign-in and sharing** (optional): log in through Authentik or any OIDC provider. Each person has their own garage and can share a vehicle with someone else by email.
 - **DLC packs**: switch on BOAT PACK and OFF-ROAD PACK under OPTIONS to add boats, ATVs, UTVs and dirt bikes, tracked by engine hours.
-- **Stats**: spend per year, cost per mile or hour, usage per day.
+- **Stats**: spend per year, cost per mile or hour, usage per day. GARAGE COSTS adds up service and fuel for every vehicle, year by year.
 - **HP and XP**: the vehicle loses HP for overdue work; you earn XP for what you log yourself.
 - **Backup**: download every vehicle you can see as one JSON file. Restoring a file adds its vehicles as new entries and does not touch existing ones.
 - Three screen palettes, sound effects (with a mute button), keyboard control (arrows, Enter, Esc).
@@ -45,7 +45,7 @@ the owner's manual and edit them under SCHEDULE.**
 - **FUEL.** Log fill-ups and get MPG (L/100 km for a vehicle in kilometres, gal/hr for one in hours), cost per gallon and total spend. Each fill-up doubles as a meter reading. Partial fills are folded into the next full tank.
 - **GLOVEBOX.**
   - *Renewals + dates*: tag, emissions, insurance, registration. Repeating ones roll forward when you mark them done. Gus brings them up 30 days out.
-  - *Spec sheet*: oil type, filter numbers, tire size, torque. "ADD COMMON ROWS" adds blank rows for the usual items; GarageBoy never fills in a value for you.
+  - *Spec sheet*: oil type, filter numbers, tire size, torque. "ADD COMMON ROWS" adds blank rows for the usual items; GarageBoy never fills in a value for you. Rows you fill in show up where they are needed: an oil change quest lists your oil type, capacity and filter number under YOU WILL NEED, and so does its calendar event.
   - *Recalls*: looks up open safety recalls at NHTSA for cars and trucks (see below).
 - **Receipts and photos.** Attach JPEG, PNG, WebP, HEIC or PDF files (10 MB each, 12 per record) to any service record. They live in `DATA_DIR/files`.
 - **Kilometres.** Cars can be tracked in miles or kilometres, off-road machines in hours, miles or kilometres. The standard schedule is converted when the vehicle is created.
@@ -127,6 +127,55 @@ rest:
 ```
 
 This example has not been run against a live Home Assistant install.
+
+### Calendar feed
+
+OPTIONS > CALENDAR > CREATE LINK gives you a private address ending in `.ics`. Subscribe to it in Apple Calendar,
+Google Calendar, Thunderbird or anything else that reads iCalendar, and upcoming work shows up as all-day events:
+
+- **Services** with a time interval land on their due date. Services due by meter reading get a date worked out from
+  how much you drive, so that date moves as you log readings. Whichever comes first is used. A job Gus has no record
+  of has no date and is left out.
+- **Renewals** (tag, insurance, inspection) land on their date.
+- Anything overdue sits on today, marked `OVERDUE`.
+- Each event's notes give the numbers behind it and the spec sheet rows the job needs.
+
+The feed covers every vehicle you can see, yours and shared. Calendar apps cannot sign in, so the address itself is
+the key: anyone who has it can read what is due, though nothing else and nothing can be changed. REPLACE LINK makes
+a new address and kills the old one; REVOKE turns it off. Only a hash of the key is stored. How often events refresh
+is up to the calendar app (Apple Calendar lets you choose under the subscription's settings).
+
+### Importing past history
+
+HISTORY > IMPORT reads a CSV file, the format any spreadsheet and most trackers can save. You are shown what was
+found before anything is saved.
+
+- The file needs a heading line with a **date**, an **odometer** (also read: mileage, miles, km, hours) and a column
+  saying what was done (**service**, description, title, type). Cost, shop (vendor, location) and notes are read when
+  present. Other columns are ignored.
+- Dates can be `2021-03-14`, `3/14/2021`, `14.3.2021` or `Mar 14, 2021`. `3/4/2021` is read month first unless some
+  row in the file can only be day first (`25/12/2020`), in which case the whole file is read day first; the preview
+  says so.
+- A row with **gallons** or **liters** (volume, fuel) and no description becomes a fill-up.
+- When a row's description is the name of a job on the schedule (or several joined with `+`), the record counts
+  toward that job, so the schedule knows when it was last done.
+- Rows already in the history are left out, so importing the same file twice adds nothing. Rows with no readable
+  date or no odometer reading are left out and listed.
+- A file exported with the CSV button imports cleanly into another vehicle. Attachments are not part of a CSV.
+
+Only the column names above are recognised; a file that uses other names needs its heading line edited first.
+Up to 5,000 rows per file.
+
+### Without a signal
+
+Once it has been opened with a connection, GarageBoy opens without one (a garage, a gas pump with one bar). You see
+your garage as it was last loaded, with a notice saying so. A **meter reading, service record or fill-up** entered
+with no signal is kept on the device and sent when the server can be reached again; WAITING TO SEND lists them, and
+an entry the server refuses stays there with the reason until you discard it. Everything else (editing, deleting,
+attaching photos, sharing) needs a connection and says so.
+
+This uses a service worker, which browsers only allow over HTTPS or on `localhost`. On a plain `http://` address
+the app works as before, without the offline part. The saved copy of your garage is removed when you sign out.
 
 ### Home screen icon and link preview
 
@@ -337,7 +386,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.0.3` (and `1.0`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.0.4` (and `1.0`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 
@@ -363,6 +412,9 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 Without sign-in there is no access control at all: run it on a trusted network. With sign-in,
 serve it over HTTPS (session cookies are marked `Secure` when `BASE_URL` is https). The container
 runs as a non-root user with a read-only filesystem.
+
+Three kinds of key work without a session, each for one thing only and each stored as a hash: a dashboard token
+(reads `/api/summary`), a dongle token (posts OBD reports) and a calendar address (reads the `.ics` feed).
 
 ## Development
 
