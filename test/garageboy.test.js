@@ -656,11 +656,11 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
 
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
-  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; PRAGMA user_version = 4;');
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v5.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v6.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -715,7 +715,7 @@ test('authentik directory: share with people before they sign in, and end access
   };
   const claims = (uid, name) => ({ sub: uid, name, email: `${name.toLowerCase()}@example.com`, groups: ['garage'] });
 
-  assert.deepEqual(await server.directory.sync(), { people: 7, revoked: [] }); // all pages, minus the service account
+  assert.deepEqual(await server.directory.sync(), { people: 7, revoked: [], nested: false }); // all pages, minus the service account
   const bibby = await signIn(claims('u-1', 'Bibby'));
   assert.equal((await bibby.call('GET', '/api/state')).body.features.directory, true);
   let dir = (await bibby.call('GET', '/api/directory')).body;
@@ -740,7 +740,8 @@ test('authentik directory: share with people before they sign in, and end access
   assert.equal(dir.people.find((p) => p.name === 'Sam').avatar.shirt, 3);
 
   // Sam is deactivated, Pat leaves the group, Lee is new and Bibby is untouched
-  const token = (await sam.call('POST', '/api/me/token')).body.token;
+  const token = (await sam.call('POST', '/api/me/token', {})).body.token;
+  assert.match(token, /^gb_/);
   idp.people[1].is_active = false;
   idp.people[2].groups = ['users'];
   const out = await server.directory.sync();
@@ -773,4 +774,94 @@ test('authentik directory: share with people before they sign in, and end access
   idp.people = [];
   await assert.rejects(server.directory.sync(), /no people/);
   assert.equal((await bibby.call('GET', '/api/state')).status, 200);
+});
+
+// An app wired to a stand-in provider, plus a signIn(person) that returns a signed-in client.
+async function ssoApp(t, env = {}) {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { quiet: true, ...configFromEnv({
+    BASE_URL: appBase, OIDC_ISSUER: idp.base + '/application/o/garageboy/', OIDC_CLIENT_ID: 'gb', OIDC_CLIENT_SECRET: 'shh', ...env,
+  }) });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (person) => {
+    const u = client(appBase);
+    idp.person = person;
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    const done = await u.call('GET', b.location);
+    return { ...u, done, status: async () => (await u.call('GET', '/api/state')).status };
+  };
+  return { idp, appBase, server, signIn };
+}
+
+test('back-channel logout: the provider ends the session it names and nothing else', async (t) => {
+  const { idp, appBase, signIn } = await ssoApp(t);
+  const post = (token) => fetch(appBase + '/auth/backchannel-logout', { method: 'POST', body: new URLSearchParams(token === undefined ? {} : { logout_token: token }) });
+  const logout = async (claims) => (await post(idp.logoutToken('gb', claims))).status;
+  const me = { sub: 'u-1', email: 'a@example.com', name: 'A' };
+  const phone = await signIn({ ...me, sid: 's-phone' }), laptop = await signIn({ ...me, sid: 's-laptop' }), old = await signIn(me);
+  const other = await signIn({ sub: 'u-2', email: 'b@example.com', name: 'B', sid: 's-b' });
+  const api = (await laptop.call('POST', '/api/me/token', {})).body.token;
+
+  // refused, and nobody is signed out
+  const good = idp.logoutToken('gb', { sub: 'u-1' });
+  const none = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const bad = {
+    missing: undefined, garbage: 'x.y.z', tampered: good.slice(0, -4) + (good.endsWith('AAAA') ? 'BBBB' : 'AAAA'),
+    unsigned: none({ alg: 'none' }) + '.' + good.split('.')[1] + '.',
+    'other client': idp.logoutToken('someone-else', { sub: 'u-1' }), 'other issuer': idp.logoutToken('gb', { sub: 'u-1', iss: 'https://evil.example/' }),
+    expired: idp.logoutToken('gb', { sub: 'u-1', exp: 1000 }), 'no expiry': idp.logoutToken('gb', { sub: 'u-1', exp: undefined }),
+    'no event': idp.logoutToken('gb', { sub: 'u-1', events: undefined }), nonce: idp.logoutToken('gb', { sub: 'u-1', nonce: 'n' }),
+    nobody: idp.logoutToken('gb', {}), 'other type': idp.logoutToken('gb', { sub: 'u-1' }, { typ: 'at+jwt' }), huge: 'x'.repeat(70000),
+  };
+  for (const [name, token] of Object.entries(bad)) assert.equal((await post(token)).status, 400, name);
+  assert.equal((await fetch(appBase + '/auth/backchannel-logout')).status, 404); // POST only
+  for (const c of [phone, laptop, old, other]) assert.equal(await c.status(), 200);
+
+  // someone else's session id with my subject does nothing to them
+  assert.equal(await logout({ sub: 'u-9', sid: 's-b' }), 200);
+  assert.equal(await other.status(), 200);
+  // one session: that one goes, and so does the one whose provider session is unknown
+  assert.equal(await logout({ sub: 'u-1', sid: 's-phone' }), 200);
+  assert.deepEqual([await phone.status(), await old.status(), await laptop.status(), await other.status()], [401, 401, 200, 200]);
+  // the whole person
+  const again = await signIn({ ...me, sid: 's-3' });
+  assert.equal(await logout({ sub: 'u-1' }), 200);
+  assert.deepEqual([await laptop.status(), await again.status(), await other.status()], [401, 401, 200]);
+  // a session id alone is enough
+  assert.equal(await logout({ sid: 's-b' }), 200);
+  assert.equal(await other.status(), 401);
+  // signing out is not losing access: the dashboard token still works
+  assert.equal((await fetch(appBase + '/api/summary', { headers: { Authorization: 'Bearer ' + api } })).status, 200);
+});
+
+test('nested groups: the claim can be chosen, and the directory follows parents', async (t) => {
+  const { idp, server, signIn } = await ssoApp(t, { OIDC_ALLOWED_GROUP: 'garage', OIDC_GROUPS_CLAIM: 'all_groups', AUTHENTIK_TOKEN: 'dir-token' });
+  const person = (uid, name, group) => ({ uid, username: name, name, email: name + '@example.com', groups: [group] });
+  idp.people = [person('u-1', 'direct', 'garage'), person('u-2', 'child', 'family'), person('u-3', 'grandchild', 'kids'), person('u-4', 'outsider', 'users'), person('u-5', 'above', 'everyone')];
+  // kids > family > garage > everyone, and a loop back to family that must not hang
+  idp.groups = [
+    { pk: 'pk-kids', name: 'kids', parents: ['pk-users', 'pk-family'] }, { pk: 'pk-family', name: 'family', parents: ['pk-garage', 'pk-kids'] },
+    { pk: 'pk-garage', name: 'garage', parents: ['pk-everyone'] }, { pk: 'pk-everyone', name: 'everyone', parents: [] }, { pk: 'pk-users', name: 'users', parents: [] },
+  ];
+  const claims = (uid, name, all) => ({ sub: uid, name, email: name + '@example.com', groups: ['x'], all_groups: all });
+  assert.equal((await signIn({ ...claims('u-4', 'outsider', ['users']), groups: ['garage'] })).done.status, 403); // only the chosen claim counts
+  const direct = await signIn(claims('u-1', 'direct', ['garage'])), grandchild = await signIn(claims('u-3', 'grandchild', ['kids', 'family', 'garage']));
+  assert.equal(grandchild.done.status, 302);
+  assert.deepEqual(await server.directory.sync(), { people: 5, revoked: [], nested: true });
+  assert.equal(await grandchild.status(), 200);
+  assert.deepEqual((await direct.call('GET', '/api/directory')).body.people.map((p) => p.name), ['child', 'grandchild']);
+
+  // the older API: one parent per group
+  idp.groups = idp.groups.map(({ parents, ...g }) => ({ ...g, parent: { 'pk-kids': 'pk-family', 'pk-family': 'pk-garage', 'pk-garage': 'pk-everyone' }[g.pk] || null }));
+  assert.deepEqual((await server.directory.sync()).revoked, []);
+  // moving the nested group out ends access for the people in it
+  idp.groups.find((g) => g.name === 'family').parent = null;
+  assert.deepEqual((await server.directory.sync()).revoked, ['grandchild@example.com']);
+  assert.deepEqual([await direct.status(), await grandchild.status()], [200, 401]);
 });
