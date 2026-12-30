@@ -472,7 +472,7 @@ window.Sprites = (() => {
     decorate(r, env, frame, { lights: [2, 0, 160], prop: [110, 38], bunting: [0, 160], pot: [127, 17], ghost: [46, 10], web: true, hearts: [90, 26], sky: 36 });
     if (showCar && env.event === 'xmas' && env.day >= 20 && o.style !== 'moto') r(65, (o.style === 'rv' ? 23 : 29) + (o.style === 'rv' ? 16 : 10), 2, 2, '#f83030'); // a red nose for the sleigh
     r(74, 51, 14, 2, STEEL);
-    gusAt(ctx, r, 34, frame, mood, env);
+    gusAt(ctx, r, 34, frame, mood, env, o);
   }
 
   // Seasonal touches, placed by each scene.
@@ -550,9 +550,16 @@ window.Sprites = (() => {
     if (frame % 2) { r(x, y - 2, 1, 5, '#f8f8f0'); r(x - 2, y, 5, 1, '#f8f8f0'); } else r(x, y, 1, 1, '#f8f8f0');
   }
 
-  function gusAt(ctx, r, top, frame, mood, env) {
+  function gusAt(ctx, r, top, frame, mood, env, o = {}) {
     const gy = top + (frame % 2), pal = outfit(env);
-    grid(ctx, mood === 'great' && frame % 8 < 4 ? GUS_WAVE : GUS_BODY, 75, gy, pal);
+    // With a player in the scene the two of them high-five: when everything is in the green, and right after a job is logged.
+    const wave = o.cheer ? frame % 4 < 2 : mood === 'great' && frame % 8 < 4;
+    if (o.player) {
+      r(87, top + 17, 14, 2, o.shadow || STEEL);
+      playerBody(ctx, o.player, 88, top + ((frame + 1) % 2), wave);
+      if (wave && o.cheer) { r(87, top + 1, 1, 1, '#f8f8f0'); r(85, top - 1, 1, 1, LAMP); r(89, top - 1, 1, 1, LAMP); r(87, top - 3, 1, 1, '#f8f8f0'); }
+    }
+    grid(ctx, wave ? GUS_WAVE : GUS_BODY, 75, gy, pal);
     if (pal.pom) r(82, gy - 1, 2, 2, pal.pom);
     if (pal.ears) { r(78, gy - 3, 2, 4, '#f8f8f0'); r(82, gy - 3, 2, 4, '#f8f8f0'); r(78, gy - 2, 1, 2, '#f868b0'); r(83, gy - 2, 1, 2, '#f868b0'); }
     if (mood === 'bad') { r(80, gy - 9, 2, 5, '#d83030'); r(80, gy - 3, 2, 2, '#d83030'); } // "!"
@@ -580,7 +587,7 @@ window.Sprites = (() => {
     r(124, 30, 1, 6, '#704028'); r(124, 28, 1, 2, '#202040'); if (env.ph !== 'day') r(123, 27, 3, 2, LAMP); // dock light
     decorate(r, env, frame, { lights: [34, 66, 160], prop: [127, 36], fireworks: [[30, 10], [84, 8], [112, 12]], ghost: [50, 4], hearts: [90, 11], sky: 30 });
     if (mood === 'great') sparkle(r, frame, [[48, 10], [20, 18]]);
-    gusAt(ctx, r, 19, frame, mood, env);
+    gusAt(ctx, r, 19, frame, mood, env, { ...o, shadow: '#a07040' });
   }
 
   function trail(ctx, r, o, env) {
@@ -608,8 +615,110 @@ window.Sprites = (() => {
     decorate(r, env, frame, { prop: [113, 38], snowman: true, fireworks: [[24, 12], [100, 6], [140, 4]], ghost: [46, 8], hearts: [90, 26], sky: 30 });
     if (env.season === 'spring' && !env.event) for (const x of [6, 50, 92, 118]) { r(x, 36, 1, 2, '#38a058'); r(x - 1, 35, 3, 1, x % 4 ? '#f868b0' : '#f8e060'); }
     r(74, 51, 14, 2, '#a07040');
-    gusAt(ctx, r, 34, frame, mood, env);
+    gusAt(ctx, r, 34, frame, mood, env, { ...o, shadow: '#a07040' });
   }
+
+
+  // ---- player sprites: put together from the parts picked in the character creator ----
+  const P_SKIN = [['#f8dcc0', '#e0b890'], ['#f8c898', '#e0a070'], ['#d8a070', '#b07848'], ['#a86840', '#804828'], ['#704028', '#502818']];
+  const P_HAIRC = [['#704028', '#502818'], ['#383850', '#202030'], ['#e8c050', '#b08828'], ['#c85028', '#903018'], ['#b8c0c8', '#808898'], ['#f868b0', '#b04078'], ['#3868d0', '#203c90']];
+  const P_SHIRT = [['#d83838', '#982028'], ['#3868d0', '#203c90'], ['#38a058', '#206038'], ['#e0b030', '#a07818'], ['#9058c8', '#603890'], ['#f0f0e8', '#b0b8c0'], ['#505868', '#303040'], ['#e87830', '#a84818']];
+  const P_NAMES = {
+    skin: ['TONE 1', 'TONE 2', 'TONE 3', 'TONE 4', 'TONE 5'],
+    hair: ['BUZZ', 'SHORT', 'LONG', 'MOHAWK', 'CURLY', 'BUN', 'BALD'],
+    hair_color: ['BROWN', 'BLACK', 'BLONDE', 'RED', 'GREY', 'PINK', 'BLUE'],
+    shirt: ['RED', 'BLUE', 'GREEN', 'GOLD', 'PURPLE', 'WHITE', 'BLACK', 'ORANGE'],
+    extra: ['NONE', 'GLASSES', 'SHADES', 'CAP', 'BOW'],
+  };
+  const P_FACE = [
+    '................',
+    '.....KKKKKK.....',
+    '...KKSSSSSSKK...',
+    '..KSSSSSSSSSSK..',
+    '..KSSSSSSSSSSK..',
+    '.KSSSSSSSSSSSSK.',
+    '.KSSSSSSSSSSSSK.',
+    '.KSSKKSSSSKKSSK.',
+    '.KsSKWSSSSKWSsK.',
+    '..KSSSSssSSSSK..',
+    '..KSSKSSSSKSSK..',
+    '..KSSSKKKKSSSK..',
+    '...KSSSSSSSSK...',
+    '..KKKSSSSSSKKK..',
+    '.KTTtKKKKKKtTTK.',
+    '.KTTttttttttTTK.',
+  ];
+  const P_TOP = { 0: '....KKKKKKKK....', 1: '...KHHHHHHHHK...', 2: '..KHHHHHHHHHHK..', 3: '..KHHHhHHHHhHK..', 4: '..KHHSSSSSSHHK..', 5: '.KHSSSSSSSSSSHK.' };
+  const P_HAIR_FACE = [
+    { 2: '...KKHHHHHHKK...', 3: '..KHHHHHHHHHHK..', 4: '..KHSSSSSSSSHK..' }, // buzz
+    P_TOP, // short
+    { ...P_TOP, 5: 'KHHSSSSSSSSSSHHK', 6: 'KHSSSSSSSSSSSSHK', 7: 'KHSSKKSSSSKKSSHK', 8: 'KHsSKWSSSSKWSsHK', 9: 'KHKSSSSssSSSSKHK', 10: 'KHKSSKSSSSKSSKHK', 11: 'KHKSSSKKKKSSSKHK', 12: 'KHHKSSSSSSSSKHHK', 13: '.KKKKSSSSSSKKKK.' }, // long
+    { 0: '......KKKK......', 1: '.....KHHHHK.....', 2: '...KKKHHHHKKK...', 3: '..KSSSHhhHSSSK..' }, // mohawk
+    { 0: '...KKKKKKKKKK...', 1: '..KHHhHHHhHHHK..', 2: '.KHHHHhHHHHHhHK.', 3: '.KHhHHHHHhHHHHK.', 4: '.KHHHSSSSSSHHHK.', 5: '.KHSSSSSSSSSSHK.', 6: '.KHSSSSSSSSSSHK.' }, // curly
+    { ...P_TOP, 0: '.....KHHHHK.....', 1: '...KKHHHHHHKK...' }, // bun
+    {}, // bald
+  ];
+  const P_CAP_FACE = { 0: '....KKKKKKKK....', 1: '...KEEEEEEEEK...', 2: '..KEEEWWWWEEEK..', 3: '..KEEEEEEEEEEK..', 4: '.KKeeeeeeeeeeKK.', 5: '.KKKKKKKKKKKKKK.' };
+
+  const P_BODY = [
+    '...KKKKKK...',
+    '..KSSSSSSK..',
+    '..KSSSSSSK..',
+    '..KSKSSKSK..',
+    '..KSSSSSSK..',
+    '..KSSKKSSK..',
+    '...KSSSSK...',
+    '.KKTTTTTTKK.',
+    'KSKTTTTTTKSK',
+    'KSKTTTTTTKSK',
+    'KSKttttttKSK',
+    '.K.KPPPPK.K.',
+    '..KPPPPPPK..',
+    '..KPPKKPPK..',
+    '..KPK..KPK..',
+    '..KPK..KPK..',
+    '.KKKK..KKKK.',
+  ];
+  const P_HAIR_BODY = [
+    { 1: '..KHHHHHHK..' },
+    { 1: '..KHHHHHHK..', 2: '..KHHHHHHK..' },
+    { 1: '..KHHHHHHK..', 2: '.KHHHHHHHHK.', 3: '.KHSKSSKSHK.', 4: '.KHSSSSSSHK.', 5: '.KHSSKKSSHK.', 6: '.KHKSSSSKHK.' },
+    { 0: '....KHHK....', 1: '..KKKHHKKK..', 2: '..KSSHHSSK..' },
+    { 0: '..KKKKKKKK..', 1: '.KHHHHHHHHK.', 2: '.KHHHHHHHHK.', 3: '.KHSKSSKSHK.' },
+    { 0: '....KHHK....', 1: '..KHHHHHHK..', 2: '..KHHHHHHK..' },
+    {},
+  ];
+  // Left arm up, toward Gus: a high five when he waves back.
+  const P_WAVE = { 4: 'KKKSSSSSSK..', 5: 'KSKSSKKSSK..', 6: 'KSKKSSSSK...', 7: '.KTTTTTTTKK.', 8: '..KTTTTTTKSK', 9: '..KTTTTTTKSK', 10: '..KttttttKSK', 11: '...KPPPPK.K.' };
+
+  function playerPal(a) {
+    const sk = P_SKIN[a.skin] || P_SKIN[1], hc = P_HAIRC[a.hair_color] || P_HAIRC[0], sh = P_SHIRT[a.shirt] || P_SHIRT[0];
+    return { K: '#202040', W: '#f8f8f0', S: sk[0], s: sk[1], H: hc[0], h: hc[1], T: sh[0], t: sh[1], E: sh[0], e: sh[1], P: '#505868' };
+  }
+  /** 16 x 16 portrait of a player. `a` is { skin, hair, hair_color, shirt, extra }. */
+  function playerFace(ctx, a, blink) {
+    const pal = playerPal(a), r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
+    let rows = withRows(P_FACE, P_HAIR_FACE[a.hair] || {});
+    if (a.extra === 3) rows = withRows(rows, P_CAP_FACE);
+    ctx.clearRect(0, 0, 16, 16);
+    grid(ctx, rows, 0, 0, pal);
+    if (blink) { r(4, 7, 2, 1, pal.S); r(10, 7, 2, 1, pal.S); r(4, 8, 2, 1, pal.K); r(10, 8, 2, 1, pal.K); }
+    if (a.extra === 1) { for (const x of [3, 9]) { r(x, 6, 4, 1, pal.K); r(x, 9, 4, 1, pal.K); r(x, 7, 1, 2, pal.K); r(x + 3, 7, 1, 2, pal.K); } r(7, 7, 2, 1, pal.K); }
+    if (a.extra === 2) { r(3, 7, 4, 2, pal.K); r(9, 7, 4, 2, pal.K); r(2, 7, 12, 1, pal.K); r(4, 7, 1, 1, '#8890a0'); r(10, 7, 1, 1, '#8890a0'); }
+    if (a.extra === 4) { r(9, 0, 2, 3, pal.E); r(12, 0, 2, 3, pal.E); r(11, 1, 1, 1, pal.e); }
+  }
+  /** 12 x 17 standing figure for the scenes. */
+  function playerBody(ctx, a, x, y, wave) {
+    const pal = playerPal(a), r = (px, py, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x + px, y + py, w, h); };
+    let rows = withRows(P_BODY, P_HAIR_BODY[a.hair] || {});
+    if (a.extra === 3) rows = withRows(rows, { 0: '...KKKKKK...', 1: '..KEEEEEEK..', 2: '.KKKKKKKKKK.' });
+    if (wave) rows = withRows(rows, P_WAVE);
+    grid(ctx, rows, x, y, pal);
+    if (a.extra === 1) r(3, 3, 6, 1, '#404858');
+    if (a.extra === 2) r(3, 3, 6, 1, pal.K);
+    if (a.extra === 4) { r(7, 0, 1, 2, pal.E); r(9, 0, 1, 2, pal.E); r(8, 0, 1, 1, pal.e); }
+  }
+  const randomLook = () => Object.fromEntries(Object.entries(P_NAMES).map(([k, v]) => [k, Math.floor(Math.random() * v.length)]));
 
   /** frame: idle | talk | blink. mood: idle | happy | worried | think. */
   function face(ctx, frame, mood, envOpts) {
@@ -619,5 +728,5 @@ window.Sprites = (() => {
     if (pal.pom) { ctx.fillStyle = pal.pom; ctx.fillRect(12, 0, 3, 3); }
   }
 
-  return { scene, face, vehicle, thumb, env: envFor, STYLES, PAINT };
+  return { scene, face, vehicle, thumb, env: envFor, STYLES, PAINT, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
 })();

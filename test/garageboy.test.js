@@ -368,7 +368,7 @@ test('OIDC_ALLOWED_GROUP keeps everyone else out', async (t) => {
   const probe = http.createServer();
   const appBase = await listen(probe);
   await new Promise((r) => probe.close(r));
-  const server = createApp(':memory:', { baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', allowedGroup: 'garage' } });
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', allowedGroup: 'garage' } });
   await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
   t.after(() => { server.close(); idp.server.close(); });
   const signIn = async (person) => {
@@ -587,7 +587,7 @@ test('nickname and first name come from the identity provider; your own choice w
   const probe = http.createServer();
   const appBase = await listen(probe);
   await new Promise((r) => probe.close(r));
-  const server = createApp(':memory:', { baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
   await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
   t.after(() => { server.close(); idp.server.close(); });
   const signIn = async (person) => {
@@ -622,4 +622,155 @@ test('nickname and first name come from the identity provider; your own choice w
   // styles are checked against the vehicle type
   await ryan.call('PUT', `/api/vehicles/${car.id}`, { name: 'RAV4', style: 'pontoon' });
   assert.equal((await ryan.call('GET', '/api/state')).body.vehicles[0].style, 'suv');
+});
+
+test('daily backups, pruning, and a snapshot before a schema upgrade', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-data-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const dbFile = path.join(dir, 'garageboy.db'), backups = path.join(dir, 'backups');
+  const close = (srv) => new Promise((r) => srv.close(r));
+
+  let server = createApp(dbFile, { backupKeep: 2 });
+  const base = await listen(server);
+  const { call } = client(base);
+  await call('POST', '/api/vehicles', { name: 'KEEPER', odometer: 1234 });
+  assert.equal((await call('GET', '/healthz')).status, 200);
+  assert.equal(fs.existsSync(backups), false); // a brand-new database is not "upgraded"
+
+  // old snapshots get pruned, today's is written once
+  for (const d of ['2020-01-01', '2020-01-02', '2020-01-03']) fs.mkdirSync(backups, { recursive: true }), fs.writeFileSync(path.join(backups, `garageboy-${d}.db`), 'old');
+  fs.writeFileSync(path.join(backups, 'notes.txt'), 'mine');
+  const file = server.backup();
+  assert.equal(path.basename(file), `garageboy-${due.today()}.db`);
+  assert.equal(server.backup(), null);
+  assert.deepEqual(fs.readdirSync(backups).sort(), ['garageboy-2020-01-03.db', path.basename(file), 'notes.txt'].sort());
+
+  // the snapshot is a complete, readable database
+  const copy = new DatabaseSync(file);
+  assert.equal(copy.prepare('SELECT name FROM vehicles').get().name, 'KEEPER');
+  assert.equal(copy.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  copy.close();
+  await close(server);
+
+  // wind the schema back one version; opening it again snapshots first, then upgrades
+  const raw = new DatabaseSync(dbFile);
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; PRAGMA user_version = 4;');
+  raw.close();
+  server = createApp(dbFile, { backupKeep: 0 });
+  const base2 = await listen(server);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v5.db')), true);
+  assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
+  assert.equal(server.backup(), null); // turned off
+  await close(server);
+});
+
+test('player sprites: saved per person and shown to the people you share with', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  assert.equal((await call('GET', '/api/state')).body.me.avatar, null);
+  const look = { skin: 2, hair: 3, hair_color: 6, shirt: 7, extra: 4 };
+  assert.deepEqual((await call('PUT', '/api/me/avatar', look)).body, { avatar: look });
+  assert.equal((await call('PUT', '/api/me/avatar', { ...look, hair: 7 })).status, 400);
+  assert.equal((await call('PUT', '/api/me/avatar', { skin: 1 })).status, 400);
+  await call('POST', '/api/vehicles', { name: 'RAV4', odometer: 10 });
+  const { body: st } = await call('GET', '/api/state');
+  assert.deepEqual(st.me.avatar, look);
+  assert.deepEqual(st.vehicles[0].members[0].avatar, look);
+  await call('POST', `/api/vehicles/${st.vehicles[0].id}/logs`, { odometer: 20, title: 'OIL' });
+  assert.equal((await call('GET', '/api/state')).body.vehicles[0].logs[0].by_id, st.me.id);
+  assert.equal((await call('GET', '/api/directory')).body.enabled, false);
+});
+
+test('authentik directory: share with people before they sign in, and end access when they leave', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const person = (uid, name, extra = {}) => ({ uid, username: name.toLowerCase(), name, email: `${name.toLowerCase()}@example.com`, groups: ['garage'], ...extra });
+  idp.people = [
+    person('u-1', 'Bibby'), person('u-2', 'Sam'), person('u-3', 'Pat'), person('u-4', 'Noemail', { email: '' }),
+    person('u-5', 'Outsider', { groups: ['users'] }), person('u-6', 'Gone', { is_active: false }),
+    person('u-7', 'Robot', { type: 'service_account' }), person('u-8', 'Lee'),
+  ];
+  const cfg = () => configFromEnv({
+    BASE_URL: appBase, OIDC_ISSUER: idp.base + '/application/o/garageboy/', OIDC_CLIENT_ID: 'gb', OIDC_CLIENT_SECRET: 'shh',
+    OIDC_ALLOWED_GROUP: 'garage', AUTHENTIK_TOKEN: 'dir-token',
+  });
+  assert.equal(cfg().directory.url, idp.base); // defaults to the issuer's host
+  assert.throws(() => configFromEnv({ AUTHENTIK_TOKEN: 'x' }), /OIDC_ISSUER/);
+  const server = createApp(':memory:', { ...cfg(), quiet: true });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (p) => {
+    const u = client(appBase);
+    idp.person = p;
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    return { ...u, done: await u.call('GET', b.location) };
+  };
+  const claims = (uid, name) => ({ sub: uid, name, email: `${name.toLowerCase()}@example.com`, groups: ['garage'] });
+
+  assert.deepEqual(await server.directory.sync(), { people: 7, revoked: [] }); // all pages, minus the service account
+  const bibby = await signIn(claims('u-1', 'Bibby'));
+  assert.equal((await bibby.call('GET', '/api/state')).body.features.directory, true);
+  let dir = (await bibby.call('GET', '/api/directory')).body;
+  assert.deepEqual(dir.people.map((p) => p.name), ['Lee', 'Noemail', 'Pat', 'Sam']); // active, in the group, not me
+  assert.ok(dir.synced_at);
+  assert.equal(dir.people.every((p) => !p.joined), true);
+
+  const { body: car } = await bibby.call('POST', '/api/vehicles', { name: 'RAV4', odometer: 5 });
+  const share = (uid) => bibby.call('POST', `/api/vehicles/${car.id}/share`, { uid });
+  assert.deepEqual((await share('u-2')).body, { status: 'invited' }); // never signed in: waits for them
+  assert.equal((await share('u-4')).status, 400); // nothing to invite them by
+  assert.equal((await share('u-5')).status, 404); // not allowed in
+  assert.equal((await share('nope')).status, 404);
+
+  const sam = await signIn(claims('u-2', 'Sam'));
+  assert.equal((await sam.call('GET', '/api/state')).body.vehicles.length, 1);
+  await sam.call('PUT', '/api/me/avatar', { skin: 0, hair: 1, hair_color: 2, shirt: 3, extra: 0 });
+  const pat = await signIn({ ...claims('other-sub', 'Pat') }); // subject differs from the directory id: matched by email
+  assert.deepEqual((await share('u-3')).body, { status: 'added' });
+  dir = (await bibby.call('GET', '/api/directory')).body;
+  assert.deepEqual(dir.people.filter((p) => p.joined).map((p) => p.name), ['Pat', 'Sam']);
+  assert.equal(dir.people.find((p) => p.name === 'Sam').avatar.shirt, 3);
+
+  // Sam is deactivated, Pat leaves the group, Lee is new and Bibby is untouched
+  const token = (await sam.call('POST', '/api/me/token')).body.token;
+  idp.people[1].is_active = false;
+  idp.people[2].groups = ['users'];
+  const out = await server.directory.sync();
+  assert.deepEqual(out.revoked.sort(), ['pat@example.com', 'sam@example.com']);
+  assert.equal((await sam.call('GET', '/api/state')).status, 401);
+  assert.equal((await pat.call('GET', '/api/state')).status, 401);
+  assert.equal((await fetch(appBase + '/api/summary', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
+  assert.equal((await bibby.call('GET', '/api/state')).status, 200);
+  assert.deepEqual((await bibby.call('GET', '/api/directory')).body.people.map((p) => p.name), ['Lee', 'Noemail']);
+
+  // an account deleted from the directory after it was linked loses access too
+  const lee = await signIn(claims('u-8', 'Lee'));
+  idp.people.pop();
+  assert.deepEqual((await server.directory.sync()).revoked, ['lee@example.com']);
+  assert.equal((await lee.call('GET', '/api/state')).status, 401);
+
+  // a failed read changes nothing and is reported; a refresh is rate limited
+  idp.apiToken = 'rotated';
+  await assert.rejects(server.directory.sync(), /AUTHENTIK_TOKEN/);
+  assert.equal((await bibby.call('GET', '/api/state')).status, 200);
+  dir = (await bibby.call('GET', '/api/directory')).body;
+  assert.match(dir.error, /AUTHENTIK_TOKEN/);
+  assert.equal(dir.people.length, 1);
+  assert.equal(JSON.stringify(dir).includes('dir-token'), false);
+  idp.apiToken = 'dir-token';
+  const before = idp.apiCalls;
+  assert.equal((await bibby.call('POST', '/api/directory/sync', {})).status, 200);
+  assert.equal((await bibby.call('POST', '/api/directory/sync', {})).status, 200);
+  assert.equal(idp.apiCalls - before, 3); // one read of three pages, not two
+  idp.people = [];
+  await assert.rejects(server.directory.sync(), /no people/);
+  assert.equal((await bibby.call('GET', '/api/state')).status, 200);
 });

@@ -39,6 +39,14 @@
   const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
   const NOUN = { car: 'car', boat: 'boat', offroad: 'machine' };
 
+  // A person's sprite face, or their initial until they have made one.
+  function faceOf(avatar, name) {
+    if (!avatar) return h('span', { class: 'face none', 'aria-hidden': 'true', text: (String(name || '?').trim()[0] || '?').toUpperCase() });
+    const c = h('canvas', { class: 'face', width: 16, height: 16, 'aria-hidden': 'true' });
+    Sprites.player.face(c.getContext('2d'), avatar);
+    return c;
+  }
+
   // ---------- sound ----------
   const snd = {
     on: LS.get('sound', true),
@@ -298,6 +306,10 @@
   // Decides what Gus says. Questions only come up on the home screen.
   function gusBrain() {
     if (gus.lock) return;
+    if (S.view === 'look') {
+      const text = S.lookLine || G.pick(S.state.me.avatar ? G.LOOK.again : G.LOOK.intro, S.state.today);
+      return say({ key: 'look:' + text, text, face: 'happy' });
+    }
     const v = vehicle();
     if (!v) {
       if (S.view === 'options') return say({ key: 'view:options', text: 'Settings, backups and DLC packs live here.' });
@@ -446,7 +458,8 @@
     const v = vehicle(), st = S.state;
     const box = $('#stats');
     $('#hud').classList.toggle('compact', S.view !== 'home');
-    if (!v) { box.replaceChildren(h('div', { class: 'hud-name', text: 'GARAGE EMPTY' })); return; }
+    const meBtn = h('button', { type: 'button', class: 'face-btn', 'aria-label': 'Change your look', title: 'Change your look', onclick: () => go('look') }, faceOf(st.me.avatar, st.me.name));
+    if (!v) { box.replaceChildren(h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: 'GARAGE EMPTY' }), meBtn)); return; }
     const u = unitOf(v);
     const sub = [v.year, v.make, v.model, v.trim].filter(Boolean).join(' ');
     const all = st.vehicles;
@@ -457,7 +470,7 @@
         h('button', { type: 'button', class: 'btn mini', text: '>', 'aria-label': 'Next vehicle', onclick: step(1) }))
       : null;
     box.replaceChildren(...[
-      h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` })),
+      h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` }), meBtn),
       sub && sub.toUpperCase() !== v.name.toUpperCase() || ownerFirst(v) ? h('div', { class: 'hud-sub', text: [ownerFirst(v) ? `${ownerFirst(v)}'S` : '', sub].filter(Boolean).join(' ') }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'XP' }), bar((st.xp - st.level_xp) / (st.next_level_xp - st.level_xp), 'xp'), h('span', { class: 'num', text: `${st.xp}/${st.next_level_xp}` })),
@@ -474,6 +487,7 @@
       color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v, hp: v?.hp,
       level: st?.level, trophies: st ? st.trophies.filter((t) => t.earned).length : 0,
       music: LS.get('music', false), cat: !!st && G.pick([1, 0, 0], 'cat' + st.today) === 1,
+      player: S.view === 'look' && S.look ? S.look : st?.me.avatar, cheer: S.cheer > frame,
     });
     Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle', gus.face, { type: v?.type, showCar: !!v });
   }
@@ -510,7 +524,81 @@
     return f.length ? Math.max(...f) : 0;
   }
 
+  // People from the authentik directory who can be added to a vehicle with one tap.
+  function loadDirectory(refresh) {
+    S.dirBusy = true;
+    return api(refresh ? 'POST' : 'GET', refresh ? '/api/directory/sync' : '/api/directory', refresh ? {} : undefined)
+      .then((d) => { S.dir = { ...(S.dir || {}), ...d, error: refresh ? null : d.error }; })
+      .catch((e) => { S.dir = { ...(S.dir || { people: [] }), error: e.message }; })
+      .finally(() => { S.dirBusy = false; if (S.view === 'vehicle-form') render(); });
+  }
+  function directoryPicker(x) {
+    if (!S.state.features.directory) return null;
+    if (!S.dir) { if (!S.dirBusy) loadDirectory(false); return h('p', { class: 'hint', text: 'LOADING PEOPLE...' }); }
+    const people = S.dir.people.filter((p) => !x.members.some((m) => m.id === p.id) && !(p.email && x.invites.includes(p.email)));
+    const add = async (p) => {
+      const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { uid: p.uid }));
+      if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${p.name.toUpperCase()}` : `${p.name.toUpperCase()} WILL GET IT WHEN THEY FIRST SIGN IN`); }
+    };
+    const when = S.dir.synced_at ? new Date(S.dir.synced_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() : 'NEVER';
+    return h('div', {},
+      h('h3', { text: 'ADD SOMEONE' }),
+      people.length
+        ? h('ul', { class: 'rows' }, people.map((p) => h('li', {},
+          h('span', {}, faceOf(p.avatar, p.name), p.name.toUpperCase()),
+          h('span', { class: 'hint', text: p.joined ? '' : 'NOT SIGNED IN YET' }),
+          h('button', { type: 'button', class: 'btn mini', text: 'ADD', 'aria-label': `Share with ${p.name}`, onclick: () => add(p) }))))
+        : h('p', { class: 'hint', text: S.dir.people.length ? 'EVERYONE IN THE DIRECTORY ALREADY HAS THIS ONE.' : 'NOBODY ELSE IN THE DIRECTORY YET.' }),
+      S.dir.error ? h('p', { class: 'hint', text: 'DIRECTORY PROBLEM: ' + S.dir.error.toUpperCase() }) : null,
+      h('div', { class: 'opt-row' }, h('span', { class: 'hint', text: `FROM YOUR SIGN-IN DIRECTORY. LAST READ ${when}` }),
+        h('button', { type: 'button', class: 'btn mini', text: S.dirBusy ? '...' : 'REFRESH', disabled: S.dirBusy, onclick: () => { loadDirectory(true); render(); } })),
+      h('p', { class: 'hint', text: 'OR BY EMAIL:' }),
+    );
+  }
+
   const views = {
+    // The character creator. Shown once to a new player, and from OPTIONS after that.
+    look() {
+      const st = S.state, first = !st.me.avatar, N = Sprites.player.NAMES;
+      const a = S.look = S.look || { ...(st.me.avatar || Sprites.player.random()) };
+      const LABEL = { skin: 'SKIN', hair: 'HAIR', hair_color: 'HAIR COLOR', shirt: 'SHIRT', extra: 'EXTRA' };
+      const big = h('canvas', { class: 'look-face', width: 16, height: 16, role: 'img', 'aria-label': 'Your mechanic' });
+      const body = h('canvas', { class: 'look-body', width: 12, height: 17, 'aria-hidden': 'true' });
+      const paint = () => {
+        Sprites.player.face(big.getContext('2d'), a);
+        const bc = body.getContext('2d');
+        bc.clearRect(0, 0, 12, 17);
+        Sprites.player.body(bc, a, 0, 0, false);
+        drawScene();
+      };
+      const react = (k) => { S.lookLine = k === 'hair' || k === 'extra' ? G.LOOK[k][a[k]] : G.pick(G.LOOK[k], k + a[k]); gusBrain(); };
+      const vals = {};
+      const rows = Object.keys(N).map((k) => {
+        vals[k] = h('span', { class: 'look-val', 'aria-live': 'polite', text: N[k][a[k]] });
+        const step = (d) => () => { a[k] = (a[k] + d + N[k].length) % N[k].length; vals[k].textContent = N[k][a[k]]; paint(); react(k); };
+        return h('div', { class: 'opt-row' }, h('span', { text: LABEL[k] }), h('span', { class: 'stepper' },
+          h('button', { type: 'button', class: 'btn mini', text: '<', 'aria-label': `Previous ${LABEL[k].toLowerCase()}`, onclick: step(-1) }), vals[k],
+          h('button', { type: 'button', class: 'btn mini', text: '>', 'aria-label': `Next ${LABEL[k].toLowerCase()}`, onclick: step(1) })));
+      });
+      const leave = () => { S.look = null; S.lookLine = null; try { sessionStorage.setItem('gb.lookLater', '1'); } catch { /* ignore */ } go('home'); };
+      const save = async () => {
+        if (!(await act(() => api('PUT', '/api/me/avatar', a)))) return;
+        S.look = null; S.lookLine = null;
+        S.cheer = frame + 24;
+        snd.fanfare();
+        go('home');
+        remark(st.me.call_me ? G.line(G.LOOK.done, 'look' + frame, { name: st.me.call_me }) : G.pick(G.LOOK.doneAnon, 'look' + frame));
+      };
+      paint();
+      return h('div', {},
+        h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: first ? 'MAKE YOUR MECHANIC' : 'YOUR LOOK' }),
+          h('button', { type: 'button', class: 'btn back', text: first ? 'LATER' : '< BACK', onclick: leave })),
+        h('div', { class: 'look-preview' }, big, body), ...rows,
+        h('div', { class: 'form-actions' },
+          h('button', { type: 'button', class: 'btn', text: 'SURPRISE ME', onclick: () => { Object.assign(a, Sprites.player.random()); for (const k of Object.keys(N)) vals[k].textContent = N[k][a[k]]; paint(); react('hair'); } }),
+          h('button', { type: 'button', class: 'btn primary', text: first ? "THAT'S ME" : 'SAVE', onclick: save })),
+      );
+    },
     home() {
       const v = vehicle();
       const item = (label, view, badge) => h('button', { type: 'button', class: 'menu-item', onclick: () => go(view) }, h('span', { text: label }), badge ? h('span', { class: 'badge bad', text: badge }) : null);
@@ -596,6 +684,7 @@
         snd.fanfare();
         gus.key = null;
         const nv = vehicle(), done = nv.schedule.filter((x) => (d.item_ids || []).includes(x.id));
+        S.cheer = frame + 24; // high five
         const seed = 'log' + ok.id, kinds = done.map((x) => G.kindOf(x.name)).filter((k) => G.PRAISE_KIND[k]);
         const bits = [nv.logs.length === 1 ? G.line(G.PRAISE_FIRST, seed, { name: nv.name }) : G.pick(G.PRAISE, seed)];
         if (kinds.length) bits.push(G.pick(G.PRAISE_KIND[kinds[0]], seed));
@@ -632,7 +721,8 @@
         v.logs.length ? null : h('p', { class: 'empty', text: 'NOTHING LOGGED YET.' }),
         h('ul', { class: 'cards' }, v.logs.map((l) => h('li', { class: 'card' },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: l.title }), l.cost_cents ? h('span', { class: 'cost', text: money(l.cost_cents) }) : null),
-          h('div', { class: 'card-meta', text: `${fdate(l.date)} @ ${mi(l.odometer)} ${u.U}${l.shop ? ' / ' + l.shop.toUpperCase() : ''}${shared && l.by ? ' / BY ' + l.by.toUpperCase() : ''}` }),
+          h('div', { class: 'card-meta' }, `${fdate(l.date)} @ ${mi(l.odometer)} ${u.U}${l.shop ? ' / ' + l.shop.toUpperCase() : ''}${shared && l.by ? ' / BY ' + l.by.toUpperCase() + ' ' : ''}`,
+            shared && l.by ? faceOf(v.members.find((m) => m.id === l.by_id)?.avatar, l.by) : null),
           l.notes ? h('p', { class: 'notes', text: l.notes }) : null,
           l.attachments.length ? h('div', { class: 'thumbs' }, l.attachments.map((a) => {
             const url = `/api/attachments/${a.id}`;
@@ -832,7 +922,7 @@
         email.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
         share = h('div', {}, h('h3', { text: 'SHARED WITH' }),
           h('ul', { class: 'rows' },
-            x.members.map((m) => h('li', {}, h('span', { text: `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}` }),
+            x.members.map((m) => h('li', {}, h('span', {}, faceOf(m.avatar, m.name), `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}`),
               m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : [
                 dangerBtn('MAKE OWNER', async () => {
                   S.view = 'garage';
@@ -843,6 +933,7 @@
             x.invites.map((em) => h('li', {}, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
               dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))))),
           ),
+          directoryPicker(x),
           h('div', { class: 'share-row' }, email, h('button', { type: 'button', class: 'btn primary', text: 'SHARE', onclick: send })),
         );
       }
@@ -946,6 +1037,9 @@
           h('div', { class: 'opt-row' }, h('span', { text: 'BACKUP (JSON)' }), h('a', { class: 'btn', href: '/api/export', download: '', text: 'DOWNLOAD' })),
           h('div', { class: 'opt-row' }, h('span', { text: 'RESTORE BACKUP' }), file, h('label', { class: 'btn', for: 'import-file', text: 'CHOOSE FILE' })),
         ),
+        h('h3', { text: 'YOUR MECHANIC' }),
+        h('div', { class: 'opt-row' }, h('span', {}, faceOf(st.me.avatar, st.me.name), st.me.name.toUpperCase()),
+          h('button', { type: 'button', class: 'btn', text: st.me.avatar ? 'CHANGE LOOK' : 'MAKE ONE', onclick: () => go('look') })),
         h('h3', { text: 'GUS CALLS YOU' }),
         (() => {
           const name = h('input', { type: 'text', value: st.settings.call_me, maxlength: 24, 'aria-label': 'What Gus calls you', placeholder: (st.me.nickname || st.me.first || 'YOUR NAME').toUpperCase(), autocomplete: 'off' });
@@ -989,7 +1083,11 @@
 
   function render() {
     if (!S.state) return;
-    const needsVehicle = !['home', 'vehicle-form', 'options'].includes(S.view);
+    const needsVehicle = !['home', 'vehicle-form', 'options', 'look'].includes(S.view);
+    // A new player makes their sprite first (LATER puts it off until the next visit).
+    let later = false;
+    try { later = sessionStorage.getItem('gb.lookLater') === '1'; } catch { /* ignore */ }
+    if (!S.state.me.avatar && !later && S.view === 'home') S.view = 'look';
     if (needsVehicle && !vehicle()) S.view = 'home';
     renderHud();
     $('#view').replaceChildren((views[S.view] || views.home)());
@@ -1035,7 +1133,7 @@
     const t = $('#title'), btn = $('#start');
     t.hidden = false;
     btn.textContent = S.signedOut ? 'SIGN IN' : 'PRESS START';
-    Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', style: vehicle()?.style, type: vehicle()?.type, frame: 0, mood: 'great', showCar: true, level: S.state?.level });
+    Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', style: vehicle()?.style, type: vehicle()?.type, frame: 0, mood: 'great', showCar: true, level: S.state?.level, player: S.state?.me.avatar });
     $('#tagline').textContent = G.pick(G.TAGLINES, new Date().toDateString());
     btn.focus();
     if (titleBound) return;

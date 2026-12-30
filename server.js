@@ -12,10 +12,12 @@ const { TYPES, scheduleFor, demoVehicle } = require('./lib/templates');
 const { createOidc } = require('./lib/oidc');
 const { HttpError, bad, str, num, dateStr, cents } = require('./lib/validate');
 const { createExtras, MIGRATE_V3 } = require('./lib/extras');
+const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const SESSION_DAYS = 30;
+const SCHEMA_VERSION = 5;
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -124,6 +126,16 @@ const STYLES = {
   offroad: ['atv', 'utv', 'dirtbike'],
 };
 const styleFor = (type, style) => (STYLES[type].includes(style) ? style : STYLES[type][0]);
+// The character creator: how many choices each part of a player's sprite has (see public/sprites.js).
+const AVATAR = { skin: 5, hair: 7, hair_color: 7, shirt: 8, extra: 5 };
+function avatarOf(row) {
+  try {
+    const a = JSON.parse(row.avatar);
+    return a && typeof a === 'object' ? Object.fromEntries(Object.keys(AVATAR).map((k) => [k, Number.isInteger(a[k]) && a[k] >= 0 && a[k] < AVATAR[k] ? a[k] : 0])) : null;
+  } catch {
+    return null;
+  }
+}
 const meterDecimals = (unit) => (unit === 'hr' ? 1 : 0);
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
@@ -144,7 +156,38 @@ function parseCookies(req) {
  */
 function createApp(dbPath, config = {}) {
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA temp_store = MEMORY;'); // no temp files: the container's root is read-only
+
+  // ---- backups: whole-database snapshots next to the database ---------------
+  const backupDir = dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'backups');
+  function snapshot(label) {
+    if (!backupDir) return null;
+    fs.mkdirSync(backupDir, { recursive: true });
+    const file = path.join(backupDir, `garageboy-${label}.db`);
+    fs.rmSync(file, { force: true });
+    db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); // a consistent copy, safe while the app is running
+    return file;
+  }
+  /** One snapshot a day, keeping the newest `backupKeep` (default 14, 0 turns it off). Returns the new file or null. */
+  function dailyBackup() {
+    const keep = config.backupKeep ?? 14;
+    if (!backupDir || keep <= 0) return null;
+    const dated = /^garageboy-\d{4}-\d{2}-\d{2}\.db$/;
+    const name = `garageboy-${due.today()}.db`;
+    const have = fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => dated.test(f)) : [];
+    if (have.includes(name)) return null;
+    const file = snapshot(due.today());
+    for (const old of [...have, name].sort().reverse().slice(keep)) fs.rmSync(path.join(backupDir, old), { force: true });
+    return file;
+  }
+
+  // An existing database gets a snapshot before its schema is changed.
+  const before = db.prepare('PRAGMA user_version').get().user_version;
+  const existing = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vehicles'").get();
+  if (existing && before < SCHEMA_VERSION) {
+    const file = snapshot(`before-v${SCHEMA_VERSION}`);
+    if (file) console.log(`Database upgrade v${before || 1} -> v${SCHEMA_VERSION}. Snapshot of the old one: ${file}`);
+  }
   db.exec(SCHEMA);
   if (db.prepare('PRAGMA user_version').get().user_version < 2) {
     db.exec('BEGIN');
@@ -161,6 +204,11 @@ function createApp(dbPath, config = {}) {
     db.exec(`ALTER TABLE users ADD COLUMN first_name TEXT NOT NULL DEFAULT '';
              ALTER TABLE users ADD COLUMN nickname TEXT NOT NULL DEFAULT '';
              PRAGMA user_version = 4;`);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 5) {
+    db.exec('BEGIN');
+    db.exec(MIGRATE_V5);
     db.exec('COMMIT');
   }
 
@@ -281,11 +329,13 @@ function createApp(dbPath, config = {}) {
     filesDir: config.filesDir || (dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'garageboy-files-')) : path.join(path.dirname(dbPath), 'files')),
   });
 
+  const directory = createDirectory({ q, tx, config, avatarOf });
+
   // ---- state ----------------------------------------------------------------
 
   function vehicleState(v, today) {
     const readings = q('SELECT id, date, miles, log_id, fuel_id FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
-    const logs = q(`SELECT l.id, l.date, l.odometer, l.title, l.cost_cents, l.shop, l.notes, u.name AS by
+    const logs = q(`SELECT l.id, l.date, l.odometer, l.title, l.cost_cents, l.shop, l.notes, u.name AS by, l.user_id AS by_id
                     FROM service_logs l LEFT JOIN users u ON u.id = l.user_id
                     WHERE l.vehicle_id = ? ORDER BY l.date DESC, l.odometer DESC, l.id DESC`).all(v.id);
     const links = q('SELECT i.log_id, i.schedule_item_id FROM service_log_items i JOIN service_logs l ON l.id = i.log_id WHERE l.vehicle_id = ?').all(v.id);
@@ -309,8 +359,8 @@ function createApp(dbPath, config = {}) {
       return { ...item, last, ...due.itemStatus(item, last, odometer, today, v.unit) };
     });
 
-    const members = q(`SELECT u.id, u.name, u.first_name AS first, u.email, m.role FROM vehicle_members m JOIN users u ON u.id = m.user_id
-                       WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id);
+    const members = q(`SELECT u.id, u.name, u.first_name AS first, u.email, u.avatar, m.role FROM vehicle_members m JOIN users u ON u.id = m.user_id
+                       WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id).map((m) => ({ ...m, avatar: avatarOf(m) }));
     return {
       ...v,
       odometer,
@@ -347,11 +397,11 @@ function createApp(dbPath, config = {}) {
     return {
       today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
       // call_me: what Gus says. Your own choice wins, then the provider's nickname, then your first name.
-      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '' },
+      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '', avatar: avatarOf(user) },
       auth: { mode: oidc ? 'oidc' : 'none' },
       settings: settingsOf(user),
       trophies: extras.achievements(user, vehicles),
-      features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user) },
+      features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
   }
@@ -454,6 +504,13 @@ function createApp(dbPath, config = {}) {
   const routes = [
     ['GET', /^\/api\/state$/, (m, b, user) => buildState(user)],
 
+    // Your sprite: one whole number per part.
+    ['PUT', /^\/api\/me\/avatar$/, (m, b, user) => {
+      const a = {};
+      for (const [k, n] of Object.entries(AVATAR)) a[k] = num(b[k], k.replace('_', ' '), { max: n - 1, required: true });
+      q('UPDATE users SET avatar = ? WHERE id = ?').run(JSON.stringify(a), user.id);
+      return { avatar: a };
+    }],
     ['PUT', /^\/api\/me\/settings$/, (m, b, user) => {
       const s = settingsOf(user);
       for (const k of Object.keys(s.dlc)) if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
@@ -519,9 +576,11 @@ function createApp(dbPath, config = {}) {
     ['POST', /^\/api\/vehicles\/(\d+)\/share$/, (m, b, user) => tx(() => {
       if (!oidc) throw bad('sharing needs sign-in (SSO) to be turned on');
       vehicleFor(user, m[1], true);
-      const email = str(b.email, 'email', { max: 200, required: true }).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw bad('that does not look like an email address');
-      const other = q('SELECT id FROM users WHERE email = ?').get(email);
+      // Either someone picked from the directory (uid) or a typed email address.
+      const picked = b.uid != null ? directory.resolve(b.uid) : null;
+      const email = picked ? picked.email : str(b.email, 'email', { max: 200, required: true }).toLowerCase();
+      if (!picked && !/^[^\s@]+@[^\s@]+$/.test(email)) throw bad('that does not look like an email address');
+      const other = picked?.userId ? { id: picked.userId } : q('SELECT id FROM users WHERE email = ?').get(email);
       if (other) {
         q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'member')").run(m[1], other.id);
         return { status: 'added' };
@@ -671,6 +730,7 @@ function createApp(dbPath, config = {}) {
       return { ok: true, vehicles: b.vehicles.length };
     })],
     ...extras.routes,
+    ...directory.routes,
   ];
 
   // ---- http plumbing --------------------------------------------------------
@@ -773,14 +833,17 @@ function createApp(dbPath, config = {}) {
       }
       const group = config.oidc.allowedGroup;
       if (group && !(Array.isArray(claims.groups) && claims.groups.includes(group))) {
+        if (!config.quiet) console.log(`sign-in refused, not in group "${group}": ${claims.email || claims.sub}`);
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
       const user = userFromClaims(claims);
+      directory.link(user);
       const token = crypto.randomBytes(32).toString('base64url');
-      const now = Math.floor(Date.now() / 1000);
+      const now = Math.floor(Date.now() / 1000), life = (config.sessionDays || SESSION_DAYS) * 86400;
       q('DELETE FROM sessions WHERE expires_at <= ?').run(now);
-      q('INSERT INTO sessions (id, user_id, expires_at) VALUES (?,?,?)').run(sha256(token), user.id, now + SESSION_DAYS * 86400);
-      return redirect(res, '/', [cookie('gb_session', token, SESSION_DAYS * 86400), cookie('gb_flow', '', 0)]);
+      q('INSERT INTO sessions (id, user_id, expires_at) VALUES (?,?,?)').run(sha256(token), user.id, now + life);
+      if (!config.quiet) console.log(`signed in: ${user.email || user.name} (user ${user.id})`);
+      return redirect(res, '/', [cookie('gb_session', token, life), cookie('gb_flow', '', 0)]);
     }
     if (req.method === 'POST' && url.pathname === '/auth/logout') {
       requireJson(req);
@@ -801,7 +864,7 @@ function createApp(dbPath, config = {}) {
     const { pathname } = url;
     const isAuth = pathname.startsWith('/auth/');
     try {
-      if (pathname === '/healthz') return sendJson(res, 200, { ok: true });
+      if (pathname === '/healthz') { q('SELECT 1').get(); return sendJson(res, 200, { ok: true }); } // fails if the database does
       if (isAuth) return await handleAuth(req, res, url);
       if (!pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
@@ -853,6 +916,8 @@ function createApp(dbPath, config = {}) {
 
   server.on('close', () => db.close());
   server.reminders = { tick: extras.tick, run: extras.runNotifications };
+  server.backup = dailyBackup;
+  server.directory = { enabled: directory.enabled, sync: directory.sync, tick: directory.tick };
   return server;
 }
 
@@ -867,12 +932,26 @@ function configFromEnv(env = process.env) {
       scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined, nicknameClaim: env.OIDC_NICKNAME_CLAIM || undefined,
     };
   }
+  if (env.AUTHENTIK_TOKEN) {
+    if (!config.oidc) throw new Error('AUTHENTIK_TOKEN is set, so OIDC_ISSUER is required too');
+    // The authentik API lives at the root of the same host as the issuer unless told otherwise.
+    const url = (env.AUTHENTIK_URL || new URL(env.OIDC_ISSUER).origin).replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(url)) throw new Error('AUTHENTIK_URL must start with http:// or https://');
+    config.directory = { url, token: env.AUTHENTIK_TOKEN };
+  }
   if (env.NTFY_URL) {
     if (!/^https?:\/\//i.test(env.NTFY_URL)) throw new Error('NTFY_URL must start with http:// or https://');
     config.ntfy = { url: env.NTFY_URL, token: env.NTFY_TOKEN || undefined };
     const hour = Number(env.NOTIFY_HOUR ?? 8);
     config.notifyHour = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 8;
   }
+  const whole = (v, name, min) => {
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < min) throw new Error(`${name} must be a whole number, ${min} or more`);
+    return n;
+  };
+  if (env.BACKUP_KEEP != null && env.BACKUP_KEEP !== '') config.backupKeep = whole(env.BACKUP_KEEP, 'BACKUP_KEEP', 0);
+  if (env.SESSION_DAYS != null && env.SESSION_DAYS !== '') config.sessionDays = whole(env.SESSION_DAYS, 'SESSION_DAYS', 1);
   return config;
 }
 
@@ -887,10 +966,30 @@ if (require.main === module) {
   server.listen(port, '0.0.0.0', () => {
     console.log(`GarageBoy listening on :${port} (data in ${dataDir})`);
     console.log(config.ntfy ? `Reminders: ntfy at ${config.ntfy.url}, checked daily from ${config.notifyHour}:00` : 'Reminders: off. Set NTFY_URL to turn them on.');
+    console.log((config.backupKeep ?? 14) > 0 ? `Backups: daily snapshot in ${path.join(dataDir, 'backups')}, newest ${config.backupKeep ?? 14} kept` : 'Backups: off (BACKUP_KEEP=0)');
+    if (config.oidc) console.log(config.directory ? `Directory: authentik at ${config.directory.url}, read hourly` : 'Directory: off. Set AUTHENTIK_TOKEN to list people from authentik.');
     console.log(config.oidc ? `Sign-in: OIDC via ${config.oidc.issuer} (redirect URI ${config.baseUrl}/auth/callback)` : 'Sign-in: off (single local user). Set OIDC_* to turn it on.');
   });
-  const tick = () => server.reminders.tick().catch((e) => console.error('reminder run failed:', e.message));
+  const tick = () => {
+    try {
+      const file = server.backup();
+      if (file) console.log(`Daily backup written: ${file}`);
+    } catch (e) {
+      console.error('BACKUP FAILED:', e.message);
+    }
+    server.reminders.tick().catch((e) => console.error('reminder run failed:', e.message));
+    server.directory.tick().then((r) => {
+      if (r) console.log(`Directory: ${r.people} people${r.revoked.length ? `, access ended for ${r.revoked.join(', ')}` : ''}`);
+    }).catch((e) => console.error('directory sync failed:', e.message));
+  };
   setInterval(tick, 10 * 60 * 1000).unref();
   setTimeout(tick, 15 * 1000).unref();
-  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
+  // Stop cleanly: finish requests in flight, drop idle keep-alive connections, close the database.
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      server.close(() => process.exit(0));
+      server.closeIdleConnections();
+      setTimeout(() => server.closeAllConnections(), 3000).unref();
+    });
+  }
 }

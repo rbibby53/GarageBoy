@@ -18,13 +18,17 @@ services:
       # OIDC_CLIENT_SECRET: paste-from-authentik
       # OIDC_ALLOWED_GROUP: garage   # optional: only members of this group may sign in
       # OIDC_NICKNAME_CLAIM: nickname   # optional: claim Gus reads your nickname from
+      # AUTHENTIK_TOKEN: paste-from-authentik   # optional: list people from authentik, end access when they leave
+      # AUTHENTIK_URL: https://auth.example.com  # only if the API is not on the OIDC_ISSUER host
+      # SESSION_DAYS: 30               # optional: how long a sign-in lasts
       # Push reminders through your own ntfy server. Each person then picks a
       # topic under OPTIONS.
       # NTFY_URL: https://ntfy.example.com
       # NTFY_TOKEN: tk_paste-from-ntfy   # only if the server needs one
       # NOTIFY_HOUR: 8                   # earliest hour of the day to send
+      # BACKUP_KEEP: 14   # daily database snapshots kept in /data/backups (0 = off)
     volumes:
-      - garageboy-data:/data  # SQLite database lives here
+      - garageboy-data:/data  # database, attached files and daily snapshots
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

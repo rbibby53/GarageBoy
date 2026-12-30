@@ -311,8 +311,43 @@ window.GusLines = (() => {
     return out.map((t, i) => [hash(t) ^ seed, i, t]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
   }
 
+  // The character creator.
+  const LOOK = {
+    intro: [
+      'New face in the shop! Everybody who works here gets a spot on the wall. Show me who I\'m working with.',
+      'Before we touch a wrench: the shop needs your picture for the wall. Make it look like you. Or don\'t.',
+      'House rule: every mechanic gets a badge photo. Pick your look and I\'ll hang it up.',
+    ],
+    again: ['Changing it up? The wall has room for a new photo.', 'A new look. I\'ve had this hat since the nineties, but you do you.'],
+    hair: [
+      'The buzz. Nothing to catch in a fan belt. Smart.',
+      'Short and tidy. Shop approved.',
+      'Long hair. Tie it back near anything that spins, yeah?',
+      'A MOHAWK. The cat is going to love this.',
+      'Curls! That\'s more hair than I\'ve had since high school.',
+      'The bun. Practical. Keeps it out of the oil.',
+      'Bald. Aerodynamic. I respect it.',
+    ],
+    extra: [
+      'Clean and simple.',
+      'Glasses. Good, you can read the torque specs for me.',
+      'Shades indoors. Bold. The garage isn\'t THAT bright.',
+      'Nice cap. Not as nice as mine, but nice.',
+      'A bow! Fanciest mechanic this shop has ever had.',
+    ],
+    shirt: ['That colour hides grease about as well as any.', 'Sharp shirt. Give it a week in here.', 'Good pick. Matches nothing in my toolbox, and that\'s fine.'],
+    skin: ['Looking more like you already.'],
+    hair_color: ['Now that\'s a colour.', 'Suits you.', 'I had hair that colour once. Briefly.'],
+    done: [
+      '{name}, you\'re on the wall. Up top!',
+      'That\'s a good-looking mechanic, {name}. High five!',
+      'Photo\'s up. Welcome to the crew, {name}!',
+    ],
+    doneAnon: ['You\'re on the wall. Up top!', 'That\'s a good-looking mechanic. High five!'],
+  };
+
   return {
-    pick, line, fmt, ride, kindOf, milestone, tipsFor, TITLES, LEVEL_UP, TAGLINES,
+    LOOK, pick, line, fmt, ride, kindOf, milestone, tipsFor, TITLES, LEVEL_UP, TAGLINES,
     HELLO, HELLO_EVENT, HELLO_SEASON, HELLO_TYPE, AWAY, STATUS, WELCOME,
     ODO_FIRST, ODO_STALE, OVER_MILD, OVER_BAD, OVER_SEVERE, SOON, UNKNOWN, DATE_SOON, DATE_LATE, RECALL_OPEN, RECALL_ASK, NUDGE,
     PRAISE, PRAISE_KIND, PRAISE_FIRST, PRAISE_DIY, PRAISE_PRICEY, PRAISE_BIG, PRAISE_CLEAN,

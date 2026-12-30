@@ -27,6 +27,7 @@ npm start
 - **Quests**: every scheduled item with a status (OVERDUE, DUE SOON, OK, ???), by meter reading and by date, whichever comes first.
 - **Gus**: asks for a reading when the last one goes stale (with a guess based on how much you drive), asks whether overdue jobs got done, and asks about items he has no record of. "NO CLUE" starts the clock from today.
 - **Service log**: one record per visit covering any number of schedule items, with cost, shop and notes. Editable, exportable as CSV.
+- **Your mechanic**: the first time you open it you build a little sprite of yourself (skin, hair, shirt, glasses, cap and so on). It stands in the garage next to Gus, high-fives him when you log a job, and its face marks your records and the vehicles you share. Change it any time under OPTIONS.
 - **Schedule**: new vehicles start with a standard list of intervals. All of it is editable.
 - **Garage**: as many vehicles as you like, each with its own schedule, history and paint colour. Switch with the `<` `>` buttons on the home screen or under GARAGE.
 - **Sign-in and sharing** (optional): log in through Authentik or any OIDC provider. Each person has their own garage and can share a vehicle with someone else by email.
@@ -158,9 +159,31 @@ If your nickname lives in a different claim, set `OIDC_NICKNAME_CLAIM` to its na
 
 Set `OIDC_ALLOWED_GROUP` to a group name and only people whose ID token carries that name in its `groups` claim get in; everyone else sees a 403. Authentik's default `profile` scope mapping includes `groups`. You can also (or instead) bind a group to the application in Authentik itself, which stops people before they ever reach GarageBoy.
 
+### People from the authentik directory
+
+Give GarageBoy an authentik API token and it reads the list of people from authentik itself, once an hour:
+
+- **Share with a tap.** EDIT / SHARE lists everyone who is allowed to sign in, including people who have never opened GarageBoy. Pick one and the vehicle is waiting for them at first sign-in.
+- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token at the next read. Without the directory a session lasts until it expires (`SESSION_DAYS`).
+
+Setup:
+
+1. In authentik, create an API token for an account that is allowed to view users. A service account that can do nothing else is the careful choice.
+2. Set `AUTHENTIK_TOKEN` to that token. `AUTHENTIK_URL` defaults to the host in `OIDC_ISSUER`; set it only if the API is reached at a different address.
+3. Restart. The log prints `Directory: N people` after the first read, or the reason it failed.
+
+What to know:
+
+- GarageBoy calls `GET /api/v3/core/users/` with `Authorization: Bearer <token>` and nothing else. It never writes to authentik.
+- Service accounts are left out. With `OIDC_ALLOWED_GROUP` set, only members of that group are listed.
+- A person is matched to their GarageBoy account by the ID token subject, then by email address. Someone who cannot be matched is left alone, not signed out.
+- If a read fails or comes back empty, nothing changes and the share screen says why.
+- Everyone who is signed in can see the names and email addresses of the people on that list.
+- This has been tested against a stand-in for the authentik API, not against a live authentik server.
+
 ### Sharing a vehicle
 
-The owner opens GARAGE > EDIT / SHARE and enters the other person's email address.
+The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list, or enters their email address.
 
 - If they have signed in before, they get the vehicle immediately. Otherwise it is waiting for them at first sign-in.
 - Matching is by the email address your identity provider reports, so the provider is trusted to get that right.
@@ -182,9 +205,39 @@ The owner opens GARAGE > EDIT / SHARE and enters the other person's email addres
 | `OIDC_SCOPES`        | `openid profile email` | Scopes to request                               |
 | `OIDC_ALLOWED_GROUP` |         | Only members of this group may sign in                         |
 | `OIDC_NICKNAME_CLAIM` | `nickname` | ID token claim holding what Gus should call you             |
+| `AUTHENTIK_TOKEN`    |         | authentik API token. Turns on the people directory (needs sign-in) |
+| `AUTHENTIK_URL`      | host of `OIDC_ISSUER` | Where the authentik API is, if not on the issuer's host |
+| `SESSION_DAYS`       | `30`    | How long a sign-in lasts. Removing someone from the group takes effect when their session ends |
+| `BACKUP_KEEP`        | `14`    | Daily database snapshots to keep in `DATA_DIR/backups`. `0` turns them off |
 | `NTFY_URL`           |         | Your ntfy server. Setting it turns push reminders on           |
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
+
+## Before you put real data in it
+
+1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
+2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
+3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
+4. **Pin the image.** CI tags every build with its commit (`ghcr.io/rbibby53/garageboy:sha-...`). Use that tag instead of `latest` so an update happens when you choose.
+5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
+6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
+
+## Backups and restore
+
+- **Automatic.** Once a day GarageBoy writes a complete copy of the database to `DATA_DIR/backups/garageboy-YYYY-MM-DD.db` and keeps the newest 14 (`BACKUP_KEEP`; `0` turns it off). It also writes `garageboy-before-vN.db` before it upgrades an existing database to a new schema version.
+- **Attached files** are ordinary files in `DATA_DIR/files`. They are not inside the snapshots, so back up the whole volume.
+- **Restore a snapshot.** Stop the container, then inside the volume replace `garageboy.db` with the snapshot and delete `garageboy.db-wal` and `garageboy.db-shm` if they exist. Start the container.
+
+  ```sh
+  docker compose stop
+  docker run --rm -v garageboy_garageboy-data:/data alpine sh -c \
+    'cd /data && cp backups/garageboy-2027-01-15.db garageboy.db && rm -f garageboy.db-wal garageboy.db-shm && chown 1000:1000 garageboy.db'
+  docker compose start
+  ```
+
+  Compose prefixes the volume with the project name, which is the folder you ran it from (`garageboy_garageboy-data` here). `docker volume ls` shows the exact name.
+- **BACKUP (JSON)** under OPTIONS is a per-person export for moving vehicles between installs. It is not a substitute for the above.
+- **Bind mounts.** If you mount a host folder at `/data` instead of the named volume, it must be writable by UID 1000.
 
 ## Security
 
