@@ -205,12 +205,12 @@ The owner opens GARAGE > EDIT / SHARE and enters the other person's email addres
 
   ```sh
   docker compose stop
-  docker run --rm -v garageboy-data:/data alpine sh -c \
+  docker run --rm -v garageboy_garageboy-data:/data alpine sh -c \
     'cd /data && cp backups/garageboy-2027-01-15.db garageboy.db && rm -f garageboy.db-wal garageboy.db-shm && chown 1000:1000 garageboy.db'
   docker compose start
   ```
 
-  The volume is named `<project>_garageboy-data` if you started it from a folder with a different name; `docker volume ls` shows it.
+  Compose prefixes the volume with the project name, which is the folder you ran it from (`garageboy_garageboy-data` here). `docker volume ls` shows the exact name.
 - **BACKUP (JSON)** under OPTIONS is a per-person export for moving vehicles between installs. It is not a substitute for the above.
 - **Bind mounts.** If you mount a host folder at `/data` instead of the named volume, it must be writable by UID 1000.
 
