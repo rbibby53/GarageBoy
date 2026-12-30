@@ -822,6 +822,7 @@
         item('TROPHIES', 'trophies'),
         item('GARAGE', 'garage'),
         item('OPTIONS', 'options'),
+        S.inspect ? null : admin, // while looking at someone's vehicle the way back is above
       );
     },
 
