@@ -12,7 +12,9 @@ for odometer readings.
 docker compose up -d --build
 ```
 
-Open <http://localhost:7284>. Data lives in the `garageboy-data` volume as a single SQLite file.
+Open <http://localhost:7284>. Data lives in the `garageboy-data` volume: one SQLite file plus a `files/` folder of attached receipts.
+
+BACKUP (JSON) under OPTIONS covers records, fuel, specs and dates but not attached files. To keep those, back up the volume.
 
 Without Docker (Node 22.13 or newer, no dependencies to install):
 
@@ -37,6 +39,64 @@ npm start
 The default intervals are general starting points, not factory schedules. **Check them against
 the owner's manual and edit them under SCHEDULE.**
 
+## More than the service log
+
+- **FUEL.** Log fill-ups and get MPG (L/100 km for a vehicle in kilometres, gal/hr for one in hours), cost per gallon and total spend. Each fill-up doubles as a meter reading. Partial fills are folded into the next full tank.
+- **GLOVEBOX.**
+  - *Renewals + dates*: tag, emissions, insurance, registration. Repeating ones roll forward when you mark them done. Gus brings them up 30 days out.
+  - *Spec sheet*: oil type, filter numbers, tire size, torque. "ADD COMMON ROWS" adds blank rows for the usual items; GarageBoy never fills in a value for you.
+  - *Recalls*: looks up open safety recalls at NHTSA for cars and trucks (see below).
+- **Receipts and photos.** Attach JPEG, PNG, WebP, HEIC or PDF files (10 MB each, 12 per record) to any service record. They live in `DATA_DIR/files`.
+- **Kilometres.** Cars can be tracked in miles or kilometres, off-road machines in hours, miles or kilometres. The standard schedule is converted when the vehicle is created.
+- **Sprites for what you actually own.** Cars: SUV, sedan, hatchback, coupe, wagon, minivan, pickup, 4x4, RV, motorcycle. Boats: runabout, pontoon, sailboat, jet ski. Off-road: ATV, UTV, dirt bike. Pick one per vehicle, with a live preview.
+- **A shop that changes.** The window and sky follow the time of day and season. The pegboard, shelf and a neon sign fill in as you level up, trophies show up on the shelf, the calendar shows today's date, and the shop cat drops by some days.
+- **Gus dresses for the job.** Overalls in the garage, captain's cap and life vest at the dock, helmet on the trail, a beanie in winter and a straw hat in summer.
+- **Holidays.** New Year, Valentine's Day, St. Patrick's Day, Easter, the Fourth of July, Halloween (from Oct 15), US Thanksgiving and Christmas (Dec 1-26) each redecorate the scene, change Gus's hat and get their own greeting.
+- **TROPHIES.** Fourteen achievements, worked out from your records.
+- **Gus has a lot to say.** A daily hello with where things stand, different wording each day, reactions to what you log (odometer milestones, a best-ever tank, a DIY job), tips for your kind of vehicle and season, and the occasional shop joke. Tap his portrait.
+- **Gus notices things.** Spending against last year, an item you habitually run past its interval, a long gap with nothing logged, a tank that came in under your usual economy.
+- **Music.** A short chiptune loop, off by default (OPTIONS).
+
+### NHTSA lookups
+
+Both use NHTSA's free public APIs. No key or account is needed, and nothing is sent until you press the button.
+
+- **DECODE** on the vehicle form sends the VIN to `vpic.nhtsa.dot.gov` and fills in year, make, model and trim.
+- **CHECK NHTSA** in the glovebox sends the year, make and model (not the VIN) to `api.nhtsa.gov` and lists the recall campaigns. NHTSA's recall API works by model, so a listed recall may not apply to your exact vehicle; a dealer can confirm by VIN. Once a vehicle has been checked, and reminders are on, it is re-checked every 30 days so a new recall becomes a push.
+
+The container needs outbound HTTPS to those two hosts for these buttons. Everything else works offline.
+
+### Push reminders (ntfy)
+
+GarageBoy can push through your own [ntfy](https://ntfy.sh) server when something becomes due soon or overdue: schedule items, renewal dates and new recalls.
+
+1. Set `NTFY_URL` (and `NTFY_TOKEN` if your server requires auth) in `compose.yaml`.
+2. In GarageBoy, go to **OPTIONS → PUSH REMINDERS**, enter a topic name, press **TURN ON**, then **SEND TEST**.
+3. Subscribe to that topic in the ntfy app.
+
+It checks once a day, from `NOTIFY_HOUR` onward, and sends one message per person listing only what changed since the last one. If you use ntfy access control, the token needs write access to the topics people choose.
+
+### Home Assistant and other dashboards
+
+`GET /api/summary` returns one small JSON document: per vehicle, the meter, HP, counts of overdue / due-soon items, renewals due, open recalls, fuel economy and the next item due.
+
+Create a read-only token under **OPTIONS → DASHBOARD TOKEN**. It works for `/api/summary` and nothing else, and it is shown once. A RESTful sensor in Home Assistant's `configuration.yaml`:
+
+```yaml
+rest:
+  - resource: http://garageboy.lan:7284/api/summary
+    headers:
+      Authorization: !secret garageboy_auth   # secrets.yaml: garageboy_auth: "Bearer gb_..."
+    scan_interval: 1800
+    sensor:
+      - name: "RAV4 overdue items"
+        value_template: "{{ value_json.vehicles[0].overdue }}"
+      - name: "RAV4 next service"
+        value_template: "{{ value_json.vehicles[0].next_due.name }}"
+```
+
+This example has not been run against a live Home Assistant install.
+
 ## DLC packs
 
 Each person switches packs on for themselves under OPTIONS.
@@ -44,7 +104,7 @@ Each person switches packs on for themselves under OPTIONS.
 | Pack | Adds | Meter |
 |------|------|-------|
 | BOAT PACK | Boats, with a marine schedule (gearcase oil, impeller, anodes, trailer bearings, winterizing...) and a dock scene | Engine hours, to one decimal |
-| OFF-ROAD PACK | ATVs, UTVs and dirt bikes, with an off-road schedule (air filter, grease, CV boots, belt or chain...) and a trail scene | Engine hours or miles, your choice per machine |
+| OFF-ROAD PACK | ATVs, UTVs and dirt bikes, with an off-road schedule (air filter, grease, CV boots, belt or chain...) and a trail scene | Engine hours, miles or kilometres, your choice per machine |
 
 Switching a pack off only hides the option to add that type. Vehicles you already have stay.
 The meter (miles or hours) is fixed when a vehicle is created.
@@ -84,6 +144,20 @@ How accounts behave:
 - Sessions last 30 days. SIGN OUT (under OPTIONS) ends the GarageBoy session, not the Authentik one.
 - It is a standard authorization-code flow with PKCE. ID tokens signed with RS256, ES256 or HS256 are accepted.
 
+### Names and nicknames
+
+GarageBoy reads three things from the ID token:
+
+- `name`: shown in sharing lists and on records ("BY RYAN BIBBY").
+- `given_name` (or the first word of `name`): used for labels on shared vehicles, like "RYAN'S RAV4".
+- `nickname`: what Gus calls you. If it is just a copy of `preferred_username` it is ignored and Gus uses your first name, because some providers fill `nickname` with the login name by default.
+
+If your nickname lives in a different claim, set `OIDC_NICKNAME_CLAIM` to its name (that claim is then always used as given). Anyone can also override it for themselves under **OPTIONS → GUS CALLS YOU**, which works without sign-in too.
+
+### Limiting who can sign in
+
+Set `OIDC_ALLOWED_GROUP` to a group name and only people whose ID token carries that name in its `groups` claim get in; everyone else sees a 403. Authentik's default `profile` scope mapping includes `groups`. You can also (or instead) bind a group to the application in Authentik itself, which stops people before they ever reach GarageBoy.
+
 ### Sharing a vehicle
 
 The owner opens GARAGE > EDIT / SHARE and enters the other person's email address.
@@ -92,19 +166,25 @@ The owner opens GARAGE > EDIT / SHARE and enters the other person's email addres
 - Matching is by the email address your identity provider reports, so the provider is trusted to get that right.
 - Members can log services, update the meter and edit the schedule. Only the owner can rename, share or delete.
 - Members can leave a shared vehicle from GARAGE. History shows who logged each record.
+- The owner can hand the vehicle to a member with MAKE OWNER, and becomes a member themselves.
 
 ## Configuration
 
 | Variable             | Default | Purpose                                                        |
 |----------------------|---------|----------------------------------------------------------------|
 | `PORT`               | `7284`  | Listen port (R-A-V-4 on a phone keypad)                        |
-| `DATA_DIR`           | `/data` | Where `garageboy.db` is stored                                 |
+| `DATA_DIR`           | `/data` | Where `garageboy.db` and uploaded `files/` are stored          |
 | `TZ`                 | (UTC)   | Time zone used for "today" and due dates, set in `compose.yaml` |
 | `BASE_URL`           |         | Public URL. Required with sign-in                              |
 | `OIDC_ISSUER`        |         | Issuer URL. Setting it turns sign-in on                        |
 | `OIDC_CLIENT_ID`     |         | From the provider                                              |
 | `OIDC_CLIENT_SECRET` |         | From the provider                                              |
 | `OIDC_SCOPES`        | `openid profile email` | Scopes to request                               |
+| `OIDC_ALLOWED_GROUP` |         | Only members of this group may sign in                         |
+| `OIDC_NICKNAME_CLAIM` | `nickname` | ID token claim holding what Gus should call you             |
+| `NTFY_URL`           |         | Your ntfy server. Setting it turns push reminders on           |
+| `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
+| `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
 
 ## Security
 

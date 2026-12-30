@@ -1,6 +1,8 @@
 services:
   garageboy:
     build: .
+    # Or use the image CI publishes instead of building: remove `build` and set
+    # image: ghcr.io/rbibby53/garageboy:latest
     image: garageboy:latest
     container_name: garageboy
     restart: unless-stopped
@@ -14,6 +16,13 @@ services:
       # OIDC_ISSUER: https://auth.example.com/application/o/garageboy/
       # OIDC_CLIENT_ID: paste-from-authentik
       # OIDC_CLIENT_SECRET: paste-from-authentik
+      # OIDC_ALLOWED_GROUP: garage   # optional: only members of this group may sign in
+      # OIDC_NICKNAME_CLAIM: nickname   # optional: claim Gus reads your nickname from
+      # Push reminders through your own ntfy server. Each person then picks a
+      # topic under OPTIONS.
+      # NTFY_URL: https://ntfy.example.com
+      # NTFY_TOKEN: tk_paste-from-ntfy   # only if the server needs one
+      # NOTIFY_HOUR: 8                   # earliest hour of the day to send
     volumes:
       - garageboy-data:/data  # SQLite database lives here
     read_only: true

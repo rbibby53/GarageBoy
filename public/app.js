@@ -32,7 +32,11 @@
   // Wording for the vehicle's meter: an odometer in miles or an hour meter.
   const HR = { u: 'hr', U: 'HR', meter: 'hour meter', METER: 'HOURS', word: 'hours', per: 'HOUR', stale: 30, jump: 500, mode: 'decimal' };
   const MI = { u: 'mi', U: 'MI', meter: 'odometer', METER: 'ODOMETER', word: 'miles', per: 'MILE', stale: 14, jump: 10000, mode: 'numeric' };
-  const unitOf = (v) => (v && v.unit === 'hr' ? HR : MI);
+  // "RYAN'S RAV4" for a vehicle someone else shared with you.
+  const ownerFirst = (x) => { const o = x.role !== 'owner' && x.members.find((m) => m.role === 'owner'); return o ? (o.first || o.name.split(' ')[0]).toUpperCase() : ''; };
+  const KM = { u: 'km', U: 'KM', meter: 'odometer', METER: 'ODOMETER', word: 'kilometers', per: 'KM', stale: 14, jump: 16000, mode: 'numeric' };
+  const unitOf = (v) => ({ hr: HR, km: KM }[v?.unit] || MI);
+  const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
   const NOUN = { car: 'car', boat: 'boat', offroad: 'machine' };
 
   // ---------- sound ----------
@@ -59,7 +63,7 @@
   };
 
   // ---------- state ----------
-  const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null, signedOut: false };
+  const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null, signedOut: false, token: null };
   const vehicle = () => S.state?.vehicles.find((v) => v.id === S.vid) || null;
   const sso = () => S.state?.auth.mode === 'oidc';
 
@@ -77,6 +81,11 @@
 
   async function load() {
     S.state = await api('GET', '/api/state');
+    // Announce trophies earned since this browser last looked (not on the very first load).
+    const key = 'trophies:' + S.state.me.id, seen = LS.get(key, null);
+    const fresh = seen ? S.state.trophies.filter((t) => t.earned && !seen.includes(t.id)) : [];
+    LS.set(key, S.state.trophies.filter((t) => t.earned).map((t) => t.id));
+    if (fresh.length) setTimeout(() => { snd.fanfare(); toast(`TROPHY UNLOCKED: ${fresh.map((t) => t.name).join(', ')}`); }, 1800);
     if (!vehicle()) S.vid = S.state.vehicles[0]?.id ?? null;
     LS.set('vid', S.vid);
   }
@@ -104,6 +113,19 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 4000);
   }
 
+  const ATTACH = ['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'application/pdf'];
+  // Sends files to a service record one at a time. Returns how many made it.
+  async function uploadFiles(logId, files) {
+    let ok = 0;
+    for (const f of files) {
+      if (!ATTACH.includes(f.type)) { snd.bad(); toast(`${f.name}: PHOTOS AND PDFS ONLY`); continue; }
+      const res = await fetch(`/api/logs/${logId}/attachments`, { method: 'POST', headers: { 'Content-Type': f.type, 'X-Filename': encodeURIComponent(f.name) }, body: f }).catch(() => null);
+      if (res?.ok) ok++;
+      else { snd.bad(); toast((res && (await res.json().catch(() => ({}))).error) || 'UPLOAD FAILED'); }
+    }
+    return ok;
+  }
+
   function go(view, arg = null) {
     S.view = view;
     S.arg = arg;
@@ -122,15 +144,17 @@
   }
 
   // ---------- Gus (dialog box) ----------
-  const gus = { key: null, lock: false, timer: null, talking: false, finish: null };
+  const G = window.GusLines;
+  const gus = { key: null, lock: false, timer: null, talking: false, finish: null, face: 'idle', pokes: 0 };
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const unlock = () => { gus.lock = false; gus.key = null; render(); };
 
-  /** say({ key, text, choices: [{label, fn, primary}], input: {placeholder, label, mode, button, fn}, lock }) */
+  /** say({ key, text, face, choices: [{label, fn, primary}], input: {placeholder, label, mode, button, fn}, lock }) */
   function say(o) {
     if (o.key && o.key === gus.key) return;
     gus.key = o.key || null;
     gus.lock = !!o.lock;
+    gus.face = o.face || 'idle';
     clearInterval(gus.timer);
     const textEl = $('#dlg-text'), box = $('#dlg-choices');
     box.replaceChildren();
@@ -170,37 +194,43 @@
     LS.set('snooze', all);
   }
 
-  const TIPS = {
-    car: [
-      'Check your tire pressure once a month. The right number is on the sticker inside the driver door, not on the tire.',
-      'Squealing when you brake? That is the wear indicator talking. Come see me.',
-      'Keep your receipts. A full service history is worth real money at trade-in time.',
-      'Wiper blades streaking? They are cheap. Swap them before the next big storm.',
-      'Short trips are hard on oil. If that is most of your driving, change it sooner.',
-      'A penny in the tread: if you can see all of Lincoln\'s head, it is time for tires.',
-      'Top off the washer fluid. Future you will be grateful.',
-      'Check your spare tire pressure too. Nobody ever does.',
-    ],
-    boat: [
-      'Flush the engine with fresh water after every salt or brackish run.',
-      'No steady stream from the tell-tale? Shut it down. That is your cooling water.',
-      'Put the drain plug in. Then check that you put the drain plug in.',
-      'Fuel with ethanol goes stale fast. Use stabilizer if she is going to sit.',
-      'Check the trailer lights and tire pressure before every tow, not after.',
-      'Flares and extinguishers have dates on them. Read them once a season.',
-      'Fishing line behind the prop will eat a seal. Pull the prop once a year and look.',
-    ],
-    offroad: [
-      'A dirty air filter is the fastest way to kill an engine in the dust. Clean it often.',
-      'Check lug nuts and axle nuts before a big ride. Vibration loosens everything.',
-      'Tire pressure is low on these, and a couple of PSI changes everything. Use a low-pressure gauge.',
-      'Mud holds water against bearings and seals. Wash it off before it bakes on.',
-      'Keep the battery on a tender when it sits.',
-      'A torn CV boot is a cheap fix today and a whole axle next month.',
-      'Stale fuel gums up small engines. Run stabilizer or drain it for storage.',
-    ],
-  };
-  let tipIdx = Math.floor(Math.random() * 97);
+  let tipIdx = 0;
+  /** Gus says one thing and waits for OK. */
+  const remark = (text, face = 'happy') => { gus.key = null; say({ lock: true, text, face, choices: [{ label: 'OK', primary: true, fn: unlock }] }); };
+  // Tap Gus and he has something to say about it.
+  $('#portrait').addEventListener('click', () => {
+    if (gus.lock || !S.state) return;
+    snd.blip();
+    const text = G.POKE[gus.pokes++ % G.POKE.length];
+    gus.key = null;
+    say({ key: 'poke:' + gus.pokes, text, face: gus.pokes % 4 === 0 ? 'worried' : 'happy' });
+  });
+
+  // Things Gus has noticed in the history. These come up before the generic tips.
+  function insights(v, u) {
+    const out = [], today = S.state.today;
+    const year = Number(today.slice(0, 4));
+    const spent = (y) => v.logs.filter((l) => l.date.startsWith(String(y))).reduce((t, l) => t + l.cost_cents, 0);
+    if (spent(year) && spent(year - 1)) out.push(`You've put ${money(spent(year))} into ${v.name} this year, against ${money(spent(year - 1))} last year.`);
+    for (const s of v.schedule) {
+      if (!s.interval_miles) continue;
+      const done = v.logs.filter((l) => l.item_ids.includes(s.id)).map((l) => l.odometer).sort((a, b) => a - b);
+      if (done.length < 3) continue;
+      const avg = (done[done.length - 1] - done[0]) / (done.length - 1);
+      if (avg > s.interval_miles * 1.15) {
+        out.push(`I've noticed ${s.name} usually runs about ${mi(Math.round(avg - s.interval_miles))} ${u.u} past its interval. Stretch the interval under SCHEDULE if that's on purpose, or come see me sooner.`);
+        break;
+      }
+    }
+    if (v.logs.length && daysApart(v.logs[0].date, today) > 240) {
+      out.push(`Nothing's been logged on ${v.name} in ${span(daysApart(v.logs[0].date, today))}. Either it's running perfect or the paperwork's behind.`);
+    }
+    const tank = v.fuel.entries.find((e) => e.economy != null), avg = v.fuel.average;
+    if (tank && avg && (v.unit === 'mi' ? tank.economy < avg * 0.85 : tank.economy > avg * 1.15)) {
+      out.push(`Your last tank came in at ${tank.economy} ${X.econLabel(v)}, off your usual ${avg}. Check tire pressure and the air filter.`);
+    }
+    return out;
+  }
 
   const span = (days) => (days >= 90 ? plural(Math.round(days / 30.44), 'month') : plural(days, 'day'));
   const dueText = (s, u) => {
@@ -217,11 +247,11 @@
     if (!valid) { snd.bad(); return toast(u.u === 'hr' ? 'Type the hours as a number, like 212.4.' : 'Type the mileage as a whole number.'); }
     if (n < v.odometer) {
       snd.bad();
-      return say({ text: `Meters don't run backwards, friend. Last I saw was ${mi(v.odometer)}. If that one was a typo, fix it under GARAGE.`, lock: true, choices: [{ label: 'OK', fn: unlock }] });
+      return say({ text: G.line(G.BACKWARDS, n, { last: mi(v.odometer) }), face: 'think', lock: true, choices: [{ label: 'OK', fn: unlock }] });
     }
     if (!confirmed && v.odometer && n - v.odometer > u.jump) {
       return say({
-        text: `Whoa, that's ${mi(n - v.odometer)} ${u.word} since last time. You sure about ${mi(n)}?`, lock: true,
+        text: G.line(G.JUMP, n, { n: mi(n - v.odometer), word: u.word, now: mi(n) }), face: 'worried', lock: true,
         choices: [{ label: 'YEP', primary: true, fn: () => submitOdometer(n, true) }, { label: 'OOPS', fn: unlock }],
       });
     }
@@ -231,7 +261,38 @@
       snd.ok();
       toast(before ? `${u.METER} +${mi(n - before)} ${u.U}   +5 XP` : `${u.METER} SET   +5 XP`);
       if (S.view === 'odometer') go('home');
+      const big = G.milestone(before, n, v, u, mi);
+      if (big) { snd.fanfare(); remark(big); }
     }
+  }
+
+  // How far past due an item is, as a fraction of its interval.
+  const overBy = (s) => Math.max(
+    s.interval_miles && s.miles_left != null ? -s.miles_left / s.interval_miles : 0,
+    s.interval_months && s.days_left != null ? -s.days_left / (s.interval_months * 30.44) : 0);
+  // A reminder, sometimes with a word about why it matters.
+  function nag(pool, s, vars, seed) {
+    const why = G.NUDGE[G.kindOf(s.name)];
+    return G.line(pool, seed, vars) + (why && G.pick([0, 1], seed + 'why') ? ' ' + G.pick(why, seed) : '');
+  }
+
+  // Once a day Gus opens with a hello and where things stand.
+  function briefing(v, u, env) {
+    const today = S.state.today, hour = new Date().getHours();
+    const tod = hour < 5 || hour >= 22 ? 'night' : hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening';
+    const seed = today + ':' + v.id;
+    const me = S.state.me.call_me;
+    let hello = env.event ? G.line(G.HELLO_EVENT[env.event], seed, { ride: G.ride(v) }) : G.pick(G.HELLO[tod], seed);
+    // "Morning!" becomes "Morning, Bibby!" when Gus knows what to call you
+    if (me) hello = /^[\w ]+[!.]$/.test(hello) ? `${hello.slice(0, -1)}, ${me}${hello.slice(-1)}` : `${me}! ${hello}`;
+    const parts = [hello];
+    if (!env.event && G.pick([0, 1], seed + 'x')) parts.push(G.pick(G.HELLO_TYPE[v.type] || G.HELLO_SEASON[env.season], seed));
+    const last = LS.get('lastVisit', null), away = last ? daysApart(last, today) : 0;
+    if (away >= 14) parts.push(G.line(G.AWAY, seed, { days: away, ride: G.ride(v) }));
+    const over = v.schedule.filter((s) => s.status === 'overdue').length, soon = v.schedule.filter((s) => s.status === 'soon').length;
+    const which = over && soon ? 'both' : over ? 'over' : soon ? 'soon' : v.schedule.every((s) => s.status === 'ok') && v.schedule.length ? 'clean' : null;
+    if (which) parts.push(G.line(G.STATUS[which], seed, { name: v.name, over, soon }));
+    return { text: parts.join(' '), face: over ? 'worried' : which === 'clean' ? 'happy' : 'idle' };
   }
 
   // Decides what Gus says. Questions only come up on the home screen.
@@ -240,98 +301,136 @@
     const v = vehicle();
     if (!v) {
       if (S.view === 'options') return say({ key: 'view:options', text: 'Settings, backups and DLC packs live here.' });
-      if (S.view !== 'home') return say({ key: 'new-vehicle', text: 'Tell me about your ride. Only the name is required. The rest you can fill in later.' });
-      const hi = sso() && S.state.me.name ? `Hey ${S.state.me.name}!` : 'Hey there!';
+      if (S.view !== 'home') return say({ key: 'new-vehicle', text: G.pick(G.VIEW['vehicle-new'], S.state.today) });
+      const hi = S.state.me.call_me ? `Hey ${S.state.me.call_me}!` : 'Hey there!';
       return say({
-        key: 'welcome',
-        text: `${hi} Name's Gus. I keep track of your car so you don't have to. What are we working on?`,
+        key: 'welcome', face: 'happy',
+        text: `${hi} ${G.pick(G.WELCOME, S.state.today)}`,
         choices: [
           { label: 'ADD MY CAR', primary: true, fn: () => go('vehicle-form') },
           { label: 'TRY A DEMO RAV4', fn: () => act(() => api('POST', '/api/demo')) },
         ],
       });
     }
-    const u = unitOf(v), noun = NOUN[v.type] || 'car';
-    const lines = {
-      quests: `Here is everything on my list for this ${noun}, worst first.`,
-      log: S.arg?.log ? 'Fixing the paperwork? Go ahead.' : "What'd you get done? Check off everything from this visit.",
-      history: 'Every job on record. A paper trail is a beautiful thing.',
-      schedule: 'These are the intervals I go by. Your owner\'s manual has the final say, so tweak them to match.',
-      'schedule-form': `Leave ${u.word} or months blank if it only goes by one of them.`,
-      garage: 'Your garage. Pick what we are talking about, or add another.',
-      'vehicle-form': S.arg?.vehicle && sso() ? 'Change the details here. Share it with someone by their email and they can log work on it too.' : 'Tell me about your ride. Only the name is required.',
-      stats: 'Here is the damage. Cheaper than a new engine, I promise.',
-      options: 'Settings, backups and DLC packs. Back up now and then: I have seen hard drives die younger than timing belts.',
-      odometer: u.u === 'hr' ? 'Read me the hour meter.' : 'Read me the number on the dash.',
-    };
-    if (S.view !== 'home') return say({ key: `view:${S.view}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`, text: lines[S.view] || '...' });
+    const u = unitOf(v), today = S.state.today, env = Sprites.env({ type: v.type });
+    const again = () => { gus.key = null; render(); };
+    if (S.view !== 'home') {
+      const which = S.view === 'log' && S.arg?.log ? 'log-edit'
+        : S.view === 'odometer' && u.u === 'hr' ? 'hours'
+        : S.view === 'vehicle-form' ? (!S.arg?.vehicle ? 'vehicle-new' : sso() ? 'vehicle-share' : 'vehicle-edit')
+        : S.view;
+      const pool = G.VIEW[which];
+      return say({
+        key: `view:${which}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`,
+        text: pool ? G.line(pool, today + which + v.id, { name: v.name, ride: G.ride(v), word: u.word, econ: X.econLabel(v) }) : '...',
+      });
+    }
 
+    // 0. the daily hello
+    if (LS.get('briefed', null) !== today) {
+      const b = briefing(v, u, env);
+      return say({ key: 'brief', text: b.text, face: b.face, choices: [{ label: "LET'S GO", primary: true, fn: () => { LS.set('briefed', today); LS.set('lastVisit', today); again(); } }] });
+    }
     // 1. stale meter reading
     const okey = `odo:${v.id}`;
     if ((v.odometer_date == null || v.odometer_age_days >= u.stale) && !snoozed(okey)) {
       const guess = v.estimate && v.estimate.miles > v.odometer ? ` By my math you're around ${mi(v.estimate.miles)}.` : '';
       return say({
-        key: okey,
+        key: okey, face: 'think',
         text: v.odometer_date == null
-          ? `I don't have ${u.u === 'hr' ? 'engine hours' : 'a mileage'} for ${v.name} yet. What does the ${u.meter} say?`
-          : `It's been ${v.odometer_age_days} days since you gave me a reading on ${v.name}.${guess} What's the ${u.meter} at now?`,
+          ? G.line(G.ODO_FIRST, today + okey, { what: u.u === 'hr' ? 'engine hours' : 'a mileage', name: v.name, meter: u.meter })
+          : G.line(G.ODO_STALE, today + okey, { days: v.odometer_age_days, name: v.name, guess, meter: u.meter }),
         input: { label: `${u.meter} reading`, placeholder: u.METER, mode: u.mode, button: 'UPDATE', fn: (val) => submitOdometer(val) },
-        choices: [{ label: 'LATER', fn: () => { snooze(okey, u.u === 'hr' ? 7 : 3); gus.key = null; render(); } }],
+        choices: [{ label: 'LATER', fn: () => { snooze(okey, u.u === 'hr' ? 7 : 3); again(); } }],
       });
     }
     // 2. overdue
     const pick = (status) => v.schedule.find((s) => s.status === status && !snoozed(`item:${s.id}`));
     const over = pick('overdue');
     if (over) {
+      const by = overBy(over);
       return say({
-        key: `over:${over.id}`,
-        text: `${over.name} is overdue (${dueText(over, u).join(', ')}). Did you get it done?`,
+        key: `over:${over.id}`, face: 'worried',
+        text: nag(by >= 0.5 ? G.OVER_SEVERE : by >= 0.1 ? G.OVER_BAD : G.OVER_MILD, over, { item: over.name, due: dueText(over, u).join(', ') }, today + over.id),
         choices: [
           { label: 'YEP, LOG IT', primary: true, fn: () => go('log', { items: [over.id] }) },
-          { label: 'NOT YET', fn: () => { snooze(`item:${over.id}`, 1); gus.key = null; render(); } },
+          { label: 'NOT YET', fn: () => { snooze(`item:${over.id}`, 1); again(); } },
         ],
       });
     }
-    // 3. never recorded
+    // 3. renewal dates
+    const dd = v.dates.find((d) => d.status !== 'ok' && !snoozed(`date:${d.id}`));
+    if (dd) {
+      const late = dd.status === 'overdue';
+      return say({
+        key: `date:${dd.id}:${dd.due_date}`, face: late ? 'worried' : 'idle',
+        text: G.line(late ? G.DATE_LATE : G.DATE_SOON, today + dd.id, { item: dd.name, date: fdate(dd.due_date), when: dd.days_left === 0 ? 'today' : 'in ' + plural(dd.days_left, 'day') }),
+        choices: [
+          { label: 'DONE', primary: late, fn: () => act(() => api('POST', `/api/dates/${dd.id}/done`)) },
+          { label: late ? 'NOT YET' : 'GOT IT', primary: !late, fn: () => { snooze(`date:${dd.id}`, late ? 1 : 7); again(); } },
+        ],
+      });
+    }
+    // 4. never recorded
     const unknown = pick('unknown');
     if (unknown) {
       const all = v.schedule.filter((s) => s.status === 'unknown');
       const choices = [
         { label: 'LOG IT', primary: true, fn: () => go('log', { items: [unknown.id] }) },
         { label: 'NO CLUE', fn: () => act(() => api('POST', `/api/schedule/${unknown.id}/baseline`)) },
-        { label: 'ASK LATER', fn: () => { snooze(`item:${unknown.id}`, 1); gus.key = null; render(); } },
+        { label: 'ASK LATER', fn: () => { snooze(`item:${unknown.id}`, 1); again(); } },
       ];
       if (all.length >= 3) choices.splice(2, 0, { label: `NO CLUE ON ALL ${all.length}`, fn: () => act(async () => { for (const s of all) await api('POST', `/api/schedule/${s.id}/baseline`); }) });
-      return say({
-        key: `unk:${unknown.id}`,
-        text: `I've got no record of ${unknown.name}. Know when it was last done? If not, I'll just start counting from today.`,
-        choices,
-      });
+      return say({ key: `unk:${unknown.id}`, face: 'think', text: G.line(G.UNKNOWN, today + unknown.id, { item: unknown.name }), choices });
     }
-    // 4. coming up
+    // 5. coming up
     const soon = pick('soon');
     if (soon) {
       return say({
         key: `soon:${soon.id}`,
-        text: `Heads up: ${soon.name} is coming due (${dueText(soon, u).join(' or ')} left). Might be time to book it.`,
+        text: nag(G.SOON, soon, { item: soon.name, due: dueText(soon, u).join(' or ') }, today + soon.id),
         choices: [
           { label: 'ALREADY DID IT', fn: () => go('log', { items: [soon.id] }) },
-          { label: 'GOT IT', primary: true, fn: () => { snooze(`item:${soon.id}`, 3); gus.key = null; render(); } },
+          { label: 'GOT IT', primary: true, fn: () => { snooze(`item:${soon.id}`, 3); again(); } },
         ],
       });
     }
-    // 5. nothing to nag about
+    // 6. recalls (cars only; NHTSA is asked only when you say so)
+    if (v.type === 'car') {
+      const rk = `recall:${v.id}`, model = [v.year, v.make, v.model].filter(Boolean).join(' ');
+      if (v.recall.open && !snoozed(rk)) {
+        return say({
+          key: rk + ':open', face: 'worried',
+          text: G.line(G.RECALL_OPEN, today + rk, { n: plural(v.recall.open, 'open recall'), model }),
+          choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(rk, 14); again(); } }],
+        });
+      }
+      if (!v.recall.checked && v.year && v.make && v.model && !snoozed(rk + ':ask')) {
+        return say({
+          key: rk + ':ask', face: 'think',
+          text: G.line(G.RECALL_ASK, today + rk, { model }),
+          choices: [
+            { label: 'CHECK', primary: true, fn: async () => {
+              const out = await act(() => api('POST', `/api/vehicles/${v.id}/recalls/check`));
+              if (out) toast(out.count ? `${plural(out.count, 'RECALL')} ON FILE`.toUpperCase() : 'NO RECALLS ON FILE');
+            } },
+            { label: 'NO THANKS', fn: () => { snooze(rk + ':ask', 3650); again(); } },
+          ],
+        });
+      }
+    }
+    // 7. nothing to nag about: something from the history first, then tips and shop talk
     const waiting = v.schedule.some((s) => s.status !== 'ok');
-    const tips = TIPS[v.type] || TIPS.car;
+    const tips = [...insights(v, u), ...G.tipsFor(v, env)];
     say({
-      key: `tip:${tipIdx}:${v.id}`,
-      text: (waiting ? '' : `${v.name} is in great shape. `) + tips[tipIdx % tips.length],
-      choices: [{ label: 'ANOTHER TIP', fn: () => { tipIdx++; gus.key = null; render(); } }],
+      key: `tip:${tipIdx}:${v.id}`, face: waiting ? 'idle' : 'happy',
+      text: (waiting || tipIdx ? '' : G.line(G.STATUS.clean, today + v.id, { name: v.name }) + ' ') + tips[tipIdx % tips.length],
+      choices: [{ label: 'TELL ME MORE', fn: () => { tipIdx++; again(); } }],
     });
   }
 
   // ---------- HUD ----------
-  const TITLES = ['ROOKIE', 'GREASE MONKEY', 'WRENCH TURNER', 'DRIVEWAY PRO', 'GARAGE ACE', 'MASTER TECH', 'LEGEND'];
+  const TITLES = G.TITLES;
   const levelTitle = (lv) => TITLES[Math.min(lv, TITLES.length) - 1];
 
   function bar(frac, cls) {
@@ -359,7 +458,7 @@
       : null;
     box.replaceChildren(...[
       h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` })),
-      sub && sub.toUpperCase() !== v.name.toUpperCase() ? h('div', { class: 'hud-sub', text: sub }) : null,
+      sub && sub.toUpperCase() !== v.name.toUpperCase() || ownerFirst(v) ? h('div', { class: 'hud-sub', text: [ownerFirst(v) ? `${ownerFirst(v)}'S` : '', sub].filter(Boolean).join(' ') }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'XP' }), bar((st.xp - st.level_xp) / (st.next_level_xp - st.level_xp), 'xp'), h('span', { class: 'num', text: `${st.xp}/${st.next_level_xp}` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: u.u === 'hr' ? 'HRS' : 'ODO' }), h('span', { class: 'odo', text: v.odometer ? `${mi(v.odometer)} ${u.U}` : '------' })),
@@ -370,8 +469,13 @@
   function drawScene() {
     const v = S.state && vehicle();
     const mood = !v ? 'ok' : v.schedule.some((s) => s.status === 'overdue') ? 'bad' : v.schedule.every((s) => s.status === 'ok') ? 'great' : 'ok';
-    Sprites.scene($('#scene').getContext('2d'), { color: v?.color, type: v?.type, frame, mood, showCar: !!v });
-    Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle');
+    const st = S.state;
+    Sprites.scene($('#scene').getContext('2d'), {
+      color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v, hp: v?.hp,
+      level: st?.level, trophies: st ? st.trophies.filter((t) => t.earned).length : 0,
+      music: LS.get('music', false), cat: !!st && G.pick([1, 0, 0], 'cat' + st.today) === 1,
+    });
+    Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle', gus.face, { type: v?.type, showCar: !!v });
   }
   setInterval(() => { frame++; drawScene(); }, reduceMotion ? 1500 : 260);
 
@@ -415,10 +519,13 @@
       return h('nav', { class: 'menu', 'aria-label': 'Main menu' },
         item('QUESTS', 'quests', n || null),
         item('LOG SERVICE', 'log'),
+        item('FUEL', 'fuel'),
         item(unitOf(v).METER, 'odometer'),
         item('HISTORY', 'history'),
         item('SCHEDULE', 'schedule'),
+        item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open || null),
         item('STATS', 'stats'),
+        item('TROPHIES', 'trophies'),
         item('GARAGE', 'garage'),
         item('OPTIONS', 'options'),
       );
@@ -469,6 +576,7 @@
           field('SHOP', inp('shop', log?.shop, { maxlength: 60, placeholder: 'DIY, DEALER...' })),
         ),
         field('NOTES', h('textarea', { name: 'notes', rows: '3', maxlength: '2000' }, log?.notes || '')),
+        log ? null : field('RECEIPTS / PHOTOS', h('input', { type: 'file', name: 'files', multiple: true, accept: 'image/*,application/pdf' }), 'Optional. Photos or PDFs, up to 10 MB each.'),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: log ? 'SAVE CHANGES' : 'SAVE RECORD' })),
       );
       form.addEventListener('submit', async (e) => {
@@ -476,19 +584,28 @@
         const d = formData(form);
         d.item_ids = [...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value));
         delete d.item;
+        delete d.files;
+        const files = log ? [] : [...form.querySelector('input[name=files]').files];
         const before = S.state.xp, lvBefore = S.state.level;
         S.view = log ? 'history' : 'home';
         const ok = await act(() => api(log ? 'PUT' : 'POST', log ? `/api/logs/${log.id}` : `/api/vehicles/${v.id}/logs`, d));
         if (!ok) { S.view = 'log'; return; }
         if (log) { snd.ok(); toast('RECORD UPDATED'); return; }
+        if (files.length && (await uploadFiles(ok.id, files))) { await load(); render(); }
         const gained = S.state.xp - before, lvUp = S.state.level > lvBefore;
         snd.fanfare();
         gus.key = null;
-        say({
-          lock: true,
-          text: `Nice work! That's in the books. +${gained} XP.` + (lvUp ? ` You made LEVEL ${S.state.level}: ${levelTitle(S.state.level)}!` : ''),
-          choices: [{ label: 'OK', primary: true, fn: unlock }],
-        });
+        const nv = vehicle(), done = nv.schedule.filter((x) => (d.item_ids || []).includes(x.id));
+        const seed = 'log' + ok.id, kinds = done.map((x) => G.kindOf(x.name)).filter((k) => G.PRAISE_KIND[k]);
+        const bits = [nv.logs.length === 1 ? G.line(G.PRAISE_FIRST, seed, { name: nv.name }) : G.pick(G.PRAISE, seed)];
+        if (kinds.length) bits.push(G.pick(G.PRAISE_KIND[kinds[0]], seed));
+        if (done.length >= 3) bits.push(G.line(G.PRAISE_BIG, seed, { n: done.length }));
+        if (/^(diy|me|myself|self|home)$/i.test(String(d.shop || '').trim())) bits.push(G.pick(G.PRAISE_DIY, seed));
+        else if (Number(d.cost) >= 400) bits.push(G.line(G.PRAISE_PRICEY, seed, { cost: money(Math.round(Number(d.cost) * 100)) }));
+        if (done.length && nv.schedule.length && nv.schedule.every((x) => x.status === 'ok')) bits.push(G.line(G.PRAISE_CLEAN, seed, { name: nv.name }));
+        bits.push(`+${gained} XP.`);
+        if (lvUp) bits.push(`LEVEL ${S.state.level}: ${G.LEVEL_UP[Math.min(S.state.level, G.LEVEL_UP.length) - 1] || levelTitle(S.state.level) + '!'}`);
+        say({ lock: true, face: 'happy', text: bits.join(' '), choices: [{ label: 'OK', primary: true, fn: unlock }] });
         window.scrollTo(0, 0);
       });
       return h('div', {}, head(log ? 'EDIT RECORD' : 'LOG SERVICE', log ? 'history' : 'home'), form);
@@ -517,8 +634,25 @@
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: l.title }), l.cost_cents ? h('span', { class: 'cost', text: money(l.cost_cents) }) : null),
           h('div', { class: 'card-meta', text: `${fdate(l.date)} @ ${mi(l.odometer)} ${u.U}${l.shop ? ' / ' + l.shop.toUpperCase() : ''}${shared && l.by ? ' / BY ' + l.by.toUpperCase() : ''}` }),
           l.notes ? h('p', { class: 'notes', text: l.notes }) : null,
+          l.attachments.length ? h('div', { class: 'thumbs' }, l.attachments.map((a) => {
+            const url = `/api/attachments/${a.id}`;
+            const x = dangerBtn('X', () => act(() => api('DELETE', url)));
+            x.classList.add('mini');
+            x.setAttribute('aria-label', `Remove ${a.filename}`);
+            return h('span', { class: 'thumb' },
+              /^image\/(jpeg|png|webp)$/.test(a.mime)
+                ? h('a', { href: url, target: '_blank', rel: 'noopener' }, h('img', { src: url, alt: a.filename, loading: 'lazy' }))
+                : h('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener', text: a.filename }),
+              x);
+          })) : null,
           h('div', { class: 'card-actions' },
             h('button', { type: 'button', class: 'btn', text: 'EDIT', onclick: () => go('log', { log: l }) }),
+            h('label', { class: 'btn', for: `file-${l.id}`, text: '+ FILE' }),
+            h('input', { type: 'file', id: `file-${l.id}`, class: 'sr-only', multiple: true, accept: 'image/*,application/pdf', onchange: async (e) => {
+              const n = await uploadFiles(l.id, [...e.target.files]);
+              await load(); render();
+              if (n) { snd.ok(); toast(`${plural(n, 'FILE')} ATTACHED`.toUpperCase()); }
+            } }),
             dangerBtn('DELETE', () => act(() => api('DELETE', `/api/logs/${l.id}`))),
           ),
         ))),
@@ -564,7 +698,7 @@
 
     garage() {
       const v = vehicle(), me = S.state.me;
-      const swatch = (c) => { const s = h('span', { class: 'swatch' }); s.style.background = Sprites.PAINT[c]?.[0] || '#888'; return s; };
+      const thumb = (x) => { const c = h('canvas', { class: 'thumb-car', width: 56, height: 34, 'aria-hidden': 'true' }); Sprites.thumb(c, x); return c; };
       const typeLabel = (x) => (x.type !== 'car' ? S.state.types[x.type]?.label : null);
       const sharing = (x) => {
         if (x.members.length < 2 && !x.invites.length) return null;
@@ -574,7 +708,7 @@
       };
       return h('div', {}, head('GARAGE'),
         h('ul', { class: 'cards' }, S.state.vehicles.map((x) => h('li', { class: 'card' + (x.id === S.vid ? ' active' : '') },
-          h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, swatch(x.color), ' ' + x.name), x.id === S.vid ? h('span', { class: 'badge ok', text: 'ACTIVE' }) : null),
+          h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, thumb(x), ' ' + (ownerFirst(x) ? `${ownerFirst(x)}'S ` : '') + x.name), x.id === S.vid ? h('span', { class: 'badge ok', text: 'ACTIVE' }) : null),
           h('div', { class: 'card-meta', text: [typeLabel(x), [x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} ${unitOf(x).U}` : null, x.plate || null].filter(Boolean).join(' / ') }),
           x.vin ? h('div', { class: 'card-meta', text: (x.type === 'boat' ? 'HIN ' : 'VIN ') + x.vin }) : null,
           sharing(x) ? h('div', { class: 'card-meta', text: sharing(x) }) : null,
@@ -589,7 +723,7 @@
         v && v.readings.length ? h('div', {}, h('h3', { text: `${unitOf(v).METER} LOG: ${v.name}` }),
           h('ul', { class: 'rows' }, v.readings.slice(0, 30).map((r) => h('li', {},
             h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${unitOf(v).U}` }),
-            r.log_id ? h('span', { class: 'hint', text: 'SERVICE' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
+            r.log_id || r.fuel_id ? h('span', { class: 'hint', text: r.log_id ? 'SERVICE' : 'FUEL' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
           )))) : null,
       );
     },
@@ -597,29 +731,44 @@
     'vehicle-form'() {
       const x = S.arg?.vehicle && S.state.vehicles.find((y) => y.id === S.arg.vehicle.id);
       const st = S.state;
+      const UNIT_NAMES = { mi: 'MILES', km: 'KILOMETERS', hr: 'ENGINE HOURS' };
       // Types you can add: cars always, the rest only with their DLC pack switched on.
       const types = Object.entries(st.types).filter(([, t]) => !t.dlc || st.settings.dlc[t.dlc]);
       const typeSel = h('select', { name: 'type' }, types.map(([k, t]) => h('option', { value: k, text: t.label })));
-      const unitSel = h('select', { name: 'unit' }, h('option', { value: 'hr', text: 'ENGINE HOURS' }), h('option', { value: 'mi', text: 'MILES' }));
-      const unitField = field('TRACK BY', unitSel);
+      const unitSel = h('select', { name: 'unit' });
+      const typeField = field('TYPE', typeSel), unitField = field('TRACK BY', unitSel);
+      const styleSel = h('select', { name: 'style' });
+      const styleField = field('LOOKS LIKE', styleSel);
+      const preview = h('canvas', { class: 'preview', width: 56, height: 34, role: 'img', 'aria-label': 'Preview' });
       const odoLabel = h('span', { class: 'field-label', text: 'ODOMETER' });
       const odoInput = inp('odometer', '', { inputmode: 'decimal', placeholder: 'MILES' });
-      const vinLabel = h('span', { class: 'field-label', text: x?.type === 'boat' ? 'HULL ID' : 'VIN' });
-      const plateLabel = h('span', { class: 'field-label', text: x?.type === 'boat' ? 'REG NO.' : 'PLATE' });
-      const sync = () => {
-        const t = typeSel.value;
-        unitField.hidden = t !== 'offroad';
-        const hours = t === 'boat' || (t === 'offroad' && unitSel.value === 'hr');
-        odoLabel.textContent = hours ? 'ENGINE HOURS' : 'ODOMETER';
-        odoInput.placeholder = hours ? 'HOURS' : 'MILES';
+      const vinLabel = h('span', { class: 'field-label', text: 'VIN' });
+      const plateLabel = h('span', { class: 'field-label', text: 'PLATE' });
+      const decodeBtn = h('button', { type: 'button', class: 'btn', text: 'DECODE', title: 'Look the VIN up at NHTSA and fill in year, make and model' });
+      const sync = (typeChanged) => {
+        const t = x ? x.type : typeSel.value;
+        if (!x) {
+          if (typeChanged) unitSel.replaceChildren(...st.types[t].units.map((k) => h('option', { value: k, text: UNIT_NAMES[k] })));
+          typeField.hidden = types.length < 2;
+          unitField.hidden = st.types[t].units.length < 2;
+          odoLabel.textContent = unitSel.value === 'hr' ? 'ENGINE HOURS' : 'ODOMETER';
+          odoInput.placeholder = unitSel.value === 'hr' ? 'HOURS' : UNIT_NAMES[unitSel.value];
+        }
+        if (typeChanged) styleSel.replaceChildren(...Sprites.STYLES[t].map(([k, l]) => h('option', { value: k, selected: x?.style === k, text: l })));
+        decodeBtn.hidden = t !== 'car';
+        Sprites.thumb(preview, { type: t, style: styleSel.value, color: form?.querySelector('[name=color]')?.value || x?.color || 'red' });
         vinLabel.textContent = t === 'boat' ? 'HULL ID' : 'VIN';
         plateLabel.textContent = t === 'boat' ? 'REG NO.' : 'PLATE';
       };
-      typeSel.addEventListener('change', sync);
-      unitSel.addEventListener('change', sync);
-      const form = h('form', { class: 'form' },
-        !x && types.length > 1 ? h('div', { class: 'row2' }, field('TYPE', typeSel), unitField) : null,
+      typeSel.addEventListener('change', () => sync(true));
+      unitSel.addEventListener('change', () => sync(false));
+      styleSel.addEventListener('change', () => sync(false));
+      let form = null;
+      form = h('form', { class: 'form' },
+        h('div', { class: 'preview-box' }, preview),
+        x ? null : h('div', { class: 'row2' }, typeField, unitField),
         field('NICKNAME', inp('name', x?.name, { required: true, maxlength: 24, placeholder: 'RAV4' })),
+        h('div', { class: 'inline' }, h('label', { class: 'field' }, vinLabel, inp('vin', x?.vin, { maxlength: 17 })), decodeBtn),
         h('div', { class: 'row2' },
           field('YEAR', inp('year', x?.year, { inputmode: 'numeric', maxlength: 4 })),
           field('MAKE', inp('make', x?.make, { maxlength: 40, placeholder: 'TOYOTA' })),
@@ -629,11 +778,11 @@
           field('TRIM', inp('trim', x?.trim, { maxlength: 40 })),
         ),
         h('div', { class: 'row2' },
-          h('label', { class: 'field' }, vinLabel, inp('vin', x?.vin, { maxlength: 17 })),
           h('label', { class: 'field' }, plateLabel, inp('plate', x?.plate, { maxlength: 12 })),
+          field('PAINT', h('select', { name: 'color', onchange: () => sync(false) }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
         ),
         h('div', { class: 'row2' },
-          field('PAINT', h('select', { name: 'color' }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
+          styleField,
           x ? null : h('label', { class: 'field' }, odoLabel, odoInput),
         ),
         x ? null : h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'std', checked: true }), h('span', { text: 'START WITH THE STANDARD SCHEDULE' })),
@@ -642,13 +791,24 @@
           x ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
         ),
       );
-      if (!x) sync();
+      sync(true);
+      // VIN lookup at NHTSA (free). Only the VIN is sent, and only when this button is pressed.
+      decodeBtn.addEventListener('click', async () => {
+        const el = (n) => form.querySelector(`[name=${n}]`);
+        try {
+          toast('ASKING NHTSA...');
+          const r = await api('POST', '/api/vin/decode', { vin: el('vin').value });
+          for (const k of ['year', 'make', 'model', 'trim']) if (r[k]) el(k).value = r[k];
+          if (!el('name').value && r.model) el('name').value = String(r.model).slice(0, 24);
+          snd.ok();
+          toast(`${[r.year, r.make, r.model].filter(Boolean).join(' ')} FOUND`.toUpperCase());
+        } catch (e) { snd.bad(); toast(e.message); }
+      });
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const d = formData(form);
         d.template = d.std ? 'standard' : 'none';
         delete d.std;
-        if (d.type !== 'offroad') delete d.unit; // cars are miles, boats are hours
         S.view = x ? 'garage' : 'home';
         const out = await act(async () => {
           const r = await api(x ? 'PUT' : 'POST', x ? `/api/vehicles/${x.id}` : '/api/vehicles', d);
@@ -673,7 +833,13 @@
         share = h('div', {}, h('h3', { text: 'SHARED WITH' }),
           h('ul', { class: 'rows' },
             x.members.map((m) => h('li', {}, h('span', { text: `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}` }),
-              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))))),
+              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : [
+                dangerBtn('MAKE OWNER', async () => {
+                  S.view = 'garage';
+                  if (await act(() => api('POST', `/api/vehicles/${x.id}/transfer`, { user_id: m.id }))) { snd.ok(); toast(`${m.name.toUpperCase()} NOW OWNS ${x.name.toUpperCase()}`); } else S.view = 'vehicle-form';
+                }),
+                dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))),
+              ])),
             x.invites.map((em) => h('li', {}, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
               dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))))),
           ),
@@ -705,6 +871,8 @@
           stat(`${u.word.toUpperCase()} TRACKED`, mi(miles)),
           stat(`COST PER ${u.per}`, miles ? '$' + (total / 100 / miles).toFixed(u.u === 'hr' ? 2 : 3) : '---'),
           stat(`${u.word.toUpperCase()} PER DAY`, v.estimate ? String(v.estimate.per_day) : '---'),
+          v.fuel.entries.length ? stat('FUEL SPENT', money(v.fuel.total_cents)) : null,
+          v.fuel.entries.length ? stat(`AVERAGE ${X.econLabel(v)}`, v.fuel.average != null ? String(v.fuel.average) : '---') : null,
         ),
         years.length ? h('div', {}, h('h3', { text: 'SPEND BY YEAR' }),
           h('ul', { class: 'yearbars' }, years.map((y) => h('li', {}, h('span', { class: 'lbl', text: y }), bar(byYear[y] / maxY, 'xp'), h('span', { class: 'num', text: money(byYear[y]) }))))) : null,
@@ -746,6 +914,22 @@
           $('#dialog').scrollIntoView({ block: 'start' });
         } else toast(`${p.name} SWITCHED OFF`);
       };
+      const reminders = () => {
+        if (!st.features.reminders) return h('p', { class: 'hint', text: 'Not set up on this server. Set NTFY_URL to turn reminders on.' });
+        const n = st.settings.notify;
+        const topic = h('input', { type: 'text', value: n.topic, placeholder: 'TOPIC NAME', 'aria-label': 'ntfy topic', autocomplete: 'off', maxlength: 64 });
+        const save = async (enabled) => {
+          if (await act(() => api('PUT', '/api/me/settings', { notify: { topic: topic.value.trim(), enabled } }))) { snd.ok(); toast(enabled ? 'REMINDERS ON' : 'REMINDERS OFF'); }
+        };
+        return h('div', { class: 'form' },
+          h('p', { class: 'hint', text: 'Gus sends a push through your ntfy server when something comes due. Pick a topic name and subscribe to it in the ntfy app.' }),
+          h('div', { class: 'share-row' }, topic, h('button', { type: 'button', class: 'btn primary', text: n.enabled ? 'SAVE' : 'TURN ON', onclick: () => save(true) })),
+          n.topic ? h('div', { class: 'form-actions' },
+            h('button', { type: 'button', class: 'btn', text: 'SEND TEST', onclick: () => api('POST', '/api/me/notify/test').then(() => { snd.ok(); toast('TEST SENT'); }, (e) => { snd.bad(); toast(e.message); }) }),
+            n.enabled ? h('button', { type: 'button', class: 'btn', text: 'TURN OFF', onclick: () => save(false) }) : null,
+          ) : null,
+        );
+      };
       return h('div', {}, head('OPTIONS'),
         h('div', { class: 'form' },
           sso() ? h('div', { class: 'opt-row' }, h('span', { text: `PLAYER: ${(st.me.name || st.me.email).toUpperCase()}` }),
@@ -753,8 +937,35 @@
           field('SCREEN', h('select', { onchange: (e) => { LS.set('theme', e.target.value); applyTheme(); } },
             Object.entries(themes).map(([k, label]) => h('option', { value: k, selected: LS.get('theme', 'gbc') === k, text: label })))),
           h('div', { class: 'opt-row' }, h('span', { text: 'SOUND' }), h('button', { type: 'button', class: 'btn', text: snd.on ? 'ON' : 'OFF', onclick: () => { toggleSound(); render(); } })),
+          h('div', { class: 'opt-row' }, h('span', { text: 'MUSIC' }), h('button', { type: 'button', class: 'btn', text: LS.get('music', false) ? 'ON' : 'OFF', onclick: () => {
+            const on = !LS.get('music', false);
+            LS.set('music', on);
+            if (on) X.music.start(); else X.music.stop();
+            render();
+          } })),
           h('div', { class: 'opt-row' }, h('span', { text: 'BACKUP (JSON)' }), h('a', { class: 'btn', href: '/api/export', download: '', text: 'DOWNLOAD' })),
           h('div', { class: 'opt-row' }, h('span', { text: 'RESTORE BACKUP' }), file, h('label', { class: 'btn', for: 'import-file', text: 'CHOOSE FILE' })),
+        ),
+        h('h3', { text: 'GUS CALLS YOU' }),
+        (() => {
+          const name = h('input', { type: 'text', value: st.settings.call_me, maxlength: 24, 'aria-label': 'What Gus calls you', placeholder: (st.me.nickname || st.me.first || 'YOUR NAME').toUpperCase(), autocomplete: 'off' });
+          return h('div', { class: 'form' },
+            h('div', { class: 'share-row' }, name, h('button', { type: 'button', class: 'btn primary', text: 'SAVE', onclick: async () => {
+              if (await act(() => api('PUT', '/api/me/settings', { call_me: name.value.trim() }))) { snd.ok(); LS.set('briefed', null); toast(S.state.me.call_me ? `GUS: "GOT IT, ${S.state.me.call_me.toUpperCase()}."` : 'GUS WILL KEEP IT FORMAL'); }
+            } })),
+            sso() ? h('p', { class: 'hint', text: 'Leave it blank to use the nickname from your sign-in provider, or your first name.' }) : null);
+        })(),
+        h('h3', { text: 'PUSH REMINDERS' }),
+        reminders(),
+        h('h3', { text: 'DASHBOARD TOKEN' }),
+        h('p', { class: 'hint', text: 'A read-only key for /api/summary, for Home Assistant and other dashboards.' }),
+        S.token ? field('COPY IT NOW. IT IS NOT SHOWN AGAIN.', h('input', { type: 'text', readonly: true, class: 'token', value: S.token, onfocus: (e) => e.target.select() })) : null,
+        h('div', { class: 'form-actions' },
+          h('button', { type: 'button', class: 'btn', text: st.features.api_token ? 'REPLACE TOKEN' : 'CREATE TOKEN', onclick: async () => {
+            const out = await act(() => api('POST', '/api/me/token'));
+            if (out) { S.token = out.token; snd.ok(); render(); }
+          } }),
+          st.features.api_token ? dangerBtn('REVOKE', async () => { S.token = null; await act(() => api('DELETE', '/api/me/token')); }) : null,
         ),
         h('h3', { text: 'DLC PACKS' }),
         h('ul', { class: 'cards' }, packs.map((p) => {
@@ -768,6 +979,13 @@
       );
     },
   };
+
+  const X = window.GBExtras({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
+  Object.assign(views, X.views);
+  // Browsers only allow audio after a click or key press, so the music waits for one.
+  const startMusic = () => { if (LS.get('music', false)) X.music.start(); };
+  document.addEventListener('pointerdown', startMusic, { once: true });
+  document.addEventListener('keydown', startMusic, { once: true });
 
   function render() {
     if (!S.state) return;
@@ -817,7 +1035,8 @@
     const t = $('#title'), btn = $('#start');
     t.hidden = false;
     btn.textContent = S.signedOut ? 'SIGN IN' : 'PRESS START';
-    Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', frame: 0, mood: 'great', showCar: true });
+    Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', style: vehicle()?.style, type: vehicle()?.type, frame: 0, mood: 'great', showCar: true, level: S.state?.level });
+    $('#tagline').textContent = G.pick(G.TAGLINES, new Date().toDateString());
     btn.focus();
     if (titleBound) return;
     titleBound = true;
