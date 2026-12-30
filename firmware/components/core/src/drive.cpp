@@ -10,7 +10,7 @@ namespace {
 constexpr float kPreS = 120, kPostS = 60;
 constexpr float kOverheatC = 115, kLowRunningV = 11.8f;
 constexpr float kLowVoltsForS = 5;                  // starting a big load dips for a moment
-constexpr float kMafToLitres = 1.0f / (14.7f * 745.0f);  // grams of air to litres of petrol
+constexpr float kMafToLitres = 1.0f / (14.7f * 745.0f);  // grams of air to litres of petrol; a diesel runs on far more air, so not for those
 constexpr size_t kMaxRows = 280;                    // the server takes 300
 
 // Round to `decimals` and drop trailing zeros; null for what is not known.
@@ -51,6 +51,7 @@ Drive::Drive(ObdClient& obd, Env env, float rest_volts, std::string fallback_vin
   if (vin_.empty() && valid_vin(fallback_vin)) vin_ = fallback_vin;
   has_maf_ = obd_.supports(0x10);
   maker_.probe(obd_, vin_);
+  diesel_ = obd_.value(0x51) == 4 || known_diesel(vin_);
   last_answer_at_ = env_.unix_time();
 }
 
@@ -117,13 +118,13 @@ bool Drive::tick(float dt_s, float volts) {
 
 void Drive::slow_poll() {
   poll(0x2F, kFuel);
-  if (vin_.empty() && !(vin_ = obd_.vin()).empty()) maker_.probe(obd_, vin_);
+  if (vin_.empty() && !(vin_ = obd_.vin()).empty()) maker_.probe(obd_, vin_), diesel_ |= known_diesel(vin_);
   if (ticks_ == 60) maker_.probe(obd_, vin_);  // units that were still starting up the first time
   for (Extra e : {Extra::kTank, Extra::kTires, Extra::kMisfires, Extra::kOilReset}) maker_.read(obd_, e, extras_);
   read_meter();
   const Bytes ready = obd_.read(0x01);
   Readiness r;
-  if (decode_readiness(ready.data(), ready.size(), r)) readiness_ = r;
+  if (decode_readiness(ready.data(), ready.size(), r)) readiness_ = r, diesel_ |= r.diesel;
 
   std::vector<std::string> list;
   if (obd_.codes(0x07, list)) { pending_ = list; pending_ok_ = true; }
@@ -232,7 +233,7 @@ std::vector<Record> Drive::summary() const {
 
   std::string t = head("trip", trip_id_, vin_, last_answer_at_);
   t += ",\"duration_s\":" + num(duration_, 0) + ",\"distance_km\":" + num(distance_, 2) + ",\"idle_s\":" + num(std::min(idle_, duration_), 0);
-  t += ",\"max_kmh\":" + num(max_speed_, 0) + ",\"fuel_l\":" + (has_maf_ ? num(fuel_, 2) : "null") + ",\"coolant_max_c\":" + num(coolant_max_, 0);
+  t += ",\"max_kmh\":" + num(max_speed_, 0) + ",\"fuel_l\":" + (has_maf_ && !diesel_ ? num(fuel_, 2) : "null") + ",\"coolant_max_c\":" + num(coolant_max_, 0);
   if (!std::isnan(gearbox_max_)) t += ",\"gearbox_max_c\":" + num(gearbox_max_, 0);
   if (!std::isnan(oil_max_)) t += ",\"oil_max_c\":" + num(oil_max_, 0);
   t += "}";

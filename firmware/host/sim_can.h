@@ -17,6 +17,7 @@ struct SimEcu {
   int address = -1;                        // shares its id: first byte of every frame
   gb::Bytes rest;                          // what is left of a long answer, waiting for the go-ahead
   uint8_t next = 1;
+  uint32_t request_id = 0;                 // 0: 8 below the answer
 };
 
 class SimBus : public gb::CanBus {
@@ -38,7 +39,7 @@ class SimBus : public gb::CanBus {
     if (!plugged) return false;
     if (f.ext != ext) return true;  // someone acknowledges it, nobody answers
     for (auto& e : ecus) {
-      const uint32_t phys = ext ? 0x18DA00F1u | ((e.reply_id & 0xFF) << 8) : e.reply_id - 8;
+      const uint32_t phys = ext ? 0x18DA00F1u | ((e.reply_id & 0xFF) << 8) : e.request_id ? e.request_id : e.reply_id - 8;
       const bool functional = f.id == (ext ? 0x18DB33F1u : 0x7DFu);
       if (e.mute || (!functional && f.id != phys)) continue;
       const int skip = e.address >= 0 ? 1 : 0;
@@ -146,6 +147,41 @@ struct SimCar {
     bus.ecus[3].reply_id = 0x758;
     bus.ecus[3].address = 0x2A;
     bus.ecus[3].answers[{0x21, 0x30}] = {0x61, 0x30, 0xAD, 0xAB, 0xA9, 0xAF, 0};
+    refresh();
+  }
+
+  SimEcu& add(uint32_t reply_id, uint32_t request_id = 0) {
+    bus.ecus.push_back({});
+    bus.ecus.back().reply_id = reply_id;
+    bus.ecus.back().request_id = request_id;
+    return bus.ecus.back();
+  }
+  // Frames captured from 2016 Sonatas.
+  void make_sonata() {
+    vin = "5NPE24AF0GH000001";
+    has_odometer = false;
+    add(0x7CE).answers[{0x22, 0xB0, 0x02}] = {0x62, 0xB0, 0x02, 0xC0, 0, 0, 0, 0x16, 0x9F, 0};
+    add(0x7DE).answers[{0x21, 0x06}] = {0x61, 0x06, 0x80, 0x37, 0xA3, 0xE4, 0x6A, 0x38, 0x1C, 0x0A, 0x80, 0x37, 0xBB, 0xA7, 0x78, 0x39, 0x1C, 0x12, 0x80, 0x37,
+                                        0x9A, 0xBE, 0x76, 0x37, 0x1C, 0x1A, 0x80, 0x37, 0xB7, 0xF0, 0x78, 0x37, 0x1D, 0x22};
+    bus.ecus[0].answers[{0x22, 0xE0, 0x01}] = {0x62, 0xE0, 0x01, 0x9B, 0xB7, 0x3E, 0, 0xD1, 0xCE, 0x4B, 0, 0, 0x64, 0, 0, 0, 0, 0x1D, 0x03, 0x8B,
+                                               0x62, 0x80, 0x29, 0x15, 0, 0, 0x5D, 0, 0xB8, 0x0D, 0x01, 0x69, 0x22, 0x03, 0x04, 0x01, 0x80, 0xB9, 0x60, 0x1B, 0x06};
+    bus.ecus[1].answers[{0x21, 0xA0}] = {0x61, 0xA0, 0xFF, 0x3F, 0, 0, 0, 0, 0, 0x11, 0, 0, 0, 0, 0, 0x6E, 0, 0, 0, 0, 0, 0, 0x0B, 0, 0, 0xFF, 0xF0};
+    refresh();
+  }
+  // The odometer frames are from a 2014 QX60, the tires from a 2023.
+  void make_qx60(bool with_tires) {
+    vin = "5N1DL0MN0KC000001";
+    has_odometer = false;
+    auto& dash = add(0x763, 0x743).answers;
+    dash[{0x21, 0x01}] = {0x61, 0x01, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x29, 0x77, 0x22, 0xF8, 0x10};
+    if (with_tires) for (uint8_t i = 0; i < 4; i++) dash[{0x22, 0x0E, static_cast<uint8_t>(0x25 + i)}] = {0x62, 0x0E, static_cast<uint8_t>(0x25 + i), static_cast<uint8_t>(i == 2 ? 0 : 0x7C + i)};
+    refresh();
+  }
+  // Made up: nobody has recorded these.
+  void make_duramax() {
+    vin = "1GCHK23D06F000001";
+    has_odometer = false;
+    add(0x7EA).answers[{0x22, 0x19, 0x40}] = {0x62, 0x19, 0x40, 130};
     refresh();
   }
 

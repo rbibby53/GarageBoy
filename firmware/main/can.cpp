@@ -69,9 +69,9 @@ bool TwaiBus::start(uint32_t bitrate, bool listen_only) {
 bool TwaiBus::filter(bool ext) {
   twai_node_disable(node_);
   twai_mask_filter_config_t f = {};
-  // Short ids: 7x8 to 7xF, which covers the standard units (7E8..7EF) and Toyota's dash, climate and tire units.
-  f.id = ext ? 0x18DAF100 : 0x708;
-  f.mask = ext ? 0x1FFFFF00 : 0x708;
+  // Short ids: 600 to 7FF, where every control unit we know answers. ObdClient picks out the right one.
+  f.id = ext ? 0x18DAF100 : 0x600;
+  f.mask = ext ? 0x1FFFFF00 : 0x600;
   f.is_ext = ext;
   ext_ = ext;
   return twai_node_config_mask_filter(node_, 0, &f) == ESP_OK && twai_node_enable(node_) == ESP_OK;

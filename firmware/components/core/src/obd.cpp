@@ -13,8 +13,8 @@ constexpr uint32_t kNextFrameMs = 250;     // between frames of a long answer
 constexpr uint32_t kPendingMs = 5000;      // after "please wait" (7F xx 78)
 constexpr size_t kMaxMessage = 512;
 
-// 01 to 09 are the standard ones; 21 is "read data by local identifier", which has no way to write.
-bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x07 || mode == 0x09 || mode == 0x21; }
+// 01 to 09 are the standard ones; 21 and 22 are "read data by identifier", which have no way to write.
+bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x07 || mode == 0x09 || mode == 0x21 || mode == 0x22; }
 }  // namespace
 
 // ---- decoding ----------------------------------------------------------------
@@ -29,6 +29,7 @@ float decode_pid(uint8_t pid, const uint8_t* d, size_t n) {
     case 0x0D: return n >= 1 ? static_cast<float>(d[0]) : NAN;                      // km/h
     case 0x10: return n >= 2 ? u16() / 100.0f : NAN;                                // airflow: g/s
     case 0x31: return n >= 2 ? u16() : NAN;                                         // km since codes were cleared
+    case 0x51: return n >= 1 ? static_cast<float>(d[0]) : NAN;                      // kind of fuel; 4 is diesel
     default: return NAN;
   }
 }
@@ -39,6 +40,7 @@ bool decode_readiness(const uint8_t* d, size_t n, Readiness& out) {
   static const char* const kSpark[8] = {"catalyst", "heated_catalyst", "evap", "secondary_air", nullptr, "o2_sensor", "o2_heater", "egr"};
   static const char* const kDiesel[8] = {"nmhc_catalyst", "nox", nullptr, "boost", nullptr, "exhaust_sensor", "pm_filter", "egr"};
   out.mil = d[0] & 0x80;
+  out.diesel = d[1] & 0x08;
   out.monitors.clear();
   for (int i = 0; i < 3; i++) if (d[1] & (1 << i)) out.monitors[kAlways[i]] = !(d[1] & (1 << (i + 4)));
   const auto& names = d[1] & 0x08 ? kDiesel : kSpark;
@@ -72,7 +74,8 @@ bool ObdClient::send_single(uint32_t id, const Bytes& payload, int address) {
   return bus_.send(f);
 }
 
-uint32_t ObdClient::request_id(uint32_t reply_id) const {
+uint32_t ObdClient::request_id(uint32_t reply_id, const Unit& unit) const {
+  if (unit.request_id) return unit.request_id;
   return ext_ ? 0x18DA00F1u | ((reply_id & 0xFF) << 8) : reply_id - 8;
 }
 
@@ -85,12 +88,12 @@ std::vector<Reply> ObdClient::ask(const Bytes& request, Unit unit) {
   std::vector<Reply> done;
   const uint32_t to = unit.reply_id;
   const int skip = unit.address >= 0 ? 1 : 0;  // the address takes the first byte of every frame
-  if (request.empty() || request.size() > 7u - static_cast<size_t>(skip) || (skip && !to) || !read_only(request[0])) return done;
+  if (request.empty() || request.size() > 7u - static_cast<size_t>(skip) || (skip && !to) || (request[0] == 0x22 && request.size() != 3) || !read_only(request[0])) return done;
   const uint8_t mode = request[0];
 
   Frame f;
   for (int i = 0; i < 64 && bus_.recv(f, 0); i++) {}  // late answers to an earlier question
-  if (!send_single(to ? request_id(to) : ext_ ? kFunctional29 : kFunctional11, request, unit.address)) return done;
+  if (!send_single(to ? request_id(to, unit) : ext_ ? kFunctional29 : kFunctional11, request, unit.address)) return done;
 
   struct Partial { size_t want; uint8_t next; Bytes data; uint32_t deadline; };
   std::map<uint32_t, Partial> parts;
@@ -105,7 +108,8 @@ std::vector<Reply> ObdClient::ask(const Bytes& request, Unit unit) {
     }
     // Must be the answer to this very question.
     if (data.empty() || data[0] != (mode | 0x40)) return;
-    if (request.size() > 1 && (data.size() < 2 || data[1] != request[1])) return;
+    const size_t echo = mode == 0x22 ? 3 : std::min<size_t>(request.size(), 2);  // service 22 has two-byte identifiers
+    if (data.size() < echo || !std::equal(request.begin() + 1, request.begin() + static_cast<long>(echo), data.begin() + 1)) return;
     waiting.erase(id);
     for (const auto& r : done) if (r.id == id) return;
     done.push_back({id, std::move(data)});
@@ -139,7 +143,7 @@ std::vector<Reply> ObdClient::ask(const Bytes& request, Unit unit) {
       if (n < static_cast<size_t>(len) || n > kMaxMessage) continue;
       parts[f.id] = {n, 1, Bytes(b + 2, b + len), bus_.now_ms() + kNextFrameMs};
       Frame go;  // "send the rest, no pauses"
-      go.id = request_id(f.id);
+      go.id = request_id(f.id, unit);
       go.ext = ext_;
       go.len = 8;
       if (skip) go.data[0] = static_cast<uint8_t>(unit.address);

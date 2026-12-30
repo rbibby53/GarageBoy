@@ -84,7 +84,7 @@ static void read_only() {
   r.obd.connect();
   r.bus.sent.clear();
   for (int mode = 0; mode < 256; mode++) {
-    if (mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 9 || mode == 0x21) continue;
+    if (mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 9 || mode == 0x21 || mode == 0x22) continue;
     CHECK(r.obd.ask({static_cast<uint8_t>(mode)}).empty());
     r.obd.ask({static_cast<uint8_t>(mode), 0x01}, Unit{r.obd.ecu()});
     r.obd.ask({static_cast<uint8_t>(mode), 0x01}, Unit{0x758, 0x2A});
@@ -228,16 +228,58 @@ static void toyota() {
   CHECK(has(f.summary()[0].json, "\"odometer_km\":null") && !has(f.summary()[1].json, "gearbox"));
 
   // Any other car is not asked a thing beyond the standard.
-  for (const char* vin : {"JTMS1M00000000001", "2T3DFREV0KW000001", "1FTDFREV0DW000001"}) {
+  for (const char* vin : {"JTMS1M00000000001", "JTMHY7AJ0D4000001", "5N1DR2MN0KC000001", "KMHE24L10GA000001", "1GCHK23U06F000001", "2GCEK13T061000001", "2T3DFREV0KW000001", "1FTDFREV0DW000001"}) {
     Rig o;
     o.car.vin = vin;
     o.car.refresh();
     o.obd.connect();
     Drive g(o.obd, o.env(), NAN);
     o.drive(g, 70, 60);
-    for (const auto& x : o.bus.sent) CHECK(x.data[1] != 0x21 && x.data[2] != 0x21);
+    for (const auto& x : o.bus.sent) CHECK(x.data[1] != 0x21 && x.data[2] != 0x21 && x.data[1] != 0x22);
     CHECK(!has(g.summary()[0].json, "extra"));
   }
+}
+
+static void family() {
+  auto summary = [](Rig& r) {
+    r.obd.connect();
+    Drive d(r.obd, r.env(), NAN);
+    r.drive(d, 90, 60);
+    auto s = d.summary();
+    return s[0].json + s[1].json;
+  };
+  Rig sonata;
+  sonata.car.make_sonata();
+  std::string s = summary(sonata);
+  CHECK(has(s, "\"extra\":{\"tank_l\":11,\"tires_bar\":[1.46,1.65,1.63,1.65]}"));  // 21.2, 24, 23.6 and 24 psi
+  CHECK(has(s, "\"gearbox_max_c\":70,\"oil_max_c\":91"));
+  CHECK(has(s, "\"odometer_km\":null") && has(s, "\"since_clear_km\":42"));  // so GarageBoy asks for a starting point
+
+  Rig qx60;
+  qx60.car.make_qx60(false);
+  s = summary(qx60);
+  CHECK(has(s, "\"odometer_km\":141687,") && !has(s, "extra"));
+  Rig newer;
+  newer.car.make_qx60(true);
+  s = summary(newer);
+  CHECK(has(s, "\"tires_bar\":[2.14,2.15,null,2.19]"));
+
+  Rig truck;
+  truck.car.make_duramax();
+  s = summary(truck);
+  CHECK(has(s, "\"gearbox_max_c\":90") && has(s, "\"fuel_l\":null"));  // airflow says nothing about a diesel's fuel
+  Rig petrol;
+  s = summary(petrol);
+  CHECK(!has(s, "\"fuel_l\":null"));
+
+  // A late answer to another identifier is not taken for this one.
+  Rig late;
+  late.car.make_qx60(true);
+  late.obd.connect();
+  auto& dash = late.bus.ecus.back().answers;
+  dash[{0x22, 0x0E, 0x26}] = {0x62, 0x0E, 0x25, 0x7C};
+  CHECK(late.obd.ask({0x22, 0x0E, 0x26}, Unit{0x763, -1, 0x743}).empty());
+  CHECK(late.obd.ask({0x22, 0x0E}, Unit{0x763, -1, 0x743}).empty());
 }
 
 static void no_clock_no_vin() {
@@ -397,6 +439,7 @@ int main(int argc, char** argv) {
   a_drive();
   faults();
   toyota();
+  family();
   no_clock_no_vin();
   engine_rules();
   store();

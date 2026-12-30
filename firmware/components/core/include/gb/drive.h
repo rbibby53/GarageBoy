@@ -73,6 +73,7 @@ class Drive {
   std::set<std::string> known_;
   std::set<std::string> fired_;
   Maker maker_;
+  bool diesel_ = false;
   Extras extras_;
   float gearbox_max_ = NAN, oil_max_ = NAN;
   std::string freeze_code_;
