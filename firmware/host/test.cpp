@@ -84,9 +84,10 @@ static void read_only() {
   r.obd.connect();
   r.bus.sent.clear();
   for (int mode = 0; mode < 256; mode++) {
-    if (mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 9) continue;
+    if (mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 9 || mode == 0x21) continue;
     CHECK(r.obd.ask({static_cast<uint8_t>(mode)}).empty());
-    r.obd.ask({static_cast<uint8_t>(mode), 0x01}, r.obd.ecu());
+    r.obd.ask({static_cast<uint8_t>(mode), 0x01}, Unit{r.obd.ecu()});
+    r.obd.ask({static_cast<uint8_t>(mode), 0x01}, Unit{0x758, 0x2A});
   }
   CHECK(r.bus.sent.empty());
 }
@@ -178,6 +179,65 @@ static void faults() {
   q.clock = 0;
   for (int i = 0; i < 70; i++) e.tick(1, 14);
   CHECK(has(e.summary()[0].json, "\"codes\":null"));
+}
+
+static void toyota() {
+  Rig r;
+  r.car.make_rav4();
+  r.obd.connect();
+  CHECK(r.obd.vin() == "2T3DFREV0DW000001");
+  Drive d(r.obd, r.env(), NAN);
+  r.drive(d, 90, 60);
+  auto s = d.summary();
+  CHECK(has(s[0].json, "\"odometer_km\":153599,"));
+  CHECK(has(s[0].json, "\"extra\":{\"tank_l\":53.5,\"tires_bar\":[2.48,2.45,2.41,2.52],\"misfires\":[0,0,0,0]}"));
+  CHECK(has(s[1].json, "\"gearbox_max_c\":78,\"oil_max_c\":87"));
+  // A sensor goes quiet: its last value stays, and is not mistaken for a flat tire.
+  r.bus.ecus[3].answers[{0x21, 0x30}] = {0x61, 0x30, 0xAD, 0, 0xFF, 0x80, 0};
+  // Counts are kept at their highest.
+  auto& m = r.bus.ecus[0].answers[{0x21, 0x45}];
+  m[6] = 7;
+  r.drive(d, 60, 60);
+  m[6] = 2;
+  r.drive(d, 60, 60);
+  s = d.summary();
+  CHECK(has(s[0].json, "\"tires_bar\":[2.48,2.45,2.41,1.71],\"misfires\":[0,7,0,0]"));
+  r.car.stored = {{0x03, 0x02}};
+  r.drive(d, 130, 60);
+  CHECK(r.events.size() == 1 && has(r.events[0].json, "\"fuel_level\",\"gearbox_c\",\"oil_c\"]") && has(r.events[0].json, ",77.5,87]"));
+
+  // The dash is slower to start than the engine computer.
+  Rig late;
+  late.car.make_rav4();
+  late.obd.connect();
+  late.bus.ecus[2].mute = true;
+  Drive e(late.obd, late.env(), NAN);
+  late.drive(e, 5, 60);
+  late.bus.ecus[2].mute = false;
+  late.drive(e, 60, 60);
+  CHECK(has(e.summary()[0].json, "\"tank_l\":53.5"));
+
+  // Answers that make no sense are not used.
+  Rig odd;
+  odd.car.make_rav4();
+  odd.bus.ecus[0].answers[{0x21, 0x28}] = {0x61, 0x28, 0xFF, 0xFF, 0xFF};
+  odd.bus.ecus[0].answers[{0x21, 0x82}] = {0x61, 0x82, 0xFF, 0xFF};
+  odd.obd.connect();
+  Drive f(odd.obd, odd.env(), NAN);
+  odd.drive(f, 60, 60);
+  CHECK(has(f.summary()[0].json, "\"odometer_km\":null") && !has(f.summary()[1].json, "gearbox"));
+
+  // Any other car is not asked a thing beyond the standard.
+  for (const char* vin : {"JTMS1M00000000001", "2T3DFREV0KW000001", "1FTDFREV0DW000001"}) {
+    Rig o;
+    o.car.vin = vin;
+    o.car.refresh();
+    o.obd.connect();
+    Drive g(o.obd, o.env(), NAN);
+    o.drive(g, 70, 60);
+    for (const auto& x : o.bus.sent) CHECK(x.data[1] != 0x21 && x.data[2] != 0x21);
+    CHECK(!has(g.summary()[0].json, "extra"));
+  }
 }
 
 static void no_clock_no_vin() {
@@ -290,10 +350,11 @@ static void store() {
 }
 
 // For the end-to-end test: one drive with a fault, queued in `dir`.
-static int demo(const std::string& dir, int64_t start, bool odometer) {
+static int demo(const std::string& dir, int64_t start, char kind) {
   srandom(static_cast<unsigned>(start));
   Rig r;
-  r.car.has_odometer = odometer;
+  r.car.has_odometer = kind != '0';
+  if (kind == 't') r.car.make_rav4();
   r.clock = start;
   r.obd.connect();
   Store s(dir);
@@ -313,7 +374,7 @@ static int demo(const std::string& dir, int64_t start, bool odometer) {
 
 int main(int argc, char** argv) {
   const std::string cmd = argc > 2 ? argv[1] : "";
-  if (cmd == "drive" && argc == 5) return demo(argv[2], atoll(argv[3]), argv[4][0] == '1');
+  if (cmd == "drive" && argc == 5) return demo(argv[2], atoll(argv[3]), argv[4][0]);
   if (cmd == "batch") {
     std::vector<std::string> x;
     printf("%s", Store(argv[2]).batch("host", x).c_str());
@@ -335,6 +396,7 @@ int main(int argc, char** argv) {
   codes();
   a_drive();
   faults();
+  toyota();
   no_clock_no_vin();
   engine_rules();
   store();

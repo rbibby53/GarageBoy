@@ -32,7 +32,7 @@ const std::map<uint8_t, const char*> kFreeze = {
     {0x04, "load"}, {0x05, "coolant_c"}, {0x06, "stft"}, {0x07, "ltft"}, {0x0C, "rpm"}, {0x0D, "speed_kmh"}, {0x0F, "intake_c"}, {0x10, "maf"}, {0x11, "throttle"}};
 }  // namespace
 
-const char* const Drive::kNames[kFields] = {"speed_kmh", "rpm", "load", "throttle", "maf", "coolant_c", "intake_c", "stft", "ltft", "volts", "fuel_level"};
+const char* const Drive::kNames[kFields] = {"speed_kmh", "rpm", "load", "throttle", "maf", "coolant_c", "intake_c", "stft", "ltft", "volts", "fuel_level", "gearbox_c", "oil_c"};
 
 std::string iso_time(int64_t unix_s) {
   const time_t t = static_cast<time_t>(unix_s);
@@ -50,6 +50,7 @@ Drive::Drive(ObdClient& obd, Env env, float rest_volts, std::string fallback_vin
   vin_ = obd_.vin();
   if (vin_.empty() && valid_vin(fallback_vin)) vin_ = fallback_vin;
   has_maf_ = obd_.supports(0x10);
+  maker_.probe(obd_, vin_);
   last_answer_at_ = env_.unix_time();
 }
 
@@ -74,6 +75,8 @@ bool Drive::tick(float dt_s, float volts) {
       poll(0x0F, kIntake);
       poll(0x06, kStft);
       poll(0x07, kLtft);
+      if (maker_.read(obd_, Extra::kGearboxTemp, extras_)) now_.v[kGearbox] = extras_.gearbox_c, gearbox_max_ = std::fmax(gearbox_max_, extras_.gearbox_c);
+      if (maker_.read(obd_, Extra::kOilTemp, extras_)) now_.v[kOil] = extras_.oil_c, oil_max_ = std::fmax(oil_max_, extras_.oil_c);
     }
     if (ticks_ % 60 == 0) slow_poll();
     else if (before > 0 && now_.v[kSpeed] == 0) read_meter();  // this may be the last stop
@@ -114,7 +117,9 @@ bool Drive::tick(float dt_s, float volts) {
 
 void Drive::slow_poll() {
   poll(0x2F, kFuel);
-  if (vin_.empty()) vin_ = obd_.vin();
+  if (vin_.empty() && !(vin_ = obd_.vin()).empty()) maker_.probe(obd_, vin_);
+  if (ticks_ == 60) maker_.probe(obd_, vin_);  // units that were still starting up the first time
+  for (Extra e : {Extra::kTank, Extra::kTires, Extra::kMisfires, Extra::kOilReset}) maker_.read(obd_, e, extras_);
   read_meter();
   const Bytes ready = obd_.read(0x01);
   Readiness r;
@@ -142,6 +147,8 @@ void Drive::read_meter() {
   if (obd_.supports(0xA6)) {
     const Bytes d = obd_.read(0xA6);
     if (d.size() >= 4) odometer_km_ = ((static_cast<uint32_t>(d[0]) << 24) | (d[1] << 16) | (d[2] << 8) | d[3]) / 10.0;
+  } else if (maker_.read(obd_, Extra::kOdometer, extras_)) {
+    odometer_km_ = extras_.odometer_km;
   }
   const float since = obd_.value(0x31);
   if (!std::isnan(since)) since_clear_km_ = since;
@@ -161,11 +168,13 @@ void Drive::end_recording() {
   std::string s = head("event", env_.new_id(), vin_, r.at);
   const std::string id = s.substr(7, s.find('"', 7) - 7);
   s += ",\"reason\":\"" + std::string(r.reason) + "\",\"detail\":\"" + r.detail + "\",\"fields\":[\"t\"";
-  for (const char* n : kNames) s += std::string(",\"") + n + "\"";
+  // The maker's own only where the car has them.
+  auto has = [&](int f) { return f == kGearbox ? maker_.has(Extra::kGearboxTemp) : f == kOil ? maker_.has(Extra::kOilTemp) : true; };
+  for (int f = 0; f < kFields; f++) if (has(f)) s += std::string(",\"") + kNames[f] + "\"";
   s += "],\"rows\":[";
   for (size_t i = 0; i < r.rows.size(); i++) {
     s += (i ? ",[" : "[") + num(r.rows[i].t - r.zero);
-    for (float x : r.rows[i].v) s += "," + num(x);
+    for (int f = 0; f < kFields; f++) if (has(f)) s += "," + num(r.rows[i].v[f]);
     s += "]";
   }
   s += "]}";
@@ -204,11 +213,29 @@ std::vector<Record> Drive::summary() const {
     for (const auto& x : pending_) if (std::find(stored_.begin(), stored_.end(), x) == stored_.end()) add(x, "pending", false);
     c += "]";
   } else c += "null";  // not the same as none: the server would mark them all as gone
+  std::string x;
+  auto extra = [&](const char* name, const std::string& value) { x += (x.empty() ? "\"" : ",\"") + std::string(name) + "\":" + value; };
+  if (!std::isnan(extras_.tank_l)) extra("tank_l", num(extras_.tank_l));
+  if (!std::isnan(extras_.since_oil_reset_km)) extra("since_oil_reset_km", num(extras_.since_oil_reset_km, 0));
+  if (!extras_.tires_bar.empty()) {
+    std::string a;
+    for (float b : extras_.tires_bar) a += (a.empty() ? "" : ",") + num(b, 2);
+    extra("tires_bar", "[" + a + "]");
+  }
+  if (!extras_.misfires.empty()) {
+    std::string a;
+    for (int n : extras_.misfires) a += (a.empty() ? "" : ",") + std::to_string(n);
+    extra("misfires", "[" + a + "]");
+  }
+  if (!x.empty()) c += ",\"extra\":{" + x + "}";
   c += "}";
 
   std::string t = head("trip", trip_id_, vin_, last_answer_at_);
   t += ",\"duration_s\":" + num(duration_, 0) + ",\"distance_km\":" + num(distance_, 2) + ",\"idle_s\":" + num(std::min(idle_, duration_), 0);
-  t += ",\"max_kmh\":" + num(max_speed_, 0) + ",\"fuel_l\":" + (has_maf_ ? num(fuel_, 2) : "null") + ",\"coolant_max_c\":" + num(coolant_max_, 0) + "}";
+  t += ",\"max_kmh\":" + num(max_speed_, 0) + ",\"fuel_l\":" + (has_maf_ ? num(fuel_, 2) : "null") + ",\"coolant_max_c\":" + num(coolant_max_, 0);
+  if (!std::isnan(gearbox_max_)) t += ",\"gearbox_max_c\":" + num(gearbox_max_, 0);
+  if (!std::isnan(oil_max_)) t += ",\"oil_max_c\":" + num(oil_max_, 0);
+  t += "}";
   std::vector<Record> out{{'c', check_id_, std::move(c)}};
   if (distance_ >= 0.1f) out.push_back({'t', trip_id_, std::move(t)});  // warming up in the drive is not a trip
   return out;

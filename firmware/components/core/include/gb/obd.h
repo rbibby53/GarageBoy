@@ -31,6 +31,12 @@ struct Reply {
   Bytes data;   // the message without the transport bytes, e.g. 41 0C 1A F8
 };
 
+// Which control unit to ask: the id it answers with, and for units that share one id an address in the first byte.
+struct Unit {
+  uint32_t reply_id = 0;  // 0: all of them
+  int address = -1;
+};
+
 struct Readiness {
   bool mil = false;
   std::map<std::string, bool> monitors;  // only the ones this car has; true = finished
@@ -65,12 +71,12 @@ class ObdClient {
   // Freeze frame 0: the code it belongs to and the raw values of the given PIDs.
   bool freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values);
 
-  // One request. to = 0 asks every control unit and collects all answers.
-  // Refuses anything but the read-only modes: this device must never change the car.
-  std::vector<Reply> ask(const Bytes& request, uint32_t to = 0);
+  // One request. Without a unit it asks every control unit and collects all answers.
+  // Refuses anything but the services that only read: this device must never change the car.
+  std::vector<Reply> ask(const Bytes& request, Unit to = {});
 
  private:
-  bool send_single(uint32_t id, const Bytes& payload);
+  bool send_single(uint32_t id, const Bytes& payload, int address);
   uint32_t request_id(uint32_t reply_id) const;
   bool is_reply(const Frame& f) const;
 

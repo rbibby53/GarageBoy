@@ -14,6 +14,7 @@ struct SimEcu {
   std::map<gb::Bytes, gb::Bytes> answers;  // request -> whole message
   int pending_first = 0;                   // answers "please wait" this many times
   bool mute = false;
+  int address = -1;                        // shares its id: first byte of every frame
   gb::Bytes rest;                          // what is left of a long answer, waiting for the go-ahead
   uint8_t next = 1;
 };
@@ -40,15 +41,17 @@ class SimBus : public gb::CanBus {
       const uint32_t phys = ext ? 0x18DA00F1u | ((e.reply_id & 0xFF) << 8) : e.reply_id - 8;
       const bool functional = f.id == (ext ? 0x18DB33F1u : 0x7DFu);
       if (e.mute || (!functional && f.id != phys)) continue;
-      if ((f.data[0] >> 4) == 3) { flow(e); continue; }
+      const int skip = e.address >= 0 ? 1 : 0;
+      if (skip && (functional || f.data[0] != e.address)) continue;
+      if ((f.data[skip] >> 4) == 3) { flow(e); continue; }
       if (on_request) on_request();
-      const gb::Bytes req(f.data + 1, f.data + 1 + (f.data[0] & 15));
+      const gb::Bytes req(f.data + skip + 1, f.data + skip + 1 + (f.data[skip] & 15));
       const auto it = e.answers.find(req);
       if (it == e.answers.end()) {
-        if (!functional) push(e.reply_id, {0x03, 0x7F, req[0], 0x12}, 10);  // not supported
+        if (!functional) push(e, {0x03, 0x7F, req[0], 0x12}, 10);  // not supported
         continue;
       }
-      for (int i = 0; i < e.pending_first; i++) push(e.reply_id, {0x03, 0x7F, req[0], 0x78}, 20);
+      for (int i = 0; i < e.pending_first; i++) push(e, {0x03, 0x7F, req[0], 0x78}, 20);
       reply(e, it->second, e.pending_first ? 400 : 10);
     }
     return true;
@@ -68,7 +71,9 @@ class SimBus : public gb::CanBus {
   std::deque<Timed> queue_;
   uint32_t noise_n_ = 0;
 
-  void push(uint32_t id, gb::Bytes d, uint32_t delay) {
+  void push(const SimEcu& e, gb::Bytes d, uint32_t delay) {
+    const uint32_t id = e.reply_id;
+    if (e.address >= 0) d.insert(d.begin(), static_cast<uint8_t>(e.address));
     gb::Frame f;
     f.id = id;
     f.ext = ext;
@@ -79,24 +84,26 @@ class SimBus : public gb::CanBus {
     queue_.push_back({at, f});
   }
   void reply(SimEcu& e, const gb::Bytes& m, uint32_t delay) {
-    if (m.size() <= 7) {
+    const size_t skip = e.address >= 0 ? 1 : 0;
+    if (m.size() <= 7 - skip) {
       gb::Bytes d{static_cast<uint8_t>(m.size())};
       d.insert(d.end(), m.begin(), m.end());
-      push(e.reply_id, d, delay);
+      push(e, d, delay);
       return;
     }
     gb::Bytes d{static_cast<uint8_t>(0x10 | (m.size() >> 8)), static_cast<uint8_t>(m.size())};
-    d.insert(d.end(), m.begin(), m.begin() + 6);
-    push(e.reply_id, d, delay);
-    e.rest.assign(m.begin() + 6, m.end());
+    const auto cut = m.begin() + static_cast<long>(6 - skip);
+    d.insert(d.end(), m.begin(), cut);
+    push(e, d, delay);
+    e.rest.assign(cut, m.end());
     e.next = 1;
   }
   void flow(SimEcu& e) {
     for (int n = 0; !e.rest.empty(); n++) {
-      const size_t k = std::min<size_t>(7, e.rest.size());
+      const size_t k = std::min<size_t>(e.address >= 0 ? 6 : 7, e.rest.size());
       gb::Bytes d{static_cast<uint8_t>(0x20 | e.next)};
       d.insert(d.end(), e.rest.begin(), e.rest.begin() + static_cast<long>(k));
-      if (n != drop_frame) push(e.reply_id, d, 2);
+      if (n != drop_frame) push(e, d, 2);
       e.rest.erase(e.rest.begin(), e.rest.begin() + static_cast<long>(k));
       e.next = (e.next + 1) & 15;
     }
@@ -121,6 +128,24 @@ struct SimCar {
     b.ecus[0].reply_id = ext ? 0x18DAF110 : 0x7E8;
     b.ecus[1].reply_id = ext ? 0x18DAF118 : 0x7E9;
     b.on_request = [this] { refresh(); };
+    refresh();
+  }
+
+  // A 2013 RAV4 as far as anyone has recorded one: the answers are frames captured from 2014 and 2015 cars.
+  void make_rav4() {
+    vin = "2T3DFREV0DW000001";
+    has_odometer = false;
+    bus.ecus.resize(4);
+    auto& engine = bus.ecus[0].answers;
+    engine[{0x21, 0x28}] = {0x61, 0x28, 0x02, 0x57, 0xFF};
+    engine[{0x21, 0x82}] = {0x61, 0x82, 0x75, 0x80};
+    engine[{0x21, 0x51}] = {0x61, 0x51, 0, 0, 0, 0, 0, 0x29, 0xB7, 0x80, 0x3C, 0x7F, 0x7F, 0x36, 0x30, 0, 0, 0xF1, 0x9E, 0x60, 0x3D, 0x40, 0, 0x80, 0xCD, 0x89, 0xC5, 0x80, 0, 0x80, 0, 0x80, 0};
+    engine[{0x21, 0x45}] = {0x61, 0x45, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x76, 0, 0x80};
+    bus.ecus[2].reply_id = 0x7C8;
+    bus.ecus[2].answers[{0x21, 0x29}] = {0x61, 0x29, 0x6B};
+    bus.ecus[3].reply_id = 0x758;
+    bus.ecus[3].address = 0x2A;
+    bus.ecus[3].answers[{0x21, 0x30}] = {0x61, 0x30, 0xAD, 0xAB, 0xA9, 0xAF, 0};
     refresh();
   }
 

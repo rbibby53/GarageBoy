@@ -86,6 +86,7 @@ What it brings in:
 - **Meter readings.** One a day, with no XP. A reading that does not fit the ones around it is held in the glovebox for you to accept or ignore.
 - **Trouble codes**, with the conditions when they were set. Gus speaks up, and a stored code goes out as a push right away if reminders are on.
 - **Battery**: a warning after two checks in a row under 12.2 V with the engine off.
+- **More from a 2013 to 2018 Toyota RAV4**: tire pressures with a warning when one is low, gallons in the tank, misfires per cylinder, transmission fluid and engine oil temperature, and the odometer, which these cars do not report the standard way. Not confirmed on a 2013 yet. Requests from [OBDb](https://github.com/OBDb/Toyota-RAV4) (CC BY-SA 4.0).
 - **Emissions test**: whether the car's self-tests have finished. "LIKELY READY" follows EPA guidance (one unfinished test allowed, two for 1996-2000 cars). States differ, so check yours.
 - **Recordings**: second-by-second readings from two minutes before to one minute after a new code, overheating or a voltage drop, as CSV.
 - **Trips** (off until the vehicle's owner turns them on under GLOVEBOX > TRIPS): time, distance, idling, top speed and estimated fuel. Never location. Everyone the vehicle is shared with can see them. While trips are off, speeds are left out of recordings too.
@@ -104,7 +105,7 @@ Try it without hardware:
 node dev/sim-dongle.js --token gbd_... --trips 3 --odometer 58300 --fault misfire
 ```
 
-The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
+Add `--rav4 --low-tire` for the Toyota readings. The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
 
 ### Home Assistant and other dashboards
 

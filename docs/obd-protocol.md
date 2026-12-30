@@ -40,7 +40,18 @@ Units are always metric. Use `null` for anything the car does not report.
 - `odometer_km` is PID `A6`, `since_clear_km` is PID `31`. Send both when you have both.
 - `battery_rest_v` is measured by the dongle before the engine starts.
 - `monitors` lists only the ones the car has: `true` is finished.
+- `odometer_km` may also come from the maker's own reading, see below.
 - `codes` is the complete list. **A code that is missing counts as gone, so send `null`, not `[]`, if reading them failed.**
+
+A check may carry `extra`, for what the car's maker offers beyond the standard. Every key is optional:
+
+```json
+{ "extra": { "tank_l": 53.5, "tires_bar": [2.48, 2.45, null, 2.52], "misfires": [0, 0, 0, 0], "since_oil_reset_km": 644 } }
+```
+
+- `tires_bar` is gauge pressure in the order the car lists its sensors, which is not wheel order. `null` for one that has not reported.
+- `misfires` is the count per cylinder.
+- GarageBoy dates each value by itself, so one that is left out keeps its last reading.
 
 **`trip`**: `at` is the end of the drive. Dropped unless the owner turned trips on.
 
@@ -48,13 +59,15 @@ Units are always metric. Use `null` for anything the car does not report.
 { "duration_s": 1500, "distance_km": 22.4, "idle_s": 180, "max_kmh": 65, "fuel_l": 1.48, "coolant_max_c": 90 }
 ```
 
+`gearbox_max_c` and `oil_max_c` may be added.
+
 **`event`**: a recording around a fault. `at` is the moment of the fault, and `t` counts seconds from it.
 
 ```json
 { "reason": "code", "detail": "P0301", "fields": ["t", "speed_kmh", "rpm"], "rows": [[-120, 65, 2010], [-119, 65, 2010]] }
 ```
 
-`reason` is `code`, `overheat` or `voltage`. `t` comes first; the other fields are `speed_kmh`, `rpm`, `load`, `throttle`, `maf`, `coolant_c`, `intake_c`, `stft`, `ltft`, `volts` and `fuel_level`. At most 300 rows.
+`reason` is `code`, `overheat` or `voltage`. `t` comes first; the other fields are `speed_kmh`, `rpm`, `load`, `throttle`, `maf`, `coolant_c`, `intake_c`, `stft`, `ltft`, `volts`, `fuel_level`, `gearbox_c` and `oil_c`. At most 300 rows.
 
 ## Answer
 
@@ -75,6 +88,22 @@ Rules for the dongle:
 1. Forget a record only when its `id` comes back in `results`, whatever the status.
 2. On no answer, or any status other than 200, keep everything and try again later. `401` means the key was revoked.
 3. `time` can set the clock if NTP is not available.
+
+## Toyota RAV4, 2013 to 2018
+
+Read with service `21`, which can only read. The requests and scalings come from the community database [OBDb/Toyota-RAV4](https://github.com/OBDb/Toyota-RAV4) (CC BY-SA 4.0). `d` is the answer after `61` and the identifier.
+
+| Reading | Ask | Answers | Request | Value | Captured from |
+|---|---|---|---|---|---|
+| Odometer | `7E0` | `7E8` | `21 28` | `d0 d1 d2`, km | 2014, 2015, 2017 |
+| Fuel in tank | `7C0` | `7C8` | `21 29` | `d0 / 2` l | 2014, 2015, 2017 |
+| Transmission fluid, pan | `7E0` | `7E8` | `21 82` | `(d0 d1) / 256 - 40` C | 2014, 2015, 2017 |
+| Engine oil | `7E0` | `7E8` | `21 51` | `d9 - 40` C | 2014, 2015, 2017 |
+| Tire pressures | `750`, address `2A` | `758` | `21 30` | `d0`..`d3`, each `/ 58 - 0.5` bar | 2014, 2015, 2017 |
+| Misfires, cylinder 1 to 4 | `7E0` | `7E8` | `21 45` | `d3`..`d6` | 2014, 2015, 2017, always 0 |
+| Since oil reminder reset | `7C0` | `7C8` | `21 41` | `d0 * 100` miles | 2017 only |
+
+**Nobody has published these for a 2013 car.** The dongle tries each one and uses only those that give a believable answer. Other cars are never asked. The brake unit is left alone.
 
 ## Not verified yet
 

@@ -41,6 +41,19 @@ const { createApp } = require('../../server');
     assert.equal(obd.trips[0].duration_s, 900);
     assert.ok(Math.abs(obd.trips[0].distance - 9.5) < 0.2, String(obd.trips[0].distance));
     assert.equal(obd.events[0].reason, 'code');
+
+    // A 2013 RAV4, answering with frames captured from 2014 and 2015 cars.
+    await call('POST', '/api/vehicles', { name: 'RAV4', year: 2013, vin: '2T3DFREV0DW000001' });
+    const own = fs.mkdtempSync(path.join(os.tmpdir(), 'gbe2e-'));
+    run(['drive', own, String(Math.floor(Date.now() / 1000) - 3600), 't']);
+    out = await upload(own);
+    assert.equal(out.left, 0);
+    assert.ok(out.results.every((r) => r.status === 'ok' || r.status === 'ignored'), JSON.stringify(out.results));
+    const rav4 = (await call('GET', '/api/state')).vehicles.find((v) => v.name === 'RAV4');
+    assert.equal(rav4.odometer, Math.floor(153599 / 1.609344 + 0.01));
+    assert.deepEqual(rav4.obd.extra.tires.list.map((x) => x.pressure), [36, 36, 35, 37]);
+    assert.equal(rav4.obd.extra.tank.amount, 14.1);
+    assert.equal(rav4.obd.events.length, 1);
     console.log('end to end: ok');
   } finally {
     server.close();

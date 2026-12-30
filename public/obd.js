@@ -14,7 +14,7 @@ window.GBObd = (c) => {
   const speed = (v) => (v.unit === 'km' ? 'KM/H' : 'MPH');
   const dist = (v) => (v.unit === 'km' ? 'KM' : 'MI');
 
-  const FREEZE = { speed_kmh: ['SPEED', 'KM/H'], rpm: ['RPM', ''], load: ['LOAD', '%'], throttle: ['THROTTLE', '%'], maf: ['AIRFLOW', 'G/S'], coolant_c: ['COOLANT', 'C'], intake_c: ['INTAKE', 'C'], stft: ['SHORT FUEL TRIM', '%'], ltft: ['LONG FUEL TRIM', '%'], volts: ['VOLTS', ''], fuel_level: ['FUEL', '%'] };
+  const FREEZE = { speed_kmh: ['SPEED', 'KM/H'], rpm: ['RPM', ''], load: ['LOAD', '%'], throttle: ['THROTTLE', '%'], maf: ['AIRFLOW', 'G/S'], coolant_c: ['COOLANT', 'C'], intake_c: ['INTAKE', 'C'], stft: ['SHORT FUEL TRIM', '%'], ltft: ['LONG FUEL TRIM', '%'], volts: ['VOLTS', ''], fuel_level: ['FUEL', '%'], gearbox_c: ['TRANSMISSION', 'C'], oil_c: ['ENGINE OIL', 'C'] };
   function freezeText(f, v) {
     return Object.entries(f).map(([k, x]) => {
       let [label, unit] = FREEZE[k] || [words(k), ''];
@@ -62,6 +62,25 @@ window.GBObd = (c) => {
       cards.push(h('li', { class: 'card' + (o.battery.low ? ' q-soon' : '') },
         h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'BATTERY' }), h('span', { class: 'badge ' + (o.battery.low ? 'soon' : 'ok'), text: o.battery.low ? 'WEAK' : 'OK' })),
         h('div', { class: 'card-detail', text: volts })));
+    }
+    const { tires, tank, misfires, since_oil_reset: oil } = o.extra || {};
+    if (tires) {
+      cards.push(h('li', { class: 'card' + (tires.low ? ' q-soon' : '') },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'TIRES' }), h('span', { class: 'badge ' + (tires.low ? 'soon' : 'ok'), text: tires.low ? 'LOW' : 'OK' })),
+        h('div', { class: 'card-detail', text: `${tires.list.map((x) => (x ? x.pressure + (x.low ? ' (LOW)' : '') : '?')).join(' / ')} ${tires.unit}` }),
+        h('div', { class: 'card-meta', text: `${when(tires.at)}. NOT IN WHEEL ORDER.` })));
+    }
+    if (tank || oil) {
+      cards.push(h('li', { class: 'card' },
+        h('div', { class: 'card-title', text: 'FUEL AND OIL' }),
+        tank ? h('div', { class: 'card-detail', text: `${tank.amount} ${v.unit === 'km' ? 'L' : 'GAL'} IN THE TANK, ${when(tank.at)}` }) : null,
+        oil ? h('div', { class: 'card-detail', text: `ABOUT ${mi(oil.distance)} ${dist(v)} SINCE THE OIL REMINDER WAS RESET` }) : null));
+    }
+    if (misfires?.counts.some((n) => n > 0)) {
+      cards.push(h('li', { class: 'card' },
+        h('div', { class: 'card-title', text: 'MISFIRES COUNTED' }),
+        h('div', { class: 'card-detail', text: misfires.counts.map((n, i) => `CYL ${i + 1}: ${n ?? '?'}`).join(' / ') }),
+        h('div', { class: 'card-meta', text: `${when(misfires.at)}. A FEW ARE NORMAL. ONE CYLINDER FAR AHEAD IS NOT.` })));
     }
     if (o.emissions) {
       const [cls, label, note] = EMISSIONS[o.emissions.status];
@@ -111,7 +130,8 @@ window.GBObd = (c) => {
         h('ul', { class: 'cards' }, trips.map((t) => h('li', { class: 'card' },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: `${mi(t.distance)} ${dist(v)}` }), h('span', { text: mins(t.duration_s) })),
           h('div', { class: 'card-meta', text: `${about(t, t.start_at)} TO ${clock(new Date(t.end_at))}` }),
-          h('div', { class: 'card-detail', text: [`AVG ${t.avg_speed} ${speed(v)}`, `TOP ${t.max_speed}`, t.idle_s >= 60 ? `IDLE ${mins(t.idle_s)}` : null, t.fuel != null ? `~${t.fuel} ${v.unit === 'km' ? 'L' : 'GAL'}` : null].filter(Boolean).join(' / ') })))),
+          h('div', { class: 'card-detail', text: [`AVG ${t.avg_speed} ${speed(v)}`, `TOP ${t.max_speed}`, t.idle_s >= 60 ? `IDLE ${mins(t.idle_s)}` : null, t.fuel != null ? `~${t.fuel} ${v.unit === 'km' ? 'L' : 'GAL'}` : null,
+            t.gearbox_max != null ? `TRANSMISSION ${t.gearbox_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.oil_max != null ? `OIL ${t.oil_max} ${v.unit === 'km' ? 'C' : 'F'}` : null].filter(Boolean).join(' / ') })))),
         o?.trip_count > trips.length ? h('p', { class: 'hint', text: `Showing the latest ${trips.length} of ${o.trip_count}.` }) : null,
         owner && trips.length ? h('div', { class: 'form-actions' }, dangerBtn('DELETE ALL TRIPS', () => act(() => api('DELETE', `/api/vehicles/${v.id}/trips`)))) : null,
       );
@@ -149,7 +169,7 @@ window.GBObd = (c) => {
   }
 
   /** How many things in the glovebox section want attention. */
-  const alerts = (v) => (v.obd ? v.obd.codes.filter((x) => x.state === 'stored').length + (v.obd.battery?.low ? 1 : 0) + (v.obd.held ? 1 : 0) + (v.obd.needs_start ? 1 : 0) : 0);
+  const alerts = (v) => (v.obd ? v.obd.codes.filter((x) => x.state === 'stored').length + (v.obd.battery?.low ? 1 : 0) + (v.obd.extra?.tires?.low ? 1 : 0) + (v.obd.held ? 1 : 0) + (v.obd.needs_start ? 1 : 0) : 0);
   /** The dongle keeps the meter up to date, so an old reading just means the car has been parked. */
   const keepsMeter = (v) => !!v.obd?.last_sync && !v.obd.needs_start && !v.obd.held && !!v.obd.meter_source && Date.now() - Date.parse(v.obd.last_sync) < 30 * 864e5;
 

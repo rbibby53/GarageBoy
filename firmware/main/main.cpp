@@ -33,7 +33,7 @@ RTC_DATA_ATTR static gb::Backoff backoff;
 
 static Settings settings;
 static gb::Store* store;
-enum class Ask : int { kNone, kScan, kUpload };
+enum class Ask : int { kNone, kScan, kSweep, kUpload };
 static std::atomic<Ask> asked{Ask::kNone};  // from the console, carried out by the main task
 static std::atomic<bool> driving{false};
 
@@ -139,6 +139,47 @@ static void scan() {
       for (const auto& c : codes) printf(" %s", c.c_str());
       printf("%s\n", !ok ? " (list not complete)" : codes.empty() ? " none" : "");
     }
+    const std::string known_as = vin.empty() ? settings.vin : vin;
+    if (const auto* items = gb::Maker::items_for(known_as)) {
+      gb::Maker maker;
+      gb::Extras x;
+      maker.probe(car, known_as);
+      printf("Beyond the standard:\n");
+      for (const auto& i : *items) printf("  %s: %s\n", i.name, maker.read(car, i.what, x) ? "yes" : "no");
+      if (maker.has(gb::Extra::kOdometer)) printf("Odometer %.0f km = %.0f miles. COMPARE IT WITH THE DASH.\n", x.odometer_km, x.odometer_km / 1.609344);
+      if (maker.has(gb::Extra::kTank)) printf("Tank %.1f l = %.1f gal\n", x.tank_l, x.tank_l / 3.785412f);
+      if (maker.has(gb::Extra::kGearboxTemp)) printf("Transmission fluid %.0f C\n", x.gearbox_c);
+      if (maker.has(gb::Extra::kOilTemp)) printf("Engine oil %.0f C\n", x.oil_c);
+      for (float b : x.tires_bar) printf("Tire %.2f bar = %.0f psi (nan until the car has been driven)\n", b, b * 14.50377f);
+      if (maker.has(gb::Extra::kOilReset)) printf("Since oil reset: %.0f km\n", x.since_oil_reset_km);
+    }
+  }
+  bus.close();
+  board::can_awake(false);
+}
+
+// Raw answers to everything the community database knows about this model, to be decoded later.
+static void sweep() {
+  TwaiBus bus;
+  gb::ObdClient car(bus);
+  if (!bus.open() || !car.connect()) {
+    printf("No answer. Is the ignition on?\n");
+  } else {
+    const std::string vin = car.vin();
+    const auto* units = gb::sweep_for(vin.empty() ? settings.vin : vin);
+    if (!units) printf("Nothing beyond the standard is known for this car.\n");
+    else for (const auto& u : *units) {
+      printf("%s\n", u.name);
+      for (uint8_t id : u.ids) {
+        esp_task_wdt_reset();
+        const auto r = car.ask({0x21, id}, u.unit);
+        if (r.empty()) continue;
+        printf("  21%02X:", id);
+        for (uint8_t b : r[0].data) printf(" %02X", b);
+        printf("\n");
+      }
+    }
+    printf("done\n");
   }
   bus.close();
   board::can_awake(false);
@@ -168,6 +209,7 @@ static int request(Ask what) {
   return 0;
 }
 static int cmd_scan(int, char**) { return request(Ask::kScan); }
+static int cmd_sweep(int, char**) { return request(Ask::kSweep); }
 static int cmd_upload(int, char**) { return request(Ask::kUpload); }
 static int cmd_volts(int argc, char** argv) {
   const float real = argc == 2 ? strtof(argv[1], nullptr) : 0, seen = board::volts(settings.ratio);
@@ -191,6 +233,7 @@ static void start_console() {
       {"status", "Settings, queue and clock", cmd_status},
       {"set", "set ssid|pass|url|key|vin|sense <value>", cmd_set},
       {"scan", "Ask the car what it supports (ignition on)", cmd_scan},
+      {"sweep", "Print raw maker-specific answers, parked with the ignition on", cmd_sweep},
       {"upload", "Join Wi-Fi, check the key and send what is queued", cmd_upload},
       {"volts", "Calibrate the 12 V reading against a multimeter", cmd_volts},
   };
@@ -265,6 +308,7 @@ extern "C" void app_main() {
     wait_ms(1000);
     switch (asked.exchange(Ask::kNone)) {
       case Ask::kScan: scan(); break;
+      case Ask::kSweep: sweep(); break;
       case Ask::kUpload: {
         const char* problem = send_home(30000);
         printf("%s\n", problem ? problem : "GarageBoy is up to date");

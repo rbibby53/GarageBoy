@@ -6,6 +6,8 @@
 //     --odometer 58300     the car's odometer in miles before the first drive
 //     --fault misfire      misfire | overheat | voltage, on the last drive
 //     --weak-battery       battery rests at 11.9 V
+//     --rav4               a 2013 RAV4: Toyota's own readings as well, and no PID A6
+//     --low-tire           with --rav4, one tire is losing air
 //     --no-odometer        the car does not answer PID A6 (distance since codes cleared only)
 //     --no-clock           the dongle lost its clock
 //     --lost-ack           the first answer from the server gets lost, so everything is sent twice
@@ -25,8 +27,9 @@ const u16 = (n) => { const x = clamp(Math.round(n), 0, 0xffff); return [x >> 8, 
 // ---- the car ----------------------------------------------------------------
 
 class SimCar {
-  constructor({ vin = 'JTMS1M00000000001', odometerKm = 93800, sinceClearKm = 4200, hasOdometer = true, restVolts = 12.6 } = {}) {
-    Object.assign(this, { vin, odometerKm, sinceClearKm, hasOdometer, restVolts });
+  constructor({ vin = 'JTMS1M00000000001', odometerKm = 93800, sinceClearKm = 4200, hasOdometer = true, restVolts = 12.6, rav4 = false, lowTire = false } = {}) {
+    if (rav4) { vin = '2T3DFREV0DW000001'; hasOdometer = false; }
+    Object.assign(this, { vin, odometerKm, sinceClearKm, hasOdometer, restVolts, rav4, lowTire });
     this.running = false;
     this.speed = 0; this.rpm = 0; this.coolant = 15; this.volts = restVolts; this.fuel = 70;
     this.stored = []; this.pending = []; this.freeze = null;
@@ -87,9 +90,24 @@ class SimCar {
     return [...b];
   }
 
+  /** Service 21 as the firmware uses it. Which control unit answers is left out here. */
+  toyota(id) {
+    const km = Math.floor(this.odometerKm);
+    const data = {
+      0x28: [km >> 16, (km >> 8) & 255, km & 255],
+      0x29: [Math.round(this.fuel * 1.2)],
+      0x30: [0xad, 0xab, 0xa9, this.lowTire ? 0x80 : 0xaf, 0],
+      0x45: [1, 0, 0, this.stored.includes('P0301') ? 23 : 0, 0, 0, 0, 0, 0, 0, 0x76],
+      0x51: [0, 0, 0, 0, 0, 0, 0, 0, 0, clamp(Math.round(this.coolant) + 37, 0, 255)],
+      0x82: u16((this.coolant - 8 + 40) * 256),
+    }[id];
+    return data ? [0x61, id, ...data] : null;
+  }
+
   /** [mode, pid] in, reply bytes out, or null when nothing answers. */
   request(mode, pid) {
     if (!this.running) return null;
+    if (mode === 0x21) return this.rav4 ? this.toyota(pid) : null;
     const dtc = (code) => [('PCBU'.indexOf(code[0]) << 6) | (Number(code[1]) << 4) | parseInt(code[2], 16), parseInt(code.slice(3), 16)];
     if (mode === 0x01) {
       const data = pid % 0x20 === 0 ? this.supported(pid) : this.live(pid);
@@ -219,15 +237,20 @@ class SimDongle {
       trip.max = Math.max(trip.max, s.speed_kmh || 0);
       trip.fuel += (s.maf || 0) * MAF_TO_LPS;
       if (s.coolant_c != null) trip.coolant = Math.max(trip.coolant ?? -40, s.coolant_c);
+      const atf = car.request(0x21, 0x82), oil = car.request(0x21, 0x51);
+      if (atf) trip.gearbox = Math.max(trip.gearbox ?? -40, Math.round(atf[2] + atf[3] / 256 - 40));
+      if (oil) trip.oil = Math.max(trip.oil ?? -40, oil[11] - 40);
       run = s.volts;
     });
 
     const odo = this.read(0xa6), since = this.read(0x31), ready = this.read(0x01);
+    const own = (id) => car.request(0x21, id)?.slice(2);
+    const km = own(0x28), tank = own(0x29), tires = own(0x30), misses = own(0x45);
     const freeze = this.readFreeze();
     const stored = this.readCodes(0x03), pending = this.readCodes(0x07).filter((c) => !stored.includes(c));
     this.endRecording();
     this.add('check', {
-      odometer_km: odo ? Buffer.from(odo).readUInt32BE(0) / 10 : null,
+      odometer_km: odo ? Buffer.from(odo).readUInt32BE(0) / 10 : km ? km[0] * 65536 + km[1] * 256 + km[2] : null,
       since_clear_km: since ? since[0] * 256 + since[1] : null,
       battery_rest_v: r1(rest), battery_run_v: run == null ? null : r1(run),
       readiness: ready ? decodeReadiness(ready) : null,
@@ -235,10 +258,12 @@ class SimDongle {
         ...stored.map((code) => ({ code, state: 'stored', freeze: freeze?.code === code ? freeze.values : null })),
         ...pending.map((code) => ({ code, state: 'pending' })),
       ],
+      ...(tank ? { extra: { tank_l: tank[0] / 2, tires_bar: tires.slice(0, 4).map((b) => Math.round((b / 58 - 0.5) * 100) / 100), misfires: misses.slice(3, 7) } } : {}),
     });
     this.add('trip', {
       duration_s: trip.duration, distance_km: Math.round(trip.distance * 100) / 100, idle_s: trip.idle, max_kmh: trip.max,
       fuel_l: this.pids.has(0x10) ? Math.round(trip.fuel * 100) / 100 : null, coolant_max_c: trip.coolant,
+      ...(tank ? { gearbox_max_c: trip.gearbox, oil_max_c: trip.oil } : {}),
     });
     car.stop();
   }
@@ -320,7 +345,7 @@ if (require.main === module) {
     options: {
       url: { type: 'string', default: 'http://localhost:7284' }, token: { type: 'string' }, vin: { type: 'string' },
       trips: { type: 'string', default: '3' }, odometer: { type: 'string', default: '58300' }, fault: { type: 'string' },
-      'weak-battery': { type: 'boolean' }, 'no-odometer': { type: 'boolean' }, 'no-clock': { type: 'boolean' }, 'lost-ack': { type: 'boolean' },
+      'weak-battery': { type: 'boolean' }, 'no-odometer': { type: 'boolean' }, rav4: { type: 'boolean' }, 'low-tire': { type: 'boolean' }, 'no-clock': { type: 'boolean' }, 'lost-ack': { type: 'boolean' },
     },
   });
   (async () => {
@@ -328,7 +353,7 @@ if (require.main === module) {
     if (o.fault && !Object.hasOwn(FAULTS, o.fault)) throw new Error(`--fault is one of ${Object.keys(FAULTS).join(', ')}`);
     const n = Number(o.trips), miles = Number(o.odometer);
     if (!Number.isInteger(n) || n < 1 || n > 365 || !(miles >= 0)) throw new Error('--trips is 1 to 365 and --odometer a number of miles');
-    const car = new SimCar({ ...(o.vin ? { vin: o.vin.toUpperCase() } : {}), odometerKm: miles * KM_PER_MI, hasOdometer: !o['no-odometer'], restVolts: o['weak-battery'] ? 11.9 : 12.6 });
+    const car = new SimCar({ ...(o.vin ? { vin: o.vin.toUpperCase() } : {}), odometerKm: miles * KM_PER_MI, hasOdometer: !o['no-odometer'], restVolts: o['weak-battery'] ? 11.9 : 12.6, rav4: o.rav4, lowTire: o['low-tire'] });
     const dongle = new SimDongle({ car, url: o.url.replace(/\/+$/, ''), token: o.token, clock: !o['no-clock'] });
     const end = Date.now() - 60 * 1000;
     for (let i = 0; i < n; i++) {
