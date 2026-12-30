@@ -18,6 +18,8 @@ services:
       # OIDC_CLIENT_SECRET: paste-from-authentik
       # OIDC_ALLOWED_GROUP: garage   # optional: only members of this group may sign in
       # OIDC_NICKNAME_CLAIM: nickname   # optional: claim Gus reads your nickname from
+      # AUTHENTIK_TOKEN: paste-from-authentik   # optional: list people from authentik, end access when they leave
+      # AUTHENTIK_URL: https://auth.example.com  # only if the API is not on the OIDC_ISSUER host
       # SESSION_DAYS: 30               # optional: how long a sign-in lasts
       # Push reminders through your own ntfy server. Each person then picks a
       # topic under OPTIONS.

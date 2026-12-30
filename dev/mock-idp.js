@@ -8,7 +8,7 @@ function mockIdp() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' };
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  const idp = { person: null, tamper: false, codes: new Map(), base: '' };
+  const idp = { person: null, tamper: false, codes: new Map(), base: '', people: [], apiToken: 'dir-token', apiCalls: 0 };
   idp.server = http.createServer((req, res) => {
     const url = new URL(req.url, idp.base);
     const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
@@ -19,6 +19,20 @@ function mockIdp() {
       });
     }
     if (url.pathname === '/jwks') return json({ keys: [jwk] });
+    // The directory API, three people to a page. `idp.people` is the list; `idp.apiToken` the key it wants.
+    if (url.pathname === '/api/v3/core/users/') {
+      if (req.headers.authorization !== 'Bearer ' + idp.apiToken) { res.writeHead(403, { 'Content-Type': 'application/json' }); return res.end('{"detail":"no"}'); }
+      const page = Number(url.searchParams.get('page')) || 1, size = 3, all = idp.people;
+      if (page > 1 && (page - 1) * size >= all.length) { res.writeHead(404, { 'Content-Type': 'application/json' }); return res.end('{"detail":"Invalid page."}'); }
+      idp.apiCalls++;
+      return json({
+        pagination: { next: page * size < all.length ? page + 1 : 0, previous: page - 1, count: all.length, current: page, total_pages: Math.ceil(all.length / size) },
+        results: all.slice((page - 1) * size, page * size).map((p, i) => ({
+          pk: (page - 1) * size + i + 1, type: 'internal', is_active: true, ...p,
+          groups_obj: (p.groups || []).map((name) => ({ name })),
+        })),
+      });
+    }
     if (url.pathname === '/authorize') {
       const code = crypto.randomBytes(8).toString('hex');
       idp.codes.set(code, { person: idp.person, nonce: url.searchParams.get('nonce'), challenge: url.searchParams.get('code_challenge'), client: url.searchParams.get('client_id') });
