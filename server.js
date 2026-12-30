@@ -19,7 +19,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 10;
+const VERSION = require('./package.json').version;
+const ADMIN_EDIT_PERMS = 'meter,log,schedule,glovebox'; // what an admin in edit mode may change on someone else's vehicle
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -128,6 +130,16 @@ const STYLES = {
   offroad: ['atv', 'utv', 'dirtbike'],
 };
 const styleFor = (type, style) => (STYLES[type].includes(style) ? style : STYLES[type][0]);
+// What someone a vehicle is shared with may do, beyond looking. The owner can do all of it,
+// plus delete the vehicle and hand it to someone else.
+const PERMS = ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share'];
+const DEFAULT_PERMS = 'meter,log,schedule,glovebox'; // what a member could do before permissions existed
+const NEEDS = {
+  meter: 'add readings and fuel', log: 'change service records', schedule: 'change the schedule',
+  glovebox: 'change the glovebox', edit: 'edit this vehicle', share: 'manage sharing',
+};
+const permsOf = (text) => PERMS.filter((p) => String(text || '').split(',').includes(p));
+
 // The character creator: how many choices each part of a player's sprite has (see public/sprites.js).
 const AVATAR = { skin: 5, hair: 7, hair_color: 7, shirt: 8, extra: 5 };
 function avatarOf(row) {
@@ -224,6 +236,25 @@ function createApp(dbPath, config = {}) {
     db.exec(MIGRATE_V7);
     db.exec('COMMIT');
   }
+  if (db.prepare('PRAGMA user_version').get().user_version < 8) {
+    db.exec('BEGIN');
+    // Existing members and invites keep exactly what they could do before.
+    db.exec(`ALTER TABLE vehicle_members ADD COLUMN perms TEXT NOT NULL DEFAULT '${DEFAULT_PERMS}';
+             ALTER TABLE vehicle_invites ADD COLUMN perms TEXT NOT NULL DEFAULT '${DEFAULT_PERMS}';
+             PRAGMA user_version = 8;`);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 9) {
+    db.exec('BEGIN');
+    db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 9;');
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 10) {
+    db.exec('BEGIN');
+    // What admins did: every change made in someone else's garage, and every admin action.
+    db.exec('CREATE TABLE admin_log (id INTEGER PRIMARY KEY, at TEXT NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL); PRAGMA user_version = 10;');
+    db.exec('COMMIT');
+  }
 
   const q = (sql) => db.prepare(sql);
   const tx = (fn) => {
@@ -294,7 +325,7 @@ function createApp(dbPath, config = {}) {
         u = { id };
       }
       if (email) {
-        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role) SELECT vehicle_id, ?, 'member' FROM vehicle_invites WHERE email = ?").run(u.id, email);
+        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role, perms) SELECT vehicle_id, ?, 'member', perms FROM vehicle_invites WHERE email = ?").run(u.id, email);
         q('DELETE FROM vehicle_invites WHERE email = ?').run(email);
       }
       return q('SELECT * FROM users WHERE id = ?').get(u.id);
@@ -309,30 +340,68 @@ function createApp(dbPath, config = {}) {
       .get(sha256(token), Math.floor(Date.now() / 1000)) || null;
   }
 
+  // Settings for the whole instance, set by admins.
+  const instance = () => {
+    let s = {};
+    try { s = JSON.parse(q("SELECT value FROM meta WHERE key = 'instance'").get()?.value || '{}') || {}; } catch { /* keep defaults */ }
+    return {
+      unit: s.unit === 'km' ? 'km' : 'mi',
+      packs: { boats: s.packs?.boats !== false, offroad: s.packs?.offroad !== false },
+      share_perms: Array.isArray(s.share_perms) ? PERMS.filter((p) => s.share_perms.includes(p)) : permsOf(DEFAULT_PERMS),
+    };
+  };
+  const adminLog = (user, action) => {
+    q('INSERT INTO admin_log (at, who, action) VALUES (?,?,?)').run(new Date().toISOString(), user.email || user.name, action);
+    q('DELETE FROM admin_log WHERE id <= (SELECT MAX(id) FROM admin_log) - 500').run();
+    if (!config.quiet) console.log(`admin: ${user.email || user.name}: ${action}`);
+  };
+  const adminOnly = (user) => { if (!user.admin) throw new HttpError(403, 'admins only'); };
+
   const settingsOf = (user) => {
+    const packs = instance().packs;
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
     const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
-    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
+    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
 
-  // Returns the vehicle (with the caller's role) or throws. Unknown and not-shared look the same.
-  function vehicleFor(user, id, ownerOnly = false) {
-    const v = q('SELECT v.*, m.role FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? WHERE v.id = ?').get(user.id, id);
+  const can = (v, perm) => v.role === 'owner' || permsOf(v.perms).includes(perm);
+  // Returns the vehicle (with the caller's role and permissions) or throws. Unknown and not-shared look the same.
+  // need: nothing to just look, true for owner only, or the name of a permission.
+  function vehicleFor(user, id, need) {
+    let v = q('SELECT v.*, m.role, m.perms FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? WHERE v.id = ?').get(user.id, id);
+    // An admin may look at any vehicle, and change none they have not been given.
+    if (!v && user.admin) {
+      v = q('SELECT * FROM vehicles WHERE id = ?').get(id);
+      if (v) Object.assign(v, { role: 'admin', perms: user.adminEdit ? ADMIN_EDIT_PERMS : '' });
+      if (v) user.adminOn = v; // so a change made here can be logged
+    }
     if (!v) throw new HttpError(404, 'vehicle not found');
-    if (ownerOnly && v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
+    if (need === true && v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
+    if (typeof need === 'string' && !can(v, need)) throw new HttpError(403, `you do not have permission to ${NEEDS[need]} on ${v.name}`);
     return v;
   }
-  function vehicleOfRow(user, table, id, what) {
+  function vehicleOfRow(user, table, id, what, need) {
     const row = q(`SELECT * FROM ${table} WHERE id = ?`).get(id);
     if (!row) throw new HttpError(404, `${what} not found`);
+    let vehicle;
     try {
-      return { row, vehicle: vehicleFor(user, row.vehicle_id) };
+      vehicle = vehicleFor(user, row.vehicle_id);
     } catch {
       throw new HttpError(404, `${what} not found`);
     }
+    if (need && !can(vehicle, need)) throw new HttpError(403, `you do not have permission to ${NEEDS[need]} on ${vehicle.name}`);
+    return { row, vehicle };
+  }
+  // The permissions in a request, never more than the person granting them holds.
+  function grantable(v, list, fallback) {
+    if (list == null) return permsOf(fallback).filter((p) => can(v, p)).join(',');
+    if (!Array.isArray(list) || list.some((p) => !PERMS.includes(p))) throw bad(`permissions must be a list of: ${PERMS.join(', ')}`);
+    const over = list.find((p) => !can(v, p));
+    if (over) throw new HttpError(403, `you cannot give out "${over}" because you do not have it yourself`);
+    return PERMS.filter((p) => list.includes(p)).join(',');
   }
 
   const extras = createExtras({
@@ -378,8 +447,10 @@ function createApp(dbPath, config = {}) {
       return { ...item, last, ...due.itemStatus(item, last, odometer, today, v.unit) };
     });
 
-    const members = q(`SELECT u.id, u.name, u.first_name AS first, u.email, u.avatar, m.role FROM vehicle_members m JOIN users u ON u.id = m.user_id
-                       WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id).map((m) => ({ ...m, avatar: avatarOf(m) }));
+    const members = q(`SELECT u.id, u.name, u.first_name AS first, u.email, u.avatar, m.role, m.perms FROM vehicle_members m JOIN users u ON u.id = m.user_id
+                       WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id)
+      .map((m) => ({ ...m, avatar: avatarOf(m), perms: m.role === 'owner' ? PERMS : permsOf(m.perms) }));
+    const invites = can(v, 'share') ? q('SELECT email, perms FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id) : [];
     return {
       ...v,
       odometer,
@@ -391,7 +462,9 @@ function createApp(dbPath, config = {}) {
       logs,
       readings,
       members,
-      invites: v.role === 'owner' ? q('SELECT email FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id).map((r) => r.email) : [],
+      perms: v.role === 'owner' ? PERMS : permsOf(v.perms), // what you may do here
+      invites: invites.map((r) => r.email),
+      invite_perms: Object.fromEntries(invites.map((r) => [r.email, permsOf(r.perms)])),
       ...extras.vehicleExtra(v, logs, today),
       obd: obd.vehicleObd(v),
       recalls: undefined, recalls_done: undefined, // raw columns; see `recall`
@@ -400,7 +473,7 @@ function createApp(dbPath, config = {}) {
 
   function vehiclesFor(user) {
     const today = due.today();
-    return q('SELECT v.*, m.role FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? ORDER BY v.id')
+    return q('SELECT v.*, m.role, m.perms FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? ORDER BY v.id')
       .all(user.id).map((v) => vehicleState(v, today));
   }
 
@@ -417,9 +490,10 @@ function createApp(dbPath, config = {}) {
     return {
       today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
       // call_me: what Gus says. Your own choice wins, then the provider's nickname, then your first name.
-      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '', avatar: avatarOf(user) },
+      me: { id: user.id, name: user.name, email: user.email, first: user.first_name || '', nickname: user.nickname || '', call_me: settingsOf(user).call_me || user.nickname || user.first_name || '', avatar: avatarOf(user), admin: !!user.admin },
       auth: { mode: oidc ? 'oidc' : 'none' },
       settings: settingsOf(user),
+      instance: instance(),
       trophies: extras.achievements(user, vehicles),
       obd: obd.userObd(user),
       features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), directory: directory.enabled },
@@ -449,7 +523,7 @@ function createApp(dbPath, config = {}) {
   function kindFields(b) {
     const type = str(b.type, 'type') || 'car';
     if (!TYPES[type]) throw bad('unknown vehicle type');
-    const unit = str(b.unit, 'meter') || TYPES[type].unit;
+    const unit = str(b.unit, 'meter') || (TYPES[type].units.includes(instance().unit) ? instance().unit : TYPES[type].unit);
     if (!TYPES[type].units.includes(unit)) throw bad(`a ${TYPES[type].label.toLowerCase()} cannot be tracked that way`);
     return { type, unit };
   }
@@ -534,7 +608,10 @@ function createApp(dbPath, config = {}) {
     }],
     ['PUT', /^\/api\/me\/settings$/, (m, b, user) => {
       const s = settingsOf(user);
-      for (const k of Object.keys(s.dlc)) if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      for (const k of Object.keys(s.dlc)) {
+        if (b.dlc?.[k] === true && !instance().packs[k]) throw bad('that DLC pack is switched off on this server');
+        if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      }
       if (b.call_me != null) s.call_me = str(b.call_me, 'name', { max: 24 });
       if (b.notify && typeof b.notify === 'object') {
         if (b.notify.topic != null) {
@@ -561,7 +638,7 @@ function createApp(dbPath, config = {}) {
       return { id };
     })],
     ['PUT', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
-      vehicleFor(user, m[1], true);
+      vehicleFor(user, m[1], 'edit');
       const f = vehicleFields(b);
       q('UPDATE vehicles SET name=?, year=?, make=?, model=?, trim=?, vin=?, plate=?, color=?, style=? WHERE id=?')
         .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, styleFor(vehicleFor(user, m[1]).type, f.style), m[1]);
@@ -598,43 +675,69 @@ function createApp(dbPath, config = {}) {
     // ---- sharing ----
     ['POST', /^\/api\/vehicles\/(\d+)\/share$/, (m, b, user) => tx(() => {
       if (!oidc) throw bad('sharing needs sign-in (SSO) to be turned on');
-      vehicleFor(user, m[1], true);
+      const v = vehicleFor(user, m[1], 'share');
+      const perms = grantable(v, b.perms, instance().share_perms.join(','));
       // Either someone picked from the directory (uid) or a typed email address.
       const picked = b.uid != null ? directory.resolve(b.uid) : null;
       const email = picked ? picked.email : str(b.email, 'email', { max: 200, required: true }).toLowerCase();
       if (!picked && !/^[^\s@]+@[^\s@]+$/.test(email)) throw bad('that does not look like an email address');
       const other = picked?.userId ? { id: picked.userId } : q('SELECT id FROM users WHERE email = ?').get(email);
       if (other) {
-        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'member')").run(m[1], other.id);
+        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role, perms) VALUES (?, ?, 'member', ?)").run(m[1], other.id, perms);
         return { status: 'added' };
       }
-      q('INSERT OR IGNORE INTO vehicle_invites (vehicle_id, email) VALUES (?, ?)').run(m[1], email);
+      q('INSERT OR IGNORE INTO vehicle_invites (vehicle_id, email, perms) VALUES (?, ?, ?)').run(m[1], email, perms);
       return { status: 'invited' }; // joins automatically the first time they sign in
     })],
-    // Owner removes a member or a pending invite; a member can remove themselves (leave).
+    // Change what a member, or someone still invited, may do.
+    ['PUT', /^\/api\/vehicles\/(\d+)\/perms$/, (m, b, user) => tx(() => {
+      const v = vehicleFor(user, m[1], 'share');
+      const perms = grantable(v, Array.isArray(b.perms) ? b.perms : [], '');
+      if (b.email != null) {
+        const r = q('UPDATE vehicle_invites SET perms = ? WHERE vehicle_id = ? AND email = ?').run(perms, m[1], str(b.email, 'email').toLowerCase());
+        if (!r.changes) throw new HttpError(404, 'no such invite');
+        return { perms: permsOf(perms) };
+      }
+      const target = num(b.user_id, 'user', { required: true });
+      if (target === user.id) throw bad('you cannot change your own permissions');
+      const row = q('SELECT role, perms FROM vehicle_members WHERE vehicle_id = ? AND user_id = ?').get(m[1], target);
+      if (!row) throw new HttpError(404, 'they are not on this vehicle');
+      if (row.role === 'owner') throw new HttpError(403, 'the owner always has every permission');
+      // Someone who is not the owner cannot take away what they could not have given.
+      const lost = permsOf(row.perms).find((p) => !permsOf(perms).includes(p) && !can(v, p));
+      if (lost) throw new HttpError(403, `you cannot take away "${lost}" because you do not have it yourself`);
+      q('UPDATE vehicle_members SET perms = ? WHERE vehicle_id = ? AND user_id = ?').run(perms, m[1], target);
+      return { perms: permsOf(perms) };
+    })],
+    // The owner, or anyone who may manage sharing, removes a member or a pending invite; a member can remove themselves (leave).
     ['POST', /^\/api\/vehicles\/(\d+)\/unshare$/, (m, b, user) => {
       const v = vehicleFor(user, m[1]);
       if (b.email != null) {
-        if (v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
+        if (!can(v, 'share')) throw new HttpError(403, `you do not have permission to ${NEEDS.share} on ${v.name}`);
         q('DELETE FROM vehicle_invites WHERE vehicle_id = ? AND email = ?').run(m[1], str(b.email, 'email').toLowerCase());
         return { ok: true };
       }
       const target = num(b.user_id, 'user', { required: true });
-      if (v.role !== 'owner' && target !== user.id) throw new HttpError(403, 'only the owner can do that');
+      if (!can(v, 'share') && target !== user.id) throw new HttpError(403, `you do not have permission to ${NEEDS.share} on ${v.name}`);
+      if (target !== user.id && v.role !== 'owner') {
+        // Someone who manages sharing cannot remove a person who holds more than they do.
+        const them = q('SELECT perms FROM vehicle_members WHERE vehicle_id = ? AND user_id = ?').get(m[1], target);
+        if (them && permsOf(them.perms).some((p) => !can(v, p))) throw new HttpError(403, 'you cannot remove someone who has permissions you do not');
+      }
       q("DELETE FROM vehicle_members WHERE vehicle_id = ? AND user_id = ? AND role != 'owner'").run(m[1], target);
       return { ok: true };
     }],
 
     // ---- meter readings ----
     ['POST', /^\/api\/vehicles\/(\d+)\/odometer$/, (m, b, user) => {
-      const v = vehicleFor(user, m[1]);
+      const v = vehicleFor(user, m[1], 'meter');
       const miles = num(b.miles, v.unit === 'hr' ? 'hours' : 'odometer', { required: true, decimals: meterDecimals(v.unit) });
       const date = dateStr(b.date, 'date', due.today());
       q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)').run(m[1], date, miles, user.id);
       return { ok: true };
     }],
     ['DELETE', /^\/api\/readings\/(\d+)$/, (m, b, user) => {
-      const { row } = vehicleOfRow(user, 'odometer_readings', m[1], 'reading');
+      const { row } = vehicleOfRow(user, 'odometer_readings', m[1], 'reading', 'meter');
       if (row.log_id) throw bad('this reading belongs to a service record; edit or delete that record instead');
       q('DELETE FROM odometer_readings WHERE id = ?').run(m[1]);
       return { ok: true };
@@ -642,7 +745,7 @@ function createApp(dbPath, config = {}) {
 
     // ---- schedule ----
     ['POST', /^\/api\/vehicles\/(\d+)\/schedule$/, (m, b, user) => {
-      const v = vehicleFor(user, m[1]);
+      const v = vehicleFor(user, m[1], 'schedule');
       const f = scheduleFields(b, v.unit);
       const sort = q('SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM schedule_items WHERE vehicle_id = ?').get(m[1]).n;
       const r = q('INSERT INTO schedule_items (vehicle_id, name, interval_miles, interval_months, notes, sort) VALUES (?,?,?,?,?,?)')
@@ -650,7 +753,7 @@ function createApp(dbPath, config = {}) {
       return { id: Number(r.lastInsertRowid) };
     }],
     ['PUT', /^\/api\/schedule\/(\d+)$/, (m, b, user) => {
-      const { vehicle } = vehicleOfRow(user, 'schedule_items', m[1], 'schedule item');
+      const { vehicle } = vehicleOfRow(user, 'schedule_items', m[1], 'schedule item', 'schedule');
       const f = scheduleFields(b, vehicle.unit);
       q('UPDATE schedule_items SET name=?, interval_miles=?, interval_months=?, notes=? WHERE id=?')
         .run(f.name, f.interval_miles, f.interval_months, f.notes, m[1]);
@@ -658,24 +761,24 @@ function createApp(dbPath, config = {}) {
     }],
     // "No clue when this was last done": start counting from today's date and meter reading.
     ['POST', /^\/api\/schedule\/(\d+)\/baseline$/, (m, b, user) => {
-      const { vehicle } = vehicleOfRow(user, 'schedule_items', m[1], 'schedule item');
+      const { vehicle } = vehicleOfRow(user, 'schedule_items', m[1], 'schedule item', 'schedule');
       const odo = q('SELECT COALESCE(MAX(miles), 0) AS n FROM odometer_readings WHERE vehicle_id = ?').get(vehicle.id).n;
       q('UPDATE schedule_items SET baseline_date = ?, baseline_odometer = ? WHERE id = ?').run(due.today(), odo, m[1]);
       return { ok: true };
     }],
     ['DELETE', /^\/api\/schedule\/(\d+)$/, (m, b, user) => {
-      vehicleOfRow(user, 'schedule_items', m[1], 'schedule item');
+      vehicleOfRow(user, 'schedule_items', m[1], 'schedule item', 'schedule');
       q('DELETE FROM schedule_items WHERE id = ?').run(m[1]);
       return { ok: true };
     }],
 
     // ---- service records ----
     ['POST', /^\/api\/vehicles\/(\d+)\/logs$/, (m, b, user) => tx(() => {
-      const v = vehicleFor(user, m[1]);
+      const v = vehicleFor(user, m[1], 'log');
       return { id: insertLog(v.id, logFields(v, b), user.id) };
     })],
     ['PUT', /^\/api\/logs\/(\d+)$/, (m, b, user) => tx(() => {
-      const { vehicle } = vehicleOfRow(user, 'service_logs', m[1], 'record');
+      const { vehicle } = vehicleOfRow(user, 'service_logs', m[1], 'record', 'log');
       const f = logFields(vehicle, b);
       q('UPDATE service_logs SET date=?, odometer=?, title=?, cost_cents=?, shop=?, notes=? WHERE id=?')
         .run(f.date, f.odometer, f.title, f.cost_cents, f.shop, f.notes, m[1]);
@@ -685,7 +788,7 @@ function createApp(dbPath, config = {}) {
       return { ok: true };
     })],
     ['DELETE', /^\/api\/logs\/(\d+)$/, (m, b, user) => {
-      vehicleOfRow(user, 'service_logs', m[1], 'record');
+      vehicleOfRow(user, 'service_logs', m[1], 'record', 'log');
       const files = extras.attachmentIds('log_id', m[1]);
       q('DELETE FROM service_logs WHERE id = ?').run(m[1]);
       extras.removeFiles(files);
@@ -753,6 +856,124 @@ function createApp(dbPath, config = {}) {
       }
       return { ok: true, vehicles: b.vehicles.length };
     })],
+    // ---- admin: look at everyone's garage, change nothing ----
+    ['GET', /^\/api\/admin\/garages$/, (m, b, user) => {
+      adminOnly(user);
+      const today = due.today();
+      const people = q("SELECT u.*, d.active AS d_active, d.in_group AS d_in FROM users u LEFT JOIN directory_users d ON d.uid = u.dir_uid AND u.dir_uid != '' WHERE u.sub != 'local' ORDER BY u.name COLLATE NOCASE, u.id").all().map((u) => ({
+        locked: u.d_active === 0 || u.d_in === 0, // authentik says they can no longer sign in
+        has_token: extras.hasToken(u),
+        id: u.id, name: u.name, email: u.email, avatar: avatarOf(u), admin: !!u.admin, signed_in: !!q('SELECT 1 FROM sessions WHERE user_id = ? AND expires_at > ?').get(u.id, Math.floor(Date.now() / 1000)),
+        vehicles: q("SELECT v.* FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? AND m.role = 'owner' ORDER BY v.id").all(u.id).map((row) => {
+          const v = vehicleState({ ...row, role: 'admin', perms: '' }, today);
+          return {
+            id: v.id, name: v.name, year: v.year, make: v.make, model: v.model, trim: v.trim, type: v.type, style: v.style, color: v.color, unit: v.unit,
+            odometer: v.odometer, hp: v.hp, overdue: v.schedule.filter((s) => s.status === 'overdue').length, soon: v.schedule.filter((s) => s.status === 'soon').length,
+            last_log: v.logs[0]?.date || null, shared_with: v.members.filter((x) => x.role !== 'owner').map((x) => x.name),
+          };
+        }),
+      }));
+      return { people };
+    }],
+    ['GET', /^\/api\/admin\/vehicles\/(\d+)$/, (m, b, user) => {
+      adminOnly(user);
+      const row = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
+      if (!row) throw new HttpError(404, 'vehicle not found');
+      if (!config.quiet) console.log(`admin view: ${user.email || user.name} opened vehicle ${row.id} (${row.name})`);
+      return { vehicle: vehicleState({ ...row, role: 'admin', perms: user.adminEdit ? ADMIN_EDIT_PERMS : '' }, due.today()) };
+    }],
+    // Hand a vehicle to someone else, for when its owner has gone. The old owner stays on it as a member.
+    ['POST', /^\/api\/admin\/vehicles\/(\d+)\/owner$/, (m, b, user) => tx(() => {
+      adminOnly(user);
+      const v = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
+      if (!v) throw new HttpError(404, 'vehicle not found');
+      const to = q("SELECT * FROM users WHERE id = ? AND sub != 'local'").get(num(b.user_id, 'user', { required: true }));
+      if (!to) throw new HttpError(404, 'no such person');
+      const old = q("SELECT u.* FROM vehicle_members m JOIN users u ON u.id = m.user_id WHERE m.vehicle_id = ? AND m.role = 'owner'").get(v.id);
+      if (old?.id === to.id) throw bad('they already own it');
+      q("UPDATE vehicle_members SET role = 'member', perms = ? WHERE vehicle_id = ? AND role = 'owner'").run(DEFAULT_PERMS, v.id);
+      q("INSERT INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'owner') ON CONFLICT (vehicle_id, user_id) DO UPDATE SET role = 'owner'").run(v.id, to.id);
+      adminLog(user, `gave vehicle ${v.id} (${v.name}) to ${to.email || to.name}, from ${old ? old.email || old.name : 'nobody'}`);
+      return { ok: true };
+    })],
+    ['DELETE', /^\/api\/admin\/vehicles\/(\d+)$/, (m, b, user) => {
+      adminOnly(user);
+      const v = q('SELECT * FROM vehicles WHERE id = ?').get(m[1]);
+      if (!v) throw new HttpError(404, 'vehicle not found');
+      const files = extras.attachmentIds('vehicle_id', v.id);
+      q('DELETE FROM vehicles WHERE id = ?').run(v.id);
+      extras.removeFiles(files);
+      adminLog(user, `deleted vehicle ${v.id} (${v.name})`);
+      return { ok: true };
+    }],
+    // Sign someone out everywhere and cancel their API token.
+    ['POST', /^\/api\/admin\/users\/(\d+)\/revoke$/, (m, b, user) => {
+      adminOnly(user);
+      const u = q("SELECT * FROM users WHERE id = ? AND sub != 'local'").get(m[1]);
+      if (!u) throw new HttpError(404, 'no such person');
+      const sessions = q('DELETE FROM sessions WHERE user_id = ?').run(u.id).changes;
+      const tokens = q('DELETE FROM api_tokens WHERE user_id = ?').run(u.id).changes;
+      adminLog(user, `signed out ${u.email || u.name} (${sessions} sessions, ${tokens} API tokens)`);
+      return { sessions: Number(sessions), tokens: Number(tokens) };
+    }],
+    // Remove a person. Their vehicles must be given away or deleted first, so nothing is lost by accident.
+    ['DELETE', /^\/api\/admin\/users\/(\d+)$/, (m, b, user) => {
+      adminOnly(user);
+      const u = q("SELECT * FROM users WHERE id = ? AND sub != 'local'").get(m[1]);
+      if (!u) throw new HttpError(404, 'no such person');
+      if (u.id === user.id) throw bad('you cannot delete yourself');
+      const owned = q("SELECT COUNT(*) AS n FROM vehicle_members WHERE user_id = ? AND role = 'owner'").get(u.id).n;
+      if (owned) throw bad(`give away or delete their ${owned === 1 ? 'vehicle' : owned + ' vehicles'} first`);
+      q('DELETE FROM users WHERE id = ?').run(u.id);
+      adminLog(user, `deleted ${u.email || u.name}`);
+      return { ok: true };
+    }],
+    ['GET', /^\/api\/admin\/system$/, (m, b, user) => {
+      adminOnly(user);
+      const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+      const backups = backupDir && fs.existsSync(backupDir) ? fs.readdirSync(backupDir).filter((f) => f.endsWith('.db')).map((f) => ({ name: f, at: fs.statSync(path.join(backupDir, f)).mtime.toISOString(), size: size(path.join(backupDir, f)) })).sort((a, z) => (a.at < z.at ? 1 : -1)) : [];
+      const meta = (k) => q('SELECT value FROM meta WHERE key = ?').get(k)?.value || null;
+      const count = (sql) => q(sql).get().n;
+      return {
+        version: VERSION, schema: SCHEMA_VERSION, node: process.version, uptime_s: Math.round(process.uptime()),
+        db_bytes: dbPath === ':memory:' ? 0 : size(dbPath), files_bytes: count('SELECT COALESCE(SUM(size), 0) AS n FROM attachments'),
+        people: count("SELECT COUNT(*) AS n FROM users WHERE sub != 'local'"), vehicles: count('SELECT COUNT(*) AS n FROM vehicles'), records: count('SELECT COUNT(*) AS n FROM service_logs'),
+        backups: { on: !!backupDir, keep: config.backupKeep ?? 14, count: backups.length, last: backups[0] || null },
+        directory: { enabled: directory.enabled, synced_at: meta('directory_synced'), error: directory.enabled ? meta('directory_error') : null },
+        reminders: extras.ntfyOn, admin_group: config.oidc?.adminGroup || null, allowed_group: config.oidc?.allowedGroup || null,
+        instance: instance(),
+        log: q('SELECT at, who, action FROM admin_log ORDER BY id DESC LIMIT 50').all(),
+      };
+    }],
+    ['POST', /^\/api\/admin\/backup$/, (m, b, user) => {
+      adminOnly(user);
+      if (!backupDir) throw bad('this database is in memory, so there is nothing to back up to');
+      const file = snapshot(due.today());
+      adminLog(user, `took a backup: ${path.basename(file)}`);
+      return { file: path.basename(file) };
+    }],
+    ['POST', /^\/api\/admin\/sync$/, async (m, b, user) => {
+      adminOnly(user);
+      if (!directory.enabled) throw bad('the authentik directory is not set up (AUTHENTIK_TOKEN)');
+      let r;
+      try { r = await directory.sync(); } catch (e) { throw new HttpError(502, e.message); }
+      adminLog(user, 'ran a directory sync');
+      return r || { ok: true };
+    }],
+    // Defaults for everyone on this server.
+    ['PUT', /^\/api\/admin\/settings$/, (m, b, user) => {
+      adminOnly(user);
+      const s = instance();
+      if (b.unit != null) { if (!['mi', 'km'].includes(b.unit)) throw bad('unit must be mi or km'); s.unit = b.unit; }
+      for (const k of Object.keys(s.packs)) if (typeof b.packs?.[k] === 'boolean') s.packs[k] = b.packs[k];
+      if (b.share_perms != null) {
+        if (!Array.isArray(b.share_perms) || b.share_perms.some((p) => !PERMS.includes(p))) throw bad(`permissions must be a list of: ${PERMS.join(', ')}`);
+        s.share_perms = PERMS.filter((p) => b.share_perms.includes(p));
+      }
+      q("INSERT OR REPLACE INTO meta (key, value) VALUES ('instance', ?)").run(JSON.stringify(s));
+      adminLog(user, `changed server defaults: ${JSON.stringify(s)}`);
+      return s;
+    }],
     ...extras.routes,
     ...obd.routes,
     ...directory.routes,
@@ -870,6 +1091,9 @@ function createApp(dbPath, config = {}) {
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
       const user = userFromClaims(claims);
+      // Admin status follows the admin group, and is looked at again at every sign-in.
+      const admin = config.oidc.adminGroup && Array.isArray(groups) && groups.includes(config.oidc.adminGroup) ? 1 : 0;
+      if (admin !== user.admin) q('UPDATE users SET admin = ? WHERE id = ?').run(admin, user.id);
       directory.link(user);
       const token = crypto.randomBytes(32).toString('base64url');
       const now = Math.floor(Date.now() / 1000), life = (config.sessionDays || SESSION_DAYS) * 86400;
@@ -943,7 +1167,9 @@ function createApp(dbPath, config = {}) {
           requireJson(req);
           body = await readBody(req);
         }
+        if (user.admin && req.headers['x-admin-edit'] === '1') user.adminEdit = true;
         const out = await handler(m, body, user, req);
+        if (user.adminOn && user.adminEdit && method !== 'GET' && !pathname.startsWith('/api/admin/')) adminLog(user, `edit mode: ${method} ${pathname} on vehicle ${user.adminOn.id} (${user.adminOn.name})`);
         if (out && out.raw != null) {
           const safeName = out.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
           res.writeHead(200, {
@@ -985,7 +1211,7 @@ function configFromEnv(env = process.env) {
     }
     config.oidc = {
       issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET,
-      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined,
+      scopes: env.OIDC_SCOPES || undefined, allowedGroup: env.OIDC_ALLOWED_GROUP || undefined, adminGroup: env.OIDC_ADMIN_GROUP || undefined,
       groupsClaim: env.OIDC_GROUPS_CLAIM || undefined, nicknameClaim: env.OIDC_NICKNAME_CLAIM || undefined,
     };
   }
@@ -1012,7 +1238,7 @@ function configFromEnv(env = process.env) {
   return config;
 }
 
-module.exports = { createApp, configFromEnv, DEFAULT_PORT };
+module.exports = { createApp, configFromEnv, DEFAULT_PORT, PERMS };
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || DEFAULT_PORT;

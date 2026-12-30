@@ -656,12 +656,12 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
 
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
-  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE odometer_readings DROP COLUMN source; ' +
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE odometer_readings DROP COLUMN source; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; ALTER TABLE users DROP COLUMN admin; DROP TABLE admin_log; ' +
     ['devices', 'seen', 'pending', 'state', 'codes', 'trips', 'events'].map((x) => `DROP TABLE obd_${x};`).join(' ') + ' PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v7.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v10.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -1159,5 +1159,317 @@ test('OBD with sign-in: a dongle only reaches vehicles its owner can see, and on
   assert.equal((await bob.call('DELETE', `/api/vehicles/${v.id}/trips`)).status, 403);
   d.drive(commute(15));
   assert.deepEqual((await d.upload()).map((r) => r.status), ['ok', 'ignored']);
+  assert.ok((await ann.call('GET', '/api/state')).body.vehicles[0].odometer > 58300);
+});
+
+test('sharing permissions: each person can do only what they were given', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (name) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com` };
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return { ...u, id: (await u.call('GET', '/api/state')).body.me.id };
+  };
+  const owner = await signIn('owner'), viewer = await signIn('viewer'), driver = await signIn('driver'), manager = await signIn('manager'), other = await signIn('other');
+  const { body: car } = await owner.call('POST', '/api/vehicles', { name: 'RAV4', odometer: 100 });
+  const V = `/api/vehicles/${car.id}`;
+  const share = (who, body) => who.call('POST', V + '/share', body);
+  const mine = async (who) => (await who.call('GET', '/api/state')).body.vehicles[0];
+
+  assert.equal((await share(owner, { email: 'viewer@example.com', perms: [] })).status, 200);
+  assert.equal((await share(owner, { email: 'driver@example.com', perms: ['meter'] })).status, 200);
+  assert.equal((await share(owner, { email: 'manager@example.com', perms: ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share'] })).status, 200);
+  assert.equal((await share(owner, { email: 'x@example.com', perms: ['fly'] })).status, 400);
+  assert.equal((await share(owner, { email: 'x@example.com', perms: 'meter' })).status, 400);
+
+  // view only: sees everything, changes nothing
+  let v = await mine(viewer);
+  assert.deepEqual(v.perms, []);
+  assert.equal(v.schedule.length > 0, true);
+  assert.deepEqual(v.invites, []); // the guest list is for people who manage sharing
+  const item = v.schedule[0].id;
+  const { body: log } = await owner.call('POST', V + '/logs', { odometer: 120, title: 'OIL', item_ids: [item] });
+  const { body: spec } = await owner.call('POST', V + '/specs', { label: 'OIL', value: '0W-16' });
+  const denied = [
+    ['POST', V + '/odometer', { miles: 200 }], ['POST', V + '/fuel', { odometer: 210, volume: 10 }],
+    ['POST', V + '/logs', { odometer: 220, title: 'X' }], ['PUT', `/api/logs/${log.id}`, { odometer: 120, title: 'Y' }], ['DELETE', `/api/logs/${log.id}`],
+    ['POST', V + '/schedule', { name: 'NEW', interval_miles: 1000 }], ['DELETE', `/api/schedule/${item}`], ['POST', `/api/schedule/${item}/baseline`, {}],
+    ['POST', V + '/specs', { label: 'A', value: 'B' }], ['DELETE', `/api/specs/${spec.id}`], ['POST', V + '/dates', { name: 'TAG', due_date: '2030-01-01' }],
+    ['PUT', V, { name: 'MINE' }], ['DELETE', V], ['POST', V + '/share', { email: 'other@example.com' }],
+    ['PUT', V + '/perms', { user_id: driver.id, perms: [] }], ['POST', V + '/unshare', { user_id: driver.id }], ['POST', V + '/transfer', { user_id: viewer.id }],
+  ];
+  for (const [method, path, body] of denied) {
+    const r = await viewer.call(method, path, body);
+    assert.equal(r.status, 403, `${method} ${path} as viewer`);
+  }
+  assert.match((await viewer.call('POST', V + '/odometer', { miles: 200 })).body.error, /permission to add readings and fuel on RAV4/);
+  assert.equal((await viewer.call('GET', V + '/logs.csv')).status, 200);
+
+  // driver: readings and fuel, nothing else
+  assert.deepEqual((await mine(driver)).perms, ['meter']);
+  assert.equal((await driver.call('POST', V + '/odometer', { miles: 200 })).status, 200);
+  assert.equal((await driver.call('POST', V + '/fuel', { odometer: 210, volume: 10 })).status, 200);
+  assert.equal((await driver.call('POST', V + '/logs', { odometer: 220, title: 'X' })).status, 403);
+  assert.equal((await driver.call('POST', V + '/schedule', { name: 'NEW', interval_miles: 1000 })).status, 403);
+  assert.equal((await driver.call('PUT', V, { name: 'MINE' })).status, 403);
+
+  // the owner changes someone's permissions; they apply at once
+  assert.deepEqual((await owner.call('PUT', V + '/perms', { user_id: driver.id, perms: ['log', 'meter'] })).body, { perms: ['meter', 'log'] });
+  assert.equal((await driver.call('POST', V + '/logs', { odometer: 220, title: 'X' })).status, 200);
+  assert.equal((await owner.call('PUT', V + '/perms', { user_id: owner.id, perms: [] })).status, 400);
+  assert.equal((await owner.call('PUT', V + '/perms', { user_id: other.id, perms: [] })).status, 404);
+
+  // manager: edits and shares, but cannot delete, hand over, touch the owner or exceed their own permissions
+  assert.equal((await manager.call('PUT', V, { name: 'FAMILY RAV4' })).status, 200);
+  assert.equal((await manager.call('DELETE', V)).status, 403);
+  assert.equal((await manager.call('POST', V + '/transfer', { user_id: manager.id })).status, 403);
+  assert.equal((await manager.call('PUT', V + '/perms', { user_id: owner.id, perms: [] })).status, 403);
+  assert.equal((await manager.call('POST', V + '/unshare', { user_id: owner.id })).status, 200); // a no-op: owners cannot be removed
+  assert.equal((await mine(owner)).role, 'owner');
+  assert.equal((await manager.call('PUT', V + '/perms', { user_id: manager.id, perms: [] })).status, 400);
+  assert.deepEqual((await share(manager, { email: 'new@example.com', perms: ['meter'] })).body, { status: 'invited' });
+  v = await mine(manager);
+  assert.deepEqual(v.invite_perms, { 'new@example.com': ['meter'] });
+  assert.deepEqual((await manager.call('PUT', V + '/perms', { email: 'new@example.com', perms: ['meter', 'glovebox'] })).body, { perms: ['meter', 'glovebox'] });
+  assert.equal((await manager.call('PUT', V + '/perms', { email: 'nobody@example.com', perms: [] })).status, 404);
+  const fresh = await signIn('new'); // the invite's permissions come along at first sign-in
+  assert.deepEqual((await mine(fresh)).perms, ['meter', 'glovebox']);
+  assert.equal((await fresh.call('POST', V + '/specs', { label: 'A', value: 'B' })).status, 200);
+
+  // someone with "share" but not "edit" cannot hand out or take away "edit"
+  await owner.call('PUT', V + '/perms', { user_id: driver.id, perms: ['share'] });
+  assert.equal((await share(driver, { email: 'other@example.com', perms: ['edit'] })).status, 403);
+  assert.equal((await driver.call('PUT', V + '/perms', { user_id: manager.id, perms: ['share'] })).status, 403);
+  assert.equal((await driver.call('PUT', V + '/perms', { user_id: viewer.id, perms: ['share'] })).status, 200);
+  assert.equal((await share(driver, { email: 'other@example.com' })).status, 200); // no list given: the default set, cut down to what they hold
+  assert.deepEqual((await mine(other)).perms, []);
+
+  // not given a list: the same as before permissions existed
+  await owner.call('POST', V + '/unshare', { user_id: other.id });
+  await share(owner, { email: 'other@example.com' });
+  assert.deepEqual((await mine(other)).perms, ['meter', 'log', 'schedule', 'glovebox']);
+  // anyone can still leave
+  assert.equal((await viewer.call('POST', V + '/unshare', { user_id: viewer.id })).status, 200);
+  assert.equal((await viewer.call('GET', '/api/state')).body.vehicles.length, 0);
+});
+
+test('admins can look at every garage and change none of them', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const cfg = configFromEnv({ BASE_URL: appBase, OIDC_ISSUER: idp.base + '/application/o/garageboy/', OIDC_CLIENT_ID: 'gb', OIDC_CLIENT_SECRET: 'shh', OIDC_ADMIN_GROUP: 'garage-admins' });
+  assert.equal(cfg.oidc.adminGroup, 'garage-admins');
+  const server = createApp(':memory:', { ...cfg, quiet: true });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (name, groups = []) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com`, groups };
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return u;
+  };
+  const sam = await signIn('sam'), pat = await signIn('pat');
+  let boss = await signIn('boss', ['users', 'garage-admins']);
+  const { body: car } = await sam.call('POST', '/api/vehicles', { name: 'CIVIC', odometer: 100 });
+  const { body: log } = await sam.call('POST', `/api/vehicles/${car.id}/logs`, { odometer: 150, title: 'OIL' });
+  await sam.call('POST', `/api/logs/${log.id}/attachments`, Buffer.from([0xff, 0xd8, 0xff, 0xe0]), { 'Content-Type': 'image/jpeg', 'X-Filename': 'r.jpg' }).catch(() => {});
+  await pat.call('POST', '/api/vehicles', { name: 'TRUCK', odometer: 5 });
+  const V = `/api/vehicles/${car.id}`;
+
+  // ordinary people: no admin routes, no other garages
+  assert.equal((await sam.call('GET', '/api/state')).body.me.admin, false);
+  assert.equal((await sam.call('GET', '/api/admin/garages')).status, 403);
+  assert.equal((await pat.call('GET', `/api/admin/vehicles/${car.id}`)).status, 403);
+  assert.equal((await pat.call('GET', V + '/logs.csv')).status, 404);
+
+  // the admin sees everyone, but their own garage stays their own
+  const me = (await boss.call('GET', '/api/state')).body;
+  assert.equal(me.me.admin, true);
+  assert.equal(me.vehicles.length, 0);
+  const { people } = (await boss.call('GET', '/api/admin/garages')).body;
+  assert.deepEqual(people.map((p) => [p.name, p.vehicles.map((v) => v.name)]), [['boss', []], ['pat', ['TRUCK']], ['sam', ['CIVIC']]]);
+  assert.equal(people[2].vehicles[0].odometer, 150);
+  const seen = (await boss.call('GET', `/api/admin/vehicles/${car.id}`)).body.vehicle;
+  assert.equal(seen.role, 'admin');
+  assert.deepEqual(seen.perms, []);
+  assert.equal(seen.logs[0].title, 'OIL');
+  assert.equal((await boss.call('GET', V + '/logs.csv')).status, 200);
+  assert.equal((await boss.call('GET', '/api/admin/vehicles/999')).status, 404);
+
+  // and can change nothing there
+  const item = seen.schedule[0]?.id;
+  const writes = [
+    ['POST', V + '/odometer', { miles: 200 }], ['POST', V + '/fuel', { odometer: 210, volume: 10 }], ['POST', V + '/logs', { odometer: 220, title: 'X' }],
+    ['PUT', `/api/logs/${log.id}`, { odometer: 150, title: 'Y' }], ['DELETE', `/api/logs/${log.id}`], ['POST', V + '/schedule', { name: 'N', interval_miles: 1000 }],
+    ['POST', V + '/specs', { label: 'A', value: 'B' }], ['POST', V + '/dates', { name: 'TAG', due_date: '2030-01-01' }], ['POST', V + '/recalls/done', { id: 'x' }],
+    ['PUT', V, { name: 'MINE' }], ['DELETE', V], ['POST', V + '/share', { email: 'boss@example.com' }], ['PUT', V + '/perms', { email: 'x@example.com', perms: [] }],
+    ['POST', V + '/transfer', { user_id: 1 }], ...(item ? [['DELETE', `/api/schedule/${item}`], ['POST', `/api/schedule/${item}/baseline`, {}]] : []),
+  ];
+  for (const [method, path, body] of writes) assert.equal((await boss.call(method, path, body)).status, 403, `${method} ${path} as admin`);
+  assert.equal((await boss.call('POST', V + '/unshare', { user_id: (await sam.call('GET', '/api/state')).body.me.id })).status, 403);
+  const after = (await sam.call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(after.name, 'CIVIC');
+  assert.equal(after.logs.length, 1);
+  assert.equal(after.members.length, 1);
+
+  // leaving the admin group takes effect at the next sign-in
+  boss = await signIn('boss', ['users']);
+  assert.equal((await boss.call('GET', '/api/state')).body.me.admin, false);
+  assert.equal((await boss.call('GET', '/api/admin/garages')).status, 403);
+  assert.equal((await boss.call('GET', V + '/logs.csv')).status, 404);
+});
+
+test('admin tools: reassign, sign out, delete, server defaults, edit mode, system', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-admin-'));
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(path.join(dir, 'garageboy.db'), { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', adminGroup: 'garage-admins' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const signIn = async (name, groups = []) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com`, groups };
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return { ...u, id: (await u.call('GET', '/api/state')).body.me.id };
+  };
+  const sam = await signIn('sam'), pat = await signIn('pat'), boss = await signIn('boss', ['garage-admins']);
+  const { body: car } = await sam.call('POST', '/api/vehicles', { name: 'CIVIC', odometer: 100 });
+  const V = `/api/vehicles/${car.id}`, A = '/api/admin';
+
+  // none of it for ordinary people
+  for (const [method, path_, body] of [['GET', A + '/system'], ['POST', A + '/backup', {}], ['POST', A + '/sync', {}], ['PUT', A + '/settings', { unit: 'km' }],
+    ['POST', `${A}/users/${pat.id}/revoke`, {}], ['DELETE', `${A}/users/${pat.id}`], ['POST', `${A}/vehicles/${car.id}/owner`, { user_id: pat.id }], ['DELETE', `${A}/vehicles/${car.id}`]]) {
+    assert.equal((await pat.call(method, path_, body)).status, 403, `${method} ${path_}`);
+  }
+
+  // edit mode: off unless asked for, limited to the day-to-day permissions, and logged
+  assert.equal((await boss.call('POST', V + '/odometer', { miles: 200 })).status, 403);
+  const edit = { 'X-Admin-Edit': '1' };
+  assert.equal((await pat.call('POST', V + '/odometer', { miles: 200 }, edit)).status, 404); // the header means nothing from a non-admin
+  assert.equal((await boss.call('POST', V + '/odometer', { miles: 200 }, edit)).status, 200);
+  assert.equal((await boss.call('POST', V + '/logs', { odometer: 210, title: 'FIXED BY ADMIN' }, edit)).status, 200);
+  assert.equal((await boss.call('PUT', V, { name: 'MINE' }, edit)).status, 403);
+  assert.equal((await boss.call('POST', V + '/share', { email: 'boss@example.com' }, edit)).status, 403);
+  assert.equal((await boss.call('DELETE', V, undefined, edit)).status, 403);
+  assert.deepEqual((await boss.call('GET', `${A}/vehicles/${car.id}`)).body.vehicle.perms, []);
+  assert.deepEqual((await boss.call('GET', `${A}/vehicles/${car.id}`, undefined, edit)).body.vehicle.perms, ['meter', 'log', 'schedule', 'glovebox']);
+  const samCar = (await sam.call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(samCar.odometer, 210);
+  assert.equal(samCar.logs[0].by, 'boss'); // attributed to the admin
+
+  // server defaults
+  assert.deepEqual((await sam.call('GET', '/api/state')).body.instance, { unit: 'mi', packs: { boats: true, offroad: true }, share_perms: ['meter', 'log', 'schedule', 'glovebox'] });
+  assert.equal((await boss.call('PUT', A + '/settings', { unit: 'furlongs' })).status, 400);
+  assert.equal((await boss.call('PUT', A + '/settings', { share_perms: ['fly'] })).status, 400);
+  await sam.call('PUT', '/api/me/settings', { dlc: { boats: true } });
+  assert.deepEqual((await boss.call('PUT', A + '/settings', { unit: 'km', packs: { boats: false }, share_perms: ['meter'] })).body, { unit: 'km', packs: { boats: false, offroad: true }, share_perms: ['meter'] });
+  assert.equal((await sam.call('GET', '/api/state')).body.settings.dlc.boats, false); // switched off for everyone
+  assert.equal((await sam.call('PUT', '/api/me/settings', { dlc: { boats: true } })).status, 400);
+  assert.equal((await sam.call('POST', '/api/vehicles', { name: 'BOAT', type: 'boat' })).status, 400);
+  const { body: km } = await sam.call('POST', '/api/vehicles', { name: 'METRIC' });
+  assert.equal((await sam.call('GET', '/api/state')).body.vehicles.find((v) => v.id === km.id).unit, 'km');
+  await sam.call('POST', V + '/share', { email: 'pat@example.com' }); // no list: the server default
+  assert.deepEqual((await pat.call('GET', '/api/state')).body.vehicles[0].perms, ['meter']);
+
+  // give a vehicle to someone else; the old owner stays on as a member
+  assert.equal((await boss.call('POST', `${A}/vehicles/${car.id}/owner`, { user_id: sam.id })).status, 400);
+  assert.equal((await boss.call('POST', `${A}/vehicles/${car.id}/owner`, { user_id: 999 })).status, 404);
+  assert.equal((await boss.call('POST', `${A}/vehicles/${car.id}/owner`, { user_id: pat.id })).status, 200);
+  assert.equal((await pat.call('GET', '/api/state')).body.vehicles[0].role, 'owner');
+  const now = (await sam.call('GET', '/api/state')).body.vehicles.find((v) => v.id === car.id);
+  assert.equal(now.role, 'member');
+  assert.deepEqual(now.perms, ['meter', 'log', 'schedule', 'glovebox']);
+  assert.equal(now.members.filter((x) => x.role === 'owner').length, 1);
+  // ... and to someone who was not on it at all
+  assert.equal((await boss.call('POST', `${A}/vehicles/${km.id}/owner`, { user_id: boss.id })).status, 200);
+  assert.equal((await boss.call('GET', '/api/state')).body.vehicles[0].role, 'owner');
+
+  // sign someone out everywhere, API token included
+  const { body: tok } = await pat.call('POST', '/api/me/token', {});
+  assert.equal((await fetch(appBase + '/api/summary', { headers: { Authorization: 'Bearer ' + tok.token } })).status, 200);
+  assert.deepEqual((await boss.call('POST', `${A}/users/${pat.id}/revoke`, {})).body, { sessions: 1, tokens: 1 });
+  assert.equal((await pat.call('GET', '/api/state')).status, 401);
+  assert.equal((await fetch(appBase + '/api/summary', { headers: { Authorization: 'Bearer ' + tok.token } })).status, 401);
+
+  // delete: a person only once they own nothing; a vehicle outright
+  assert.equal((await boss.call('DELETE', `${A}/users/${boss.id}`)).status, 400);
+  assert.match((await boss.call('DELETE', `${A}/users/${pat.id}`)).body.error, /give away or delete their vehicle first/);
+  assert.equal((await boss.call('DELETE', `${A}/vehicles/${car.id}`)).status, 200);
+  assert.equal((await boss.call('DELETE', `${A}/vehicles/${car.id}`)).status, 404);
+  assert.equal((await boss.call('DELETE', `${A}/users/${pat.id}`)).status, 200);
+  const { people } = (await boss.call('GET', A + '/garages')).body;
+  assert.deepEqual(people.map((p) => p.name), ['boss', 'sam']);
+  assert.equal(people[0].locked, false);
+
+  // system panel: backups, and a record of all of the above
+  assert.equal((await boss.call('POST', A + '/sync', {})).status, 400); // no directory configured
+  const { body: bk } = await boss.call('POST', A + '/backup', {});
+  assert.match(bk.file, /^garageboy-\d{4}-\d\d-\d\d\.db$/);
+  const sys = (await boss.call('GET', A + '/system')).body;
+  assert.equal(sys.version, require('../package.json').version);
+  assert.equal(sys.backups.last.name, bk.file);
+  assert.equal(sys.db_bytes > 0, true);
+  assert.equal(sys.people, 2);
+  assert.equal(sys.admin_group, 'garage-admins');
+  const log = sys.log.map((l) => l.action).reverse();
+  assert.match(log[0], /^edit mode: POST \/api\/vehicles\/\d+\/odometer on vehicle \d+ \(CIVIC\)$/);
+  assert.equal(log.some((a) => /^gave vehicle \d+ \(CIVIC\) to pat@example.com, from sam@example.com$/.test(a)), true);
+  assert.equal(log.some((a) => a === 'signed out pat@example.com (1 sessions, 1 API tokens)'), true);
+  assert.equal(log.some((a) => a === 'deleted pat@example.com'), true);
+  assert.equal(sys.log.every((l) => l.who === 'boss@example.com'), true);
+});
+
+test('OBD and permissions: a dongle needs its owner to hold the meter permission', async (t) => {
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const server = createApp(':memory:', { quiet: true, baseUrl: appBase, oidc: { issuer: idp.base + '/application/o/garageboy/', clientId: 'gb', clientSecret: 'shh', adminGroup: 'admins' } });
+  await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+  t.after(() => { server.close(); idp.server.close(); });
+  const signIn = async (name, groups = []) => {
+    const u = client(appBase);
+    idp.person = { sub: name, name, email: `${name}@example.com`, groups };
+    const a = await u.call('GET', '/auth/login');
+    await u.call('GET', (await u.call('GET', a.location)).location);
+    return { ...u, id: (await u.call('GET', '/api/state')).body.me.id };
+  };
+  const ann = await signIn('ann'), bob = await signIn('bob'), boss = await signIn('boss', ['admins']);
+  const vin = 'JTMS1M00000000001';
+  const { body: v } = await ann.call('POST', '/api/vehicles', { name: 'ANNS', vin });
+  await ann.call('POST', `/api/vehicles/${v.id}/odometer`, { miles: 58200, date: due.addDays(due.today(), -30) });
+  await ann.call('POST', `/api/vehicles/${v.id}/share`, { email: 'bob@example.com', perms: [] });
+  const { body: dev } = await bob.call('POST', '/api/obd/devices', { name: 'BOBS' });
+  const d = new SimDongle({ car: new SimCar({ vin, odometerKm: 58300 * MI }), url: appBase, token: dev.token, now: Date.now() - 3600e3 });
+  d.drive(commute(15));
+  assert.equal((await d.upload())[0].status, 'unclaimed'); // view only: the dongle may not write either
+  assert.equal((await ann.call('GET', '/api/state')).body.vehicles[0].odometer, 58200);
+  for (const who of [bob, boss]) {
+    assert.equal((await who.call('POST', `/api/vehicles/${v.id}/obd/held`, { accept: false })).status, 403);
+    assert.equal((await who.call('POST', `/api/vehicles/${v.id}/obd/start`, { miles: 1 })).status, 403);
+  }
+  await ann.call('PUT', `/api/vehicles/${v.id}/perms`, { user_id: bob.id, perms: ['meter'] });
+  d.drive(commute(15));
+  assert.equal((await d.upload())[0].status, 'ok');
   assert.ok((await ann.call('GET', '/api/state')).body.vehicles[0].odometer > 58300);
 });
