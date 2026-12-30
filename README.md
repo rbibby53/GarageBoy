@@ -285,7 +285,7 @@ If you use the directory with a token that can only view users, its hourly read 
 Give GarageBoy an authentik API token and it reads the list of people from authentik itself, once an hour:
 
 - **Share with a tap.** EDIT / SHARE lists everyone who is allowed to sign in, including people who have never opened GarageBoy. Pick one and the vehicle is waiting for them at first sign-in.
-- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token and dongle keys at the next read. Without the directory a session lasts until it expires (`SESSION_DAYS`).
+- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token, dongle keys and calendar address at the next read. Without the directory a session lasts until it expires (`SESSION_DAYS`).
 
 Setup:
 

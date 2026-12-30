@@ -430,7 +430,7 @@ function createApp(dbPath, config = {}) {
     onNews: (vehicleId) => { extras.pushObd(vehicleId).catch((e) => console.error('OBD alert failed:', e.message)); },
   });
 
-  const directory = createDirectory({ q, tx, config, avatarOf });
+  const directory = createDirectory({ q, tx, config, avatarOf, dropCalendar: more.dropCalendar });
 
   // ---- state ----------------------------------------------------------------
 

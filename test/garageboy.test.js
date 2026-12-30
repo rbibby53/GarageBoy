@@ -743,6 +743,9 @@ test('authentik directory: share with people before they sign in, and end access
   // Sam is deactivated, Pat leaves the group, Lee is new and Bibby is untouched
   const token = (await sam.call('POST', '/api/me/token', {})).body.token;
   assert.match(token, /^gb_/);
+  const feed = async (u) => appBase + (await u.call('POST', '/api/me/calendar', {})).body.path;
+  const samFeed = await feed(sam), bibbyFeed = await feed(bibby);
+  assert.equal((await fetch(samFeed)).status, 200);
   idp.people[1].is_active = false;
   idp.people[2].groups = ['users'];
   const out = await server.directory.sync();
@@ -750,6 +753,8 @@ test('authentik directory: share with people before they sign in, and end access
   assert.equal((await sam.call('GET', '/api/state')).status, 401);
   assert.equal((await pat.call('GET', '/api/state')).status, 401);
   assert.equal((await fetch(appBase + '/api/summary', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
+  assert.equal((await fetch(samFeed)).status, 404); // the calendar address needs no sign-in, so it ends as well
+  assert.equal((await fetch(bibbyFeed)).status, 200);
   assert.equal((await bibby.call('GET', '/api/state')).status, 200);
   assert.deepEqual((await bibby.call('GET', '/api/directory')).body.people.map((p) => p.name), ['Lee', 'Noemail']);
 
