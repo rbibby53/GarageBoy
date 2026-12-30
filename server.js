@@ -1113,14 +1113,17 @@ function createApp(dbPath, config = {}) {
         console.error('sign-in failed:', e.message);
         throw new HttpError(400, 'sign-in failed: ' + e.message);
       }
+      // The token's groups claim usually lists direct groups only, so the directory is asked about nested ones.
       const group = config.oidc.allowedGroup, groups = claims[config.oidc.groupsClaim || 'groups'];
-      if (group && !(Array.isArray(groups) && groups.includes(group))) {
+      const has = (name) => Array.isArray(groups) && groups.includes(name);
+      const viaNested = directory.nested(String(claims.sub));
+      if (group && !has(group) && !viaNested.allowed) {
         if (!config.quiet) console.log(`sign-in refused, not in group "${group}": ${claims.email || claims.sub}`);
         throw new HttpError(403, `your account is not in the "${group}" group`);
       }
       const user = userFromClaims(claims);
       // Admin status follows the admin group, and is looked at again at every sign-in.
-      const admin = config.oidc.adminGroup && Array.isArray(groups) && groups.includes(config.oidc.adminGroup) ? 1 : 0;
+      const admin = config.oidc.adminGroup && (has(config.oidc.adminGroup) || viaNested.admin) ? 1 : 0;
       if (admin !== user.admin) q('UPDATE users SET admin = ? WHERE id = ?').run(admin, user.id);
       directory.link(user);
       const token = crypto.randomBytes(32).toString('base64url');
@@ -1301,6 +1304,7 @@ if (require.main === module) {
       if (!r) return;
       console.log(`Directory: ${r.people} people${r.revoked.length ? `, access ended for ${r.revoked.join(', ')}` : ''}`);
       if (!r.nested) console.log(`Directory: AUTHENTIK_TOKEN may not view groups, so only direct members of "${config.oidc.allowedGroup}" count. Nested groups need that permission.`);
+      if (!r.nested && config.oidc.adminGroup) console.log(`Directory: for the same reason, only direct members of "${config.oidc.adminGroup}" are admins unless OIDC_GROUPS_CLAIM carries nested groups.`);
     }).catch((e) => console.error('directory sync failed:', e.message));
   };
   setInterval(tick, 10 * 60 * 1000).unref();

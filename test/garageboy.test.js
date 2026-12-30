@@ -1670,3 +1670,49 @@ test('offline support: the worker and every file it keeps are served', async (t)
   const page = await (await fetch(base + '/')).text();
   for (const m of page.matchAll(/<script src="([^"]+)"/g)) assert.ok(files.includes('/' + m[1]), m[1]);
 });
+
+test('nested groups without a custom claim: the directory answers for the allowed and the admin group', async (t) => {
+  const { idp, server, signIn } = await ssoApp(t, { OIDC_ALLOWED_GROUP: 'garage', OIDC_ADMIN_GROUP: 'garage-admins', AUTHENTIK_TOKEN: 'dir-token' });
+  const person = (uid, name, groups) => ({ uid, username: name, name, email: name + '@example.com', groups });
+  idp.people = [person('u-1', 'boss', ['garage', 'garage-admins']), person('u-2', 'tech', ['family', 'it-staff']), person('u-3', 'kid', ['family']), person('u-4', 'stranger', ['users'])];
+  idp.groups = [
+    { pk: 'pk-garage', name: 'garage', parents: [] }, { pk: 'pk-family', name: 'family', parents: ['pk-garage'] },
+    { pk: 'pk-garage-admins', name: 'garage-admins', parents: [] }, { pk: 'pk-it-staff', name: 'it-staff', parents: ['pk-garage-admins'] },
+    { pk: 'pk-users', name: 'users', parents: [] },
+  ];
+  // the default claim: only the groups someone is in directly
+  const claims = (p) => ({ sub: p.uid, name: p.name, email: p.email, groups: p.groups });
+  const [bossP, techP, kidP, strangerP] = idp.people;
+  const admin = async (who) => (await who.call('GET', '/api/state')).body.me.admin;
+
+  // before the directory has been read, only direct members get in
+  assert.equal((await signIn(claims(techP))).done.status, 403);
+  const boss = await signIn(claims(bossP));
+  assert.equal(await admin(boss), true);
+  assert.deepEqual(await server.directory.sync(), { people: 4, revoked: [], nested: true });
+
+  const tech = await signIn(claims(techP)), kid = await signIn(claims(kidP));
+  assert.equal(tech.done.status, 302, 'in the allowed group through a nested one');
+  assert.equal(await admin(tech), true, 'in the admin group through a nested one');
+  assert.equal(kid.done.status, 302);
+  assert.equal(await admin(kid), false);
+  assert.equal((await signIn(claims(strangerP))).done.status, 403);
+  assert.equal((await tech.call('GET', '/api/admin/garages')).status, 200);
+
+  // taking the nested group out of the admin group ends admin at the next read, without a new sign-in
+  idp.groups.find((g) => g.name === 'it-staff').parents = [];
+  await server.directory.sync();
+  assert.equal(await admin(tech), false);
+  assert.equal((await tech.call('GET', '/api/admin/garages')).status, 403);
+  assert.equal(await admin(boss), true);
+  // and putting the kid's group into it grants it
+  idp.groups.find((g) => g.name === 'family').parents = ['pk-garage', 'pk-garage-admins'];
+  await server.directory.sync();
+  assert.equal(await admin(kid), true);
+
+  // a token that cannot view groups sees direct members only, and leaves admins as they were
+  idp.groups = null;
+  assert.equal((await server.directory.sync()).nested, false);
+  assert.equal(await admin(boss), true);
+  assert.equal((await signIn(claims(techP))).done.status, 403);
+});

@@ -267,16 +267,18 @@ If your nickname lives in a different claim, set `OIDC_NICKNAME_CLAIM` to its na
 
 Set `OIDC_ALLOWED_GROUP` to a group name and only people whose ID token carries that name in its `groups` claim get in; everyone else sees a 403. Authentik's default `profile` scope mapping includes `groups`. You can also (or instead) bind a group to the application in Authentik itself, which stops people before they ever reach GarageBoy.
 
-**Nested groups.** Authentik's default `groups` claim lists only the groups someone is in directly. If people get into the allowed group through a group inside it, do both of these:
+**Nested groups.** Authentik's default `groups` claim lists only the groups someone is in directly, so a person who is in the allowed group (or the admin group) through a group nested inside it is not recognised from the token alone. There are two ways to handle that, and they can be combined:
 
-1. In Authentik, create a scope mapping with scope name `profile` and this expression, and add it to the GarageBoy provider next to the default ones:
+- **Use the people directory (below).** When `AUTHENTIK_TOKEN` may view groups as well as users, GarageBoy reads the group tree itself. People in a nested group can sign in, people in a group nested inside `OIDC_ADMIN_GROUP` are admins, and nothing needs changing in authentik. This follows the directory's hourly read (or SYNC NOW), so a newly nested person gets in after the next read. Direct membership is still taken from the token at sign-in.
+- **Send every group in the token.** In Authentik, create a scope mapping with scope name `profile` and this expression, and add it to the GarageBoy provider next to the default ones:
 
-   ```python
-   return {"all_groups": sorted({g.name for g in request.user.all_groups()})}
-   ```
+  ```python
+  return {"all_groups": sorted({g.name for g in request.user.all_groups()})}
+  ```
 
-   Then set `OIDC_GROUPS_CLAIM=all_groups`.
-2. If you use the people directory, let its token view groups as well as users. Otherwise the hourly read sees only direct members and signs the others out.
+  Then set `OIDC_GROUPS_CLAIM=all_groups`. This works without the directory and takes effect at each sign-in.
+
+If you use the directory with a token that can only view users, its hourly read sees direct members only and signs nested people out. Give the token permission to view groups.
 
 ### People from the authentik directory
 
@@ -307,7 +309,7 @@ Set `OIDC_ADMIN_GROUP` to an authentik group and its members get an ADMIN item o
 
 - It lists every person who has signed in, with the vehicles they own: odometer, HP, overdue and due-soon counts, last job, and who each is shared with.
 - LOOK opens any vehicle with every screen visible and every control off.
-- Admin status is read from the groups claim at sign-in, so adding or removing someone takes effect the next time they sign in.
+- Admin status is read from the groups claim at sign-in, so adding or removing someone takes effect the next time they sign in. With the people directory connected and able to view groups, it also follows the directory: groups nested inside the admin group count, and a change takes effect at the next hourly read.
 - Not available without SSO.
 
 What an admin can do from there:
