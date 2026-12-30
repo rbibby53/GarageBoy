@@ -118,6 +118,11 @@ canvas { image-rendering: pixelated; display: block; }
 .btn.primary { background: var(--accent); color: var(--on-accent); }
 .btn.danger { color: var(--bad); }
 .btn.back { margin-left: auto; }
+.btn.mini { min-height: 26px; padding: 2px 8px; box-shadow: 1px 1px 0 var(--ink); }
+.switcher { display: inline-flex; gap: 4px; flex: none; }
+.share-row { display: flex; gap: 8px; margin-top: 8px; }
+.share-row input { flex: 1; min-width: 0; }
+.rows li > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 :focus-visible { outline: 3px solid var(--xp); outline-offset: 2px; }
 h2:focus { outline: none; }
 
@@ -132,7 +137,7 @@ textarea { resize: vertical; line-height: 1.6; }
 /* ---- menu ---- */
 .menu { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .menu-item { justify-content: flex-start; padding: 12px 10px 12px 26px; position: relative; font-size: 1.1rem; }
-.menu-item:hover::before, .menu-item:focus-visible::before { content: '\25B6'; position: absolute; left: 8px; font-size: 0.9rem; }
+.menu-item:hover::before, .menu-item:focus-visible::before { content: '>'; position: absolute; left: 9px; }
 .menu-item .badge { margin-left: auto; }
 
 /* ---- views ---- */

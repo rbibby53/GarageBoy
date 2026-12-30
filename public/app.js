@@ -22,12 +22,18 @@
     return el;
   }
 
-  const mi = (n) => Number(n).toLocaleString('en-US');
+  const mi = (n) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 });
   const money = (c) => '$' + (c / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
   const fdate = (s) => { const [y, m, d] = s.split('-'); return `${MONTHS[m - 1]} ${Number(d)} ${y}`; };
   const plural = (n, w) => `${mi(n)} ${w}${n === 1 ? '' : 's'}`;
   const addDays = (s, n) => { const d = new Date(s + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+  // Wording for the vehicle's meter: an odometer in miles or an hour meter.
+  const HR = { u: 'hr', U: 'HR', meter: 'hour meter', METER: 'HOURS', word: 'hours', per: 'HOUR', stale: 30, jump: 500, mode: 'decimal' };
+  const MI = { u: 'mi', U: 'MI', meter: 'odometer', METER: 'ODOMETER', word: 'miles', per: 'MILE', stale: 14, jump: 10000, mode: 'numeric' };
+  const unitOf = (v) => (v && v.unit === 'hr' ? HR : MI);
+  const NOUN = { car: 'car', boat: 'boat', offroad: 'machine' };
 
   // ---------- sound ----------
   const snd = {
@@ -53,8 +59,9 @@
   };
 
   // ---------- state ----------
-  const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null };
-  const vehicle = () => S.state.vehicles.find((v) => v.id === S.vid) || null;
+  const S = { state: null, vid: LS.get('vid', null), view: 'home', arg: null, signedOut: false };
+  const vehicle = () => S.state?.vehicles.find((v) => v.id === S.vid) || null;
+  const sso = () => S.state?.auth.mode === 'oidc';
 
   async function api(method, url, body) {
     const res = await fetch(url, {
@@ -63,6 +70,7 @@
       body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(body || {}),
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { S.signedOut = true; titleScreen(); }
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }
@@ -105,11 +113,20 @@
     if (view !== 'home') $('#dialog').scrollIntoView({ block: 'start', behavior: 'instant' });
   }
 
+  function selectVehicle(id) {
+    S.vid = id;
+    LS.set('vid', id);
+    snd.ok();
+    gus.key = null;
+    render();
+  }
+
   // ---------- Gus (dialog box) ----------
   const gus = { key: null, lock: false, timer: null, talking: false, finish: null };
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const unlock = () => { gus.lock = false; gus.key = null; render(); };
 
-  /** say({ key, text, choices: [{label, fn, primary}], input: {value, placeholder, label, fn}, lock }) */
+  /** say({ key, text, choices: [{label, fn, primary}], input: {placeholder, label, mode, button, fn}, lock }) */
   function say(o) {
     if (o.key && o.key === gus.key) return;
     gus.key = o.key || null;
@@ -125,7 +142,7 @@
       gus.timer = null; gus.talking = false; gus.finish = null;
       textEl.textContent = o.text;
       if (o.input) {
-        const inp = h('input', { type: 'text', inputmode: 'numeric', value: o.input.value ?? '', placeholder: o.input.placeholder || '', 'aria-label': o.input.label, class: 'dlg-input' });
+        const inp = h('input', { type: 'text', inputmode: o.input.mode || 'numeric', placeholder: o.input.placeholder || '', 'aria-label': o.input.label, class: 'dlg-input' });
         const submit = () => o.input.fn(inp.value);
         inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
         box.append(inp, h('button', { type: 'button', class: 'btn primary', text: o.input.button || 'OK', onclick: submit }));
@@ -153,45 +170,66 @@
     LS.set('snooze', all);
   }
 
-  const TIPS = [
-    'Check your tire pressure once a month. The right number is on the sticker inside the driver door, not on the tire.',
-    'Squealing when you brake? That is the wear indicator talking. Come see me.',
-    'Keep your receipts. A full service history is worth real money at trade-in time.',
-    'Wiper blades streaking? They are cheap. Swap them before the next big storm.',
-    'Short trips are hard on oil. If that is most of your driving, change it sooner.',
-    'A penny in the tread: if you can see all of Lincoln\'s head, it is time for tires.',
-    'Top off the washer fluid. Future you will be grateful.',
-    'Check your spare tire pressure too. Nobody ever does.',
-  ];
-  let tipIdx = Math.floor(Math.random() * TIPS.length);
+  const TIPS = {
+    car: [
+      'Check your tire pressure once a month. The right number is on the sticker inside the driver door, not on the tire.',
+      'Squealing when you brake? That is the wear indicator talking. Come see me.',
+      'Keep your receipts. A full service history is worth real money at trade-in time.',
+      'Wiper blades streaking? They are cheap. Swap them before the next big storm.',
+      'Short trips are hard on oil. If that is most of your driving, change it sooner.',
+      'A penny in the tread: if you can see all of Lincoln\'s head, it is time for tires.',
+      'Top off the washer fluid. Future you will be grateful.',
+      'Check your spare tire pressure too. Nobody ever does.',
+    ],
+    boat: [
+      'Flush the engine with fresh water after every salt or brackish run.',
+      'No steady stream from the tell-tale? Shut it down. That is your cooling water.',
+      'Put the drain plug in. Then check that you put the drain plug in.',
+      'Fuel with ethanol goes stale fast. Use stabilizer if she is going to sit.',
+      'Check the trailer lights and tire pressure before every tow, not after.',
+      'Flares and extinguishers have dates on them. Read them once a season.',
+      'Fishing line behind the prop will eat a seal. Pull the prop once a year and look.',
+    ],
+    offroad: [
+      'A dirty air filter is the fastest way to kill an engine in the dust. Clean it often.',
+      'Check lug nuts and axle nuts before a big ride. Vibration loosens everything.',
+      'Tire pressure is low on these, and a couple of PSI changes everything. Use a low-pressure gauge.',
+      'Mud holds water against bearings and seals. Wash it off before it bakes on.',
+      'Keep the battery on a tender when it sits.',
+      'A torn CV boot is a cheap fix today and a whole axle next month.',
+      'Stale fuel gums up small engines. Run stabilizer or drain it for storage.',
+    ],
+  };
+  let tipIdx = Math.floor(Math.random() * 97);
 
   const span = (days) => (days >= 90 ? plural(Math.round(days / 30.44), 'month') : plural(days, 'day'));
-  const dueText = (s) => {
+  const dueText = (s, u) => {
     const parts = [];
-    if (s.miles_left != null) parts.push(s.miles_left <= 0 ? `${mi(-s.miles_left)} mi over` : `${mi(s.miles_left)} mi`);
+    if (s.miles_left != null) parts.push(s.miles_left <= 0 ? `${mi(-s.miles_left)} ${u.u} over` : `${mi(s.miles_left)} ${u.u}`);
     if (s.days_left != null) parts.push(s.days_left < 0 ? `${span(-s.days_left)} late` : span(s.days_left));
     return parts;
   };
 
   async function submitOdometer(raw, confirmed) {
-    const v = vehicle();
+    const v = vehicle(), u = unitOf(v);
     const n = Number(String(raw).replace(/[,\s]/g, ''));
-    if (!Number.isInteger(n) || n <= 0) { snd.bad(); return toast('Type the mileage as a whole number.'); }
+    const valid = Number.isFinite(n) && n > 0 && (u.u === 'hr' ? Math.abs(n * 10 - Math.round(n * 10)) < 1e-6 : Number.isInteger(n));
+    if (!valid) { snd.bad(); return toast(u.u === 'hr' ? 'Type the hours as a number, like 212.4.' : 'Type the mileage as a whole number.'); }
     if (n < v.odometer) {
       snd.bad();
-      return say({ text: `Odometers don't run backwards, friend. Last I saw was ${mi(v.odometer)}. If that one was a typo, fix it under GARAGE.`, lock: true, choices: [{ label: 'OK', fn: () => { gus.lock = false; gus.key = null; render(); } }] });
+      return say({ text: `Meters don't run backwards, friend. Last I saw was ${mi(v.odometer)}. If that one was a typo, fix it under GARAGE.`, lock: true, choices: [{ label: 'OK', fn: unlock }] });
     }
-    if (!confirmed && v.odometer && n - v.odometer > 10000) {
+    if (!confirmed && v.odometer && n - v.odometer > u.jump) {
       return say({
-        text: `Whoa, that's ${mi(n - v.odometer)} miles since last time. You sure about ${mi(n)}?`, lock: true,
-        choices: [{ label: 'YEP', primary: true, fn: () => submitOdometer(n, true) }, { label: 'OOPS', fn: () => { gus.lock = false; gus.key = null; render(); } }],
+        text: `Whoa, that's ${mi(n - v.odometer)} ${u.word} since last time. You sure about ${mi(n)}?`, lock: true,
+        choices: [{ label: 'YEP', primary: true, fn: () => submitOdometer(n, true) }, { label: 'OOPS', fn: unlock }],
       });
     }
     const before = v.odometer;
     gus.lock = false; gus.key = null;
     if (await act(() => api('POST', `/api/vehicles/${v.id}/odometer`, { miles: n }))) {
       snd.ok();
-      toast(before ? `ODOMETER +${mi(n - before)} MI   +5 XP` : 'ODOMETER SET   +5 XP');
+      toast(before ? `${u.METER} +${mi(n - before)} ${u.U}   +5 XP` : `${u.METER} SET   +5 XP`);
       if (S.view === 'odometer') go('home');
     }
   }
@@ -201,41 +239,44 @@
     if (gus.lock) return;
     const v = vehicle();
     if (!v) {
+      if (S.view === 'options') return say({ key: 'view:options', text: 'Settings, backups and DLC packs live here.' });
       if (S.view !== 'home') return say({ key: 'new-vehicle', text: 'Tell me about your ride. Only the name is required. The rest you can fill in later.' });
+      const hi = sso() && S.state.me.name ? `Hey ${S.state.me.name}!` : 'Hey there!';
       return say({
         key: 'welcome',
-        text: "Hey there! Name's Gus. I keep track of your car so you don't have to. What are we working on?",
+        text: `${hi} Name's Gus. I keep track of your car so you don't have to. What are we working on?`,
         choices: [
           { label: 'ADD MY CAR', primary: true, fn: () => go('vehicle-form') },
           { label: 'TRY A DEMO RAV4', fn: () => act(() => api('POST', '/api/demo')) },
         ],
       });
     }
+    const u = unitOf(v), noun = NOUN[v.type] || 'car';
     const lines = {
-      quests: 'Here is everything on my list for this car, worst first.',
+      quests: `Here is everything on my list for this ${noun}, worst first.`,
       log: S.arg?.log ? 'Fixing the paperwork? Go ahead.' : "What'd you get done? Check off everything from this visit.",
       history: 'Every job on record. A paper trail is a beautiful thing.',
       schedule: 'These are the intervals I go by. Your owner\'s manual has the final say, so tweak them to match.',
-      'schedule-form': 'Leave miles or months blank if it only goes by one of them.',
-      garage: 'Your garage. Pick which car we are talking about, or add another.',
-      'vehicle-form': 'Tell me about your ride. Only the name is required.',
+      'schedule-form': `Leave ${u.word} or months blank if it only goes by one of them.`,
+      garage: 'Your garage. Pick what we are talking about, or add another.',
+      'vehicle-form': S.arg?.vehicle && sso() ? 'Change the details here. Share it with someone by their email and they can log work on it too.' : 'Tell me about your ride. Only the name is required.',
       stats: 'Here is the damage. Cheaper than a new engine, I promise.',
-      options: 'Back up your data now and then. I have seen hard drives die younger than timing belts.',
-      odometer: 'Read me the number on the dash.',
+      options: 'Settings, backups and DLC packs. Back up now and then: I have seen hard drives die younger than timing belts.',
+      odometer: u.u === 'hr' ? 'Read me the hour meter.' : 'Read me the number on the dash.',
     };
-    if (S.view !== 'home') return say({ key: `view:${S.view}:${S.arg?.log?.id || ''}`, text: lines[S.view] || '...' });
+    if (S.view !== 'home') return say({ key: `view:${S.view}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`, text: lines[S.view] || '...' });
 
-    // 1. stale odometer
+    // 1. stale meter reading
     const okey = `odo:${v.id}`;
-    if ((v.odometer_date == null || v.odometer_age_days >= 14) && !snoozed(okey)) {
-      const guess = v.estimate ? ` By my math you're around ${mi(v.estimate.miles)}.` : '';
+    if ((v.odometer_date == null || v.odometer_age_days >= u.stale) && !snoozed(okey)) {
+      const guess = v.estimate && v.estimate.miles > v.odometer ? ` By my math you're around ${mi(v.estimate.miles)}.` : '';
       return say({
         key: okey,
         text: v.odometer_date == null
-          ? `I don't have a mileage for ${v.name} yet. What does the odometer say?`
-          : `It's been ${v.odometer_age_days} days since you gave me a mileage.${guess} What's the odometer at now?`,
-        input: { label: 'Odometer miles', placeholder: 'MILES', button: 'UPDATE', fn: (val) => submitOdometer(val) },
-        choices: [{ label: 'LATER', fn: () => { snooze(okey, 3); gus.key = null; render(); } }],
+          ? `I don't have ${u.u === 'hr' ? 'engine hours' : 'a mileage'} for ${v.name} yet. What does the ${u.meter} say?`
+          : `It's been ${v.odometer_age_days} days since you gave me a reading on ${v.name}.${guess} What's the ${u.meter} at now?`,
+        input: { label: `${u.meter} reading`, placeholder: u.METER, mode: u.mode, button: 'UPDATE', fn: (val) => submitOdometer(val) },
+        choices: [{ label: 'LATER', fn: () => { snooze(okey, u.u === 'hr' ? 7 : 3); gus.key = null; render(); } }],
       });
     }
     // 2. overdue
@@ -244,7 +285,7 @@
     if (over) {
       return say({
         key: `over:${over.id}`,
-        text: `${over.name} is overdue (${dueText(over).join(', ')}). Did you get it done?`,
+        text: `${over.name} is overdue (${dueText(over, u).join(', ')}). Did you get it done?`,
         choices: [
           { label: 'YEP, LOG IT', primary: true, fn: () => go('log', { items: [over.id] }) },
           { label: 'NOT YET', fn: () => { snooze(`item:${over.id}`, 1); gus.key = null; render(); } },
@@ -272,7 +313,7 @@
     if (soon) {
       return say({
         key: `soon:${soon.id}`,
-        text: `Heads up: ${soon.name} is coming due (${dueText(soon).join(' or ')} left). Might be time to book it.`,
+        text: `Heads up: ${soon.name} is coming due (${dueText(soon, u).join(' or ')} left). Might be time to book it.`,
         choices: [
           { label: 'ALREADY DID IT', fn: () => go('log', { items: [soon.id] }) },
           { label: 'GOT IT', primary: true, fn: () => { snooze(`item:${soon.id}`, 3); gus.key = null; render(); } },
@@ -281,9 +322,10 @@
     }
     // 5. nothing to nag about
     const waiting = v.schedule.some((s) => s.status !== 'ok');
+    const tips = TIPS[v.type] || TIPS.car;
     say({
       key: `tip:${tipIdx}:${v.id}`,
-      text: (waiting ? '' : `${v.name} is in great shape. `) + TIPS[tipIdx % TIPS.length],
+      text: (waiting ? '' : `${v.name} is in great shape. `) + tips[tipIdx % tips.length],
       choices: [{ label: 'ANOTHER TIP', fn: () => { tipIdx++; gus.key = null; render(); } }],
     });
   }
@@ -305,29 +347,37 @@
     const v = vehicle(), st = S.state;
     const box = $('#stats');
     $('#hud').classList.toggle('compact', S.view !== 'home');
-    if (!v) { box.replaceChildren(h('div', { class: 'hud-name', text: 'NO CAR YET' })); return; }
+    if (!v) { box.replaceChildren(h('div', { class: 'hud-name', text: 'GARAGE EMPTY' })); return; }
+    const u = unitOf(v);
     const sub = [v.year, v.make, v.model, v.trim].filter(Boolean).join(' ');
-    box.replaceChildren(
-      h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` })),
+    const all = st.vehicles;
+    const step = (d) => () => selectVehicle(all[(all.findIndex((x) => x.id === v.id) + d + all.length) % all.length].id);
+    const switcher = all.length > 1 && S.view === 'home'
+      ? h('span', { class: 'switcher' },
+        h('button', { type: 'button', class: 'btn mini', text: '<', 'aria-label': 'Previous vehicle', onclick: step(-1) }),
+        h('button', { type: 'button', class: 'btn mini', text: '>', 'aria-label': 'Next vehicle', onclick: step(1) }))
+      : null;
+    box.replaceChildren(...[
+      h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` })),
       sub && sub.toUpperCase() !== v.name.toUpperCase() ? h('div', { class: 'hud-sub', text: sub }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'XP' }), bar((st.xp - st.level_xp) / (st.next_level_xp - st.level_xp), 'xp'), h('span', { class: 'num', text: `${st.xp}/${st.next_level_xp}` })),
-      h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'ODO' }), h('span', { class: 'odo', text: v.odometer ? `${mi(v.odometer)} MI` : '------' })),
-    );
+      h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: u.u === 'hr' ? 'HRS' : 'ODO' }), h('span', { class: 'odo', text: v.odometer ? `${mi(v.odometer)} ${u.U}` : '------' })),
+    ].filter(Boolean)); // replaceChildren would print a null as text
   }
 
   let frame = 0;
   function drawScene() {
     const v = S.state && vehicle();
     const mood = !v ? 'ok' : v.schedule.some((s) => s.status === 'overdue') ? 'bad' : v.schedule.every((s) => s.status === 'ok') ? 'great' : 'ok';
-    Sprites.scene($('#scene').getContext('2d'), { color: v?.color, frame, mood, showCar: !!v });
+    Sprites.scene($('#scene').getContext('2d'), { color: v?.color, type: v?.type, frame, mood, showCar: !!v });
     Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle');
   }
   setInterval(() => { frame++; drawScene(); }, reduceMotion ? 1500 : 260);
 
   // ---------- views ----------
-  const backBtn = () => h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => go('home') });
-  const head = (title, ...extra) => h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: title }), ...extra, backBtn());
+  const backTo = (view) => h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => go(view) });
+  const head = (title, back = 'home') => h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: title }), backTo(back));
   const field = (label, input, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), input, hint ? h('span', { class: 'hint', text: hint }) : null);
   const inp = (name, value, extra = {}) => h('input', { name, value: value ?? '', type: 'text', autocomplete: 'off', ...extra });
   const formData = (form) => Object.fromEntries(new FormData(form).entries());
@@ -359,13 +409,13 @@
   const views = {
     home() {
       const v = vehicle();
-      if (!v) return h('div', { class: 'empty' }, h('p', { text: 'YOUR GARAGE IS EMPTY.' }));
-      const n = v.schedule.filter((s) => s.status === 'overdue' || s.status === 'soon').length;
       const item = (label, view, badge) => h('button', { type: 'button', class: 'menu-item', onclick: () => go(view) }, h('span', { text: label }), badge ? h('span', { class: 'badge bad', text: badge }) : null);
+      if (!v) return h('nav', { class: 'menu', 'aria-label': 'Main menu' }, item('OPTIONS', 'options'));
+      const n = v.schedule.filter((s) => s.status === 'overdue' || s.status === 'soon').length;
       return h('nav', { class: 'menu', 'aria-label': 'Main menu' },
         item('QUESTS', 'quests', n || null),
         item('LOG SERVICE', 'log'),
-        item('ODOMETER', 'odometer'),
+        item(unitOf(v).METER, 'odometer'),
         item('HISTORY', 'history'),
         item('SCHEDULE', 'schedule'),
         item('STATS', 'stats'),
@@ -375,17 +425,17 @@
     },
 
     quests() {
-      const v = vehicle();
+      const v = vehicle(), u = unitOf(v);
       const items = [...v.schedule].sort((a, b) => ORDER[a.status] - ORDER[b.status] || wear(b) - wear(a));
       return h('div', {}, head('QUESTS'),
         items.length ? null : h('p', { class: 'empty', text: 'NO SCHEDULE YET. ADD ITEMS UNDER SCHEDULE.' }),
         h('ul', { class: 'cards' }, items.map((s) => {
-          const parts = dueText(s);
+          const parts = dueText(s, u);
           const detail = s.status === 'unknown' ? 'NO RECORD YET'
             : !parts.length ? 'NO INTERVAL SET'
             : s.status === 'overdue' ? parts.join(' / ').toUpperCase()
             : 'DUE IN ' + parts.join(' OR ').toUpperCase();
-          const last = s.last ? `${s.last.source === 'log' ? 'LAST DONE' : 'TRACKING SINCE'} ${fdate(s.last.date)} @ ${mi(s.last.odometer)} MI` : null;
+          const last = s.last ? `${s.last.source === 'log' ? 'LAST DONE' : 'TRACKING SINCE'} ${fdate(s.last.date)} @ ${mi(s.last.odometer)} ${u.U}` : null;
           return h('li', { class: 'card q-' + s.status },
             h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: s.name }), h('span', { class: 'badge ' + s.status, text: STATUS[s.status] })),
             s.last ? bar(wear(s), s.status === 'overdue' ? 'bad' : s.status === 'soon' ? 'warn' : 'ok') : null,
@@ -401,13 +451,13 @@
     },
 
     log() {
-      const v = vehicle(), log = S.arg?.log;
+      const v = vehicle(), u = unitOf(v), log = S.arg?.log;
       const checked = new Set(log ? log.item_ids : S.arg?.items || []);
       const autoTitle = log && v.schedule.filter((s) => checked.has(s.id)).map((s) => s.name).join(' + ') === log.title;
       const form = h('form', { class: 'form' },
         h('div', { class: 'row2' },
           field('DATE', inp('date', log?.date || S.state.today, { type: 'date', required: true, max: S.state.today })),
-          field('ODOMETER', inp('odometer', log?.odometer ?? (v.odometer || ''), { inputmode: 'numeric', required: true })),
+          field(u.METER, inp('odometer', log?.odometer ?? (v.odometer || ''), { inputmode: u.mode, required: true })),
         ),
         h('fieldset', {}, h('legend', { text: 'WHAT GOT DONE?' }),
           h('div', { class: 'checks' }, v.schedule.map((s) => h('label', { class: 'check' },
@@ -437,34 +487,35 @@
         say({
           lock: true,
           text: `Nice work! That's in the books. +${gained} XP.` + (lvUp ? ` You made LEVEL ${S.state.level}: ${levelTitle(S.state.level)}!` : ''),
-          choices: [{ label: 'OK', primary: true, fn: () => { gus.lock = false; gus.key = null; render(); } }],
+          choices: [{ label: 'OK', primary: true, fn: unlock }],
         });
         window.scrollTo(0, 0);
       });
-      return h('div', {}, head(log ? 'EDIT RECORD' : 'LOG SERVICE'), form);
+      return h('div', {}, head(log ? 'EDIT RECORD' : 'LOG SERVICE', log ? 'history' : 'home'), form);
     },
 
     odometer() {
-      const v = vehicle();
+      const v = vehicle(), u = unitOf(v);
       const form = h('form', { class: 'form' },
-        field('CURRENT ODOMETER', inp('miles', '', { inputmode: 'numeric', required: true, placeholder: v.odometer ? mi(v.odometer) : 'MILES' }),
-          v.odometer_date ? `Last reading: ${mi(v.odometer)} mi on ${fdate(v.odometer_date)}.` + (v.estimate ? ` You average about ${v.estimate.per_day} mi a day.` : '') : null),
+        field(`CURRENT ${u.METER}`, inp('miles', '', { inputmode: u.mode, required: true, placeholder: v.odometer ? mi(v.odometer) : u.METER }),
+          v.odometer_date ? `Last reading: ${mi(v.odometer)} ${u.u} on ${fdate(v.odometer_date)}.` + (v.estimate ? ` You average about ${v.estimate.per_day} ${u.u} a day.` : '') : null),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: 'UPDATE' })),
       );
       form.addEventListener('submit', (e) => { e.preventDefault(); submitOdometer(formData(form).miles); });
-      return h('div', {}, head('ODOMETER'), form);
+      return h('div', {}, head(u.METER), form);
     },
 
     history() {
-      const v = vehicle();
+      const v = vehicle(), u = unitOf(v);
       const total = v.logs.reduce((t, l) => t + l.cost_cents, 0);
+      const shared = v.members.length > 1;
       return h('div', {}, head('HISTORY'),
         h('div', { class: 'summary' }, h('span', { text: `${plural(v.logs.length, 'record').toUpperCase()}  TOTAL ${money(total)}` }),
           v.logs.length ? h('a', { class: 'btn', href: `/api/vehicles/${v.id}/logs.csv`, download: '', text: 'CSV' }) : null),
         v.logs.length ? null : h('p', { class: 'empty', text: 'NOTHING LOGGED YET.' }),
         h('ul', { class: 'cards' }, v.logs.map((l) => h('li', { class: 'card' },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: l.title }), l.cost_cents ? h('span', { class: 'cost', text: money(l.cost_cents) }) : null),
-          h('div', { class: 'card-meta', text: `${fdate(l.date)} @ ${mi(l.odometer)} MI${l.shop ? ' / ' + l.shop.toUpperCase() : ''}` }),
+          h('div', { class: 'card-meta', text: `${fdate(l.date)} @ ${mi(l.odometer)} ${u.U}${l.shop ? ' / ' + l.shop.toUpperCase() : ''}${shared && l.by ? ' / BY ' + l.by.toUpperCase() : ''}` }),
           l.notes ? h('p', { class: 'notes', text: l.notes }) : null,
           h('div', { class: 'card-actions' },
             h('button', { type: 'button', class: 'btn', text: 'EDIT', onclick: () => go('log', { log: l }) }),
@@ -475,8 +526,8 @@
     },
 
     schedule() {
-      const v = vehicle();
-      const every = (s) => [s.interval_miles && `${mi(s.interval_miles)} MI`, s.interval_months && `${s.interval_months} MO`].filter(Boolean).join(' / ') || 'NO INTERVAL';
+      const v = vehicle(), u = unitOf(v);
+      const every = (s) => [s.interval_miles && `${mi(s.interval_miles)} ${u.U}`, s.interval_months && `${s.interval_months} MO`].filter(Boolean).join(' / ') || 'NO INTERVAL';
       return h('div', {}, head('SCHEDULE'),
         h('ul', { class: 'cards' }, v.schedule.map((s) => h('li', { class: 'card' },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: s.name }),
@@ -489,11 +540,11 @@
     },
 
     'schedule-form'() {
-      const v = vehicle(), it = S.arg?.item;
+      const v = vehicle(), u = unitOf(v), it = S.arg?.item;
       const form = h('form', { class: 'form' },
         field('NAME', inp('name', it?.name, { required: true, maxlength: 40 })),
         h('div', { class: 'row2' },
-          field('EVERY (MILES)', inp('interval_miles', it?.interval_miles, { inputmode: 'numeric' })),
+          field(`EVERY (${u.word.toUpperCase()})`, inp('interval_miles', it?.interval_miles, { inputmode: u.mode })),
           field('EVERY (MONTHS)', inp('interval_months', it?.interval_months, { inputmode: 'numeric' })),
         ),
         field('NOTES', h('textarea', { name: 'notes', rows: '3', maxlength: '500' }, it?.notes || '')),
@@ -508,35 +559,66 @@
         const ok = await act(() => api(it ? 'PUT' : 'POST', it ? `/api/schedule/${it.id}` : `/api/vehicles/${v.id}/schedule`, formData(form)));
         if (!ok) S.view = 'schedule-form'; else snd.ok();
       });
-      return h('div', {}, h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: it ? 'EDIT ITEM' : 'NEW ITEM' }),
-        h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => go('schedule') })), form);
+      return h('div', {}, head(it ? 'EDIT ITEM' : 'NEW ITEM', 'schedule'), form);
     },
 
     garage() {
-      const v = vehicle();
+      const v = vehicle(), me = S.state.me;
       const swatch = (c) => { const s = h('span', { class: 'swatch' }); s.style.background = Sprites.PAINT[c]?.[0] || '#888'; return s; };
+      const typeLabel = (x) => (x.type !== 'car' ? S.state.types[x.type]?.label : null);
+      const sharing = (x) => {
+        if (x.members.length < 2 && !x.invites.length) return null;
+        if (x.role !== 'owner') return 'OWNER: ' + (x.members.find((m) => m.role === 'owner')?.name || '?').toUpperCase();
+        const names = [...x.members.filter((m) => m.id !== me.id).map((m) => m.name), ...x.invites.map((e) => e + ' (invited)')];
+        return 'SHARED WITH ' + names.join(', ').toUpperCase();
+      };
       return h('div', {}, head('GARAGE'),
         h('ul', { class: 'cards' }, S.state.vehicles.map((x) => h('li', { class: 'card' + (x.id === S.vid ? ' active' : '') },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, swatch(x.color), ' ' + x.name), x.id === S.vid ? h('span', { class: 'badge ok', text: 'ACTIVE' }) : null),
-          h('div', { class: 'card-meta', text: [[x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} MI` : null, x.plate || null].filter(Boolean).join(' / ') }),
-          x.vin ? h('div', { class: 'card-meta', text: 'VIN ' + x.vin }) : null,
+          h('div', { class: 'card-meta', text: [typeLabel(x), [x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} ${unitOf(x).U}` : null, x.plate || null].filter(Boolean).join(' / ') }),
+          x.vin ? h('div', { class: 'card-meta', text: (x.type === 'boat' ? 'HIN ' : 'VIN ') + x.vin }) : null,
+          sharing(x) ? h('div', { class: 'card-meta', text: sharing(x) }) : null,
           h('div', { class: 'card-actions' },
-            x.id !== S.vid ? h('button', { type: 'button', class: 'btn primary', text: 'SELECT', onclick: () => { S.vid = x.id; LS.set('vid', x.id); snd.ok(); gus.key = null; render(); } }) : null,
-            h('button', { type: 'button', class: 'btn', text: 'EDIT', 'aria-label': `Edit ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x }) }),
+            x.id !== S.vid ? h('button', { type: 'button', class: 'btn primary', text: 'SELECT', onclick: () => selectVehicle(x.id) }) : null,
+            x.role === 'owner'
+              ? h('button', { type: 'button', class: 'btn', text: sso() ? 'EDIT / SHARE' : 'EDIT', 'aria-label': `Edit ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x }) })
+              : dangerBtn('LEAVE', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: me.id }))),
           ),
         ))),
         h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: '+ ADD VEHICLE', onclick: () => go('vehicle-form', {}) })),
-        v && v.readings.length ? h('div', {}, h('h3', { text: `ODOMETER LOG: ${v.name}` }),
+        v && v.readings.length ? h('div', {}, h('h3', { text: `${unitOf(v).METER} LOG: ${v.name}` }),
           h('ul', { class: 'rows' }, v.readings.slice(0, 30).map((r) => h('li', {},
-            h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} MI` }),
+            h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${unitOf(v).U}` }),
             r.log_id ? h('span', { class: 'hint', text: 'SERVICE' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
           )))) : null,
       );
     },
 
     'vehicle-form'() {
-      const x = S.arg?.vehicle;
+      const x = S.arg?.vehicle && S.state.vehicles.find((y) => y.id === S.arg.vehicle.id);
+      const st = S.state;
+      // Types you can add: cars always, the rest only with their DLC pack switched on.
+      const types = Object.entries(st.types).filter(([, t]) => !t.dlc || st.settings.dlc[t.dlc]);
+      const typeSel = h('select', { name: 'type' }, types.map(([k, t]) => h('option', { value: k, text: t.label })));
+      const unitSel = h('select', { name: 'unit' }, h('option', { value: 'hr', text: 'ENGINE HOURS' }), h('option', { value: 'mi', text: 'MILES' }));
+      const unitField = field('TRACK BY', unitSel);
+      const odoLabel = h('span', { class: 'field-label', text: 'ODOMETER' });
+      const odoInput = inp('odometer', '', { inputmode: 'decimal', placeholder: 'MILES' });
+      const vinLabel = h('span', { class: 'field-label', text: x?.type === 'boat' ? 'HULL ID' : 'VIN' });
+      const plateLabel = h('span', { class: 'field-label', text: x?.type === 'boat' ? 'REG NO.' : 'PLATE' });
+      const sync = () => {
+        const t = typeSel.value;
+        unitField.hidden = t !== 'offroad';
+        const hours = t === 'boat' || (t === 'offroad' && unitSel.value === 'hr');
+        odoLabel.textContent = hours ? 'ENGINE HOURS' : 'ODOMETER';
+        odoInput.placeholder = hours ? 'HOURS' : 'MILES';
+        vinLabel.textContent = t === 'boat' ? 'HULL ID' : 'VIN';
+        plateLabel.textContent = t === 'boat' ? 'REG NO.' : 'PLATE';
+      };
+      typeSel.addEventListener('change', sync);
+      unitSel.addEventListener('change', sync);
       const form = h('form', { class: 'form' },
+        !x && types.length > 1 ? h('div', { class: 'row2' }, field('TYPE', typeSel), unitField) : null,
         field('NICKNAME', inp('name', x?.name, { required: true, maxlength: 24, placeholder: 'RAV4' })),
         h('div', { class: 'row2' },
           field('YEAR', inp('year', x?.year, { inputmode: 'numeric', maxlength: 4 })),
@@ -547,24 +629,26 @@
           field('TRIM', inp('trim', x?.trim, { maxlength: 40 })),
         ),
         h('div', { class: 'row2' },
-          field('VIN', inp('vin', x?.vin, { maxlength: 17 })),
-          field('PLATE', inp('plate', x?.plate, { maxlength: 12 })),
+          h('label', { class: 'field' }, vinLabel, inp('vin', x?.vin, { maxlength: 17 })),
+          h('label', { class: 'field' }, plateLabel, inp('plate', x?.plate, { maxlength: 12 })),
         ),
         h('div', { class: 'row2' },
           field('PAINT', h('select', { name: 'color' }, Object.keys(Sprites.PAINT).map((c) => h('option', { value: c, selected: (x?.color || 'red') === c, text: c.toUpperCase() })))),
-          x ? null : field('ODOMETER', inp('odometer', '', { inputmode: 'numeric', placeholder: 'MILES' })),
+          x ? null : h('label', { class: 'field' }, odoLabel, odoInput),
         ),
         x ? null : h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'std', checked: true }), h('span', { text: 'START WITH THE STANDARD SCHEDULE' })),
         h('div', { class: 'form-actions' },
           h('button', { type: 'submit', class: 'btn primary', text: x ? 'SAVE' : 'ADD TO GARAGE' }),
-          x ? dangerBtn('DELETE CAR', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
+          x ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
         ),
       );
+      if (!x) sync();
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const d = formData(form);
         d.template = d.std ? 'standard' : 'none';
         delete d.std;
+        if (d.type !== 'offroad') delete d.unit; // cars are miles, boats are hours
         S.view = x ? 'garage' : 'home';
         const out = await act(async () => {
           const r = await api(x ? 'PUT' : 'POST', x ? `/api/vehicles/${x.id}` : '/api/vehicles', d);
@@ -574,12 +658,33 @@
         snd.fanfare();
         if (!x) toast(`${d.name.toUpperCase()} JOINED YOUR GARAGE!`);
       });
-      return h('div', {}, h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: x ? 'EDIT VEHICLE' : 'NEW VEHICLE' }),
-        h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => go(S.state.vehicles.length ? 'garage' : 'home') })), form);
+
+      // Sharing (needs sign-in): members can log work and readings, only the owner can edit, share or delete.
+      let share = null;
+      if (x && sso()) {
+        const email = h('input', { type: 'email', placeholder: 'THEIR EMAIL', 'aria-label': 'Email to share with', autocomplete: 'off' });
+        const send = async () => {
+          if (!email.value.trim()) return;
+          const who = email.value.trim();
+          const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { email: who }));
+          if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${who.toUpperCase()}` : `${who.toUpperCase()} WILL GET IT WHEN THEY FIRST SIGN IN`); }
+        };
+        email.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+        share = h('div', {}, h('h3', { text: 'SHARED WITH' }),
+          h('ul', { class: 'rows' },
+            x.members.map((m) => h('li', {}, h('span', { text: `${m.name.toUpperCase()}${m.email ? ' ' + m.email : ''}` }),
+              m.role === 'owner' ? h('span', { class: 'hint', text: 'OWNER' }) : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))))),
+            x.invites.map((em) => h('li', {}, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
+              dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))))),
+          ),
+          h('div', { class: 'share-row' }, email, h('button', { type: 'button', class: 'btn primary', text: 'SHARE', onclick: send })),
+        );
+      }
+      return h('div', {}, head(x ? 'EDIT VEHICLE' : 'NEW VEHICLE', S.state.vehicles.length ? 'garage' : 'home'), form, share);
     },
 
     stats() {
-      const v = vehicle(), st = S.state;
+      const v = vehicle(), u = unitOf(v), st = S.state;
       const total = v.logs.reduce((t, l) => t + l.cost_cents, 0);
       const byYear = {};
       for (const l of v.logs) byYear[l.date.slice(0, 4)] = (byYear[l.date.slice(0, 4)] || 0) + l.cost_cents;
@@ -597,9 +702,9 @@
           stat('TOTAL SPENT', money(total)),
           stat(`SPENT IN ${st.today.slice(0, 4)}`, money(byYear[st.today.slice(0, 4)] || 0)),
           stat('SERVICE VISITS', String(v.logs.length)),
-          stat('MILES TRACKED', mi(miles)),
-          stat('COST PER MILE', miles ? '$' + (total / 100 / miles).toFixed(3) : '---'),
-          stat('MILES PER DAY', v.estimate ? String(v.estimate.per_day) : '---'),
+          stat(`${u.word.toUpperCase()} TRACKED`, mi(miles)),
+          stat(`COST PER ${u.per}`, miles ? '$' + (total / 100 / miles).toFixed(u.u === 'hr' ? 2 : 3) : '---'),
+          stat(`${u.word.toUpperCase()} PER DAY`, v.estimate ? String(v.estimate.per_day) : '---'),
         ),
         years.length ? h('div', {}, h('h3', { text: 'SPEND BY YEAR' }),
           h('ul', { class: 'yearbars' }, years.map((y) => h('li', {}, h('span', { class: 'lbl', text: y }), bar(byYear[y] / maxY, 'xp'), h('span', { class: 'num', text: money(byYear[y]) }))))) : null,
@@ -607,6 +712,7 @@
     },
 
     options() {
+      const st = S.state;
       const themes = { gbc: 'COLOR', dmg: 'CLASSIC GREEN', grape: 'GRAPE' };
       const file = h('input', { type: 'file', accept: 'application/json,.json', class: 'sr-only', id: 'import-file' });
       file.addEventListener('change', async () => {
@@ -614,30 +720,57 @@
         if (!f) return;
         let data;
         try { data = JSON.parse(await f.text()); } catch { snd.bad(); return toast('That file is not valid JSON.'); }
+        const n = Array.isArray(data.vehicles) ? data.vehicles.length : 0;
         gus.key = null;
         say({
           lock: true,
-          text: 'Careful: restoring a backup REPLACES everything in here now. Go ahead?',
+          text: `That backup has ${plural(n, 'vehicle')}. I'll add ${n === 1 ? 'it' : 'them'} to your garage as new entries. Nothing you have now gets touched. Go ahead?`,
           choices: [
-            { label: 'RESTORE IT', fn: async () => { gus.lock = false; gus.key = null; if (await act(() => api('POST', '/api/import', data))) { snd.ok(); toast('BACKUP RESTORED'); } } },
-            { label: 'CANCEL', primary: true, fn: () => { gus.lock = false; gus.key = null; render(); } },
+            { label: 'RESTORE', primary: true, fn: async () => { gus.lock = false; gus.key = null; if (await act(() => api('POST', '/api/import', data))) { snd.ok(); toast('BACKUP RESTORED'); } } },
+            { label: 'CANCEL', fn: unlock },
           ],
         });
         $('#dialog').scrollIntoView({ block: 'start' });
       });
+      const packs = [
+        { key: 'boats', name: 'BOAT PACK', blurb: 'Boats, engine hours, a marine schedule and a dock.', on: "BOAT PACK installed! Add a boat under GARAGE. I'll track engine hours for it, not miles." },
+        { key: 'offroad', name: 'OFF-ROAD PACK', blurb: 'ATVs, UTVs and dirt bikes, by hours or miles.', on: 'OFF-ROAD PACK installed! Add your quad, side-by-side or bike under GARAGE.' },
+      ];
+      const toggle = async (p) => {
+        const on = !st.settings.dlc[p.key];
+        if (!(await act(() => api('PUT', '/api/me/settings', { dlc: { [p.key]: on } })))) return;
+        if (on) {
+          snd.fanfare();
+          gus.key = null;
+          say({ lock: true, text: p.on, choices: [{ label: 'ADD ONE NOW', primary: true, fn: () => go('vehicle-form', {}) }, { label: 'OK', fn: unlock }] });
+          $('#dialog').scrollIntoView({ block: 'start' });
+        } else toast(`${p.name} SWITCHED OFF`);
+      };
       return h('div', {}, head('OPTIONS'),
         h('div', { class: 'form' },
+          sso() ? h('div', { class: 'opt-row' }, h('span', { text: `PLAYER: ${(st.me.name || st.me.email).toUpperCase()}` }),
+            h('button', { type: 'button', class: 'btn', text: 'SIGN OUT', onclick: async () => { await api('POST', '/auth/logout').catch(() => {}); location.reload(); } })) : null,
           field('SCREEN', h('select', { onchange: (e) => { LS.set('theme', e.target.value); applyTheme(); } },
             Object.entries(themes).map(([k, label]) => h('option', { value: k, selected: LS.get('theme', 'gbc') === k, text: label })))),
           h('div', { class: 'opt-row' }, h('span', { text: 'SOUND' }), h('button', { type: 'button', class: 'btn', text: snd.on ? 'ON' : 'OFF', onclick: () => { toggleSound(); render(); } })),
           h('div', { class: 'opt-row' }, h('span', { text: 'BACKUP (JSON)' }), h('a', { class: 'btn', href: '/api/export', download: '', text: 'DOWNLOAD' })),
           h('div', { class: 'opt-row' }, h('span', { text: 'RESTORE BACKUP' }), file, h('label', { class: 'btn', for: 'import-file', text: 'CHOOSE FILE' })),
         ),
+        h('h3', { text: 'DLC PACKS' }),
+        h('ul', { class: 'cards' }, packs.map((p) => {
+          const on = st.settings.dlc[p.key];
+          return h('li', { class: 'card' + (on ? ' active' : '') },
+            h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: p.name }),
+              h('button', { type: 'button', class: 'btn' + (on ? '' : ' primary'), text: on ? 'ON' : 'OFF', role: 'switch', 'aria-checked': String(on), 'aria-label': p.name, onclick: () => toggle(p) })),
+            h('div', { class: 'card-meta', text: p.blurb.toUpperCase() }),
+          );
+        })),
       );
     },
   };
 
   function render() {
+    if (!S.state) return;
     const needsVehicle = !['home', 'vehicle-form', 'options'].includes(S.view);
     if (needsVehicle && !vehicle()) S.view = 'home';
     renderHud();
@@ -663,10 +796,10 @@
   document.addEventListener('keydown', (e) => {
     const tag = document.activeElement?.tagName;
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    if (e.key === 'Escape' && !$('#title').hidden) return;
+    if (!$('#title').hidden) return;
     if (e.key === 'Escape' && S.view !== 'home') { e.preventDefault(); return go('home'); }
     if (typing || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-    const items = [...document.querySelectorAll('#dialog button, #view button, #view a.btn')].filter((el) => el.offsetParent);
+    const items = [...document.querySelectorAll('#dialog button, #stats button, #view button, #view a.btn')].filter((el) => el.offsetParent);
     if (!items.length) return;
     e.preventDefault();
     const idx = items.indexOf(document.activeElement);
@@ -675,29 +808,36 @@
     snd.blip();
   });
 
+  // Title screen. When sign-in is required and there is no session, START becomes SIGN IN.
+  let titleBound = false;
   function titleScreen() {
     let seen = false;
     try { seen = sessionStorage.getItem('gb.started') === '1'; } catch { /* ignore */ }
-    if (seen) return;
-    const t = $('#title');
+    if (seen && !S.signedOut) return;
+    const t = $('#title'), btn = $('#start');
     t.hidden = false;
+    btn.textContent = S.signedOut ? 'SIGN IN' : 'PRESS START';
     Sprites.scene($('#title-art').getContext('2d'), { color: vehicle()?.color || 'red', frame: 0, mood: 'great', showCar: true });
+    btn.focus();
+    if (titleBound) return;
+    titleBound = true;
     const start = () => {
-      t.hidden = true;
       try { sessionStorage.setItem('gb.started', '1'); } catch { /* ignore */ }
+      if (S.signedOut) { location.href = '/auth/login'; return; }
+      t.hidden = true;
       snd.fanfare();
-      document.removeEventListener('keydown', onKey);
       gus.key = null;
       render();
     };
-    const onKey = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); start(); } };
-    $('#start').addEventListener('click', start, { once: true });
-    document.addEventListener('keydown', onKey);
-    $('#start').focus();
+    btn.addEventListener('click', start);
+    document.addEventListener('keydown', (e) => {
+      if (!t.hidden && document.activeElement !== btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); start(); }
+    });
   }
 
   applyTheme();
   load().then(() => { render(); titleScreen(); }).catch((e) => {
+    if (S.signedOut) return;
     $('#view').replaceChildren(h('p', { class: 'empty', text: 'COULD NOT REACH THE SERVER. ' + e.message }));
   });
 })();

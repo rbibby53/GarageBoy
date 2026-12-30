@@ -1,15 +1,19 @@
 'use strict';
-// GarageBoy: car maintenance tracker. Zero npm dependencies (node:http + node:sqlite).
+// GarageBoy: vehicle maintenance tracker. Zero npm dependencies (node:http + node:sqlite).
 
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const due = require('./lib/due');
-const { STANDARD_SCHEDULE, demoVehicle } = require('./lib/templates');
+const { TYPES, scheduleFor, demoVehicle } = require('./lib/templates');
+const { createOidc } = require('./lib/oidc');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
+const SESSION_DAYS = 30;
+const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -24,6 +28,8 @@ const MIME = {
   '.webmanifest': 'application/manifest+json',
 };
 
+// Note: the "miles" / "odometer" columns hold the vehicle's meter reading in
+// its own unit (vehicles.unit: 'mi' or 'hr').
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS vehicles (
   id INTEGER PRIMARY KEY,
@@ -74,7 +80,38 @@ CREATE INDEX IF NOT EXISTS idx_logs_vehicle ON service_logs(vehicle_id, date);
 CREATE INDEX IF NOT EXISTS idx_readings_vehicle ON odometer_readings(vehicle_id, date);
 `;
 
-const TABLES = ['vehicles', 'schedule_items', 'service_logs', 'service_log_items', 'odometer_readings'];
+// Version 2: users, sessions, sharing, vehicle types and meter units.
+const MIGRATE_V2 = `
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY,
+  sub TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  settings TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL
+);
+CREATE TABLE vehicle_members (
+  vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member',
+  PRIMARY KEY (vehicle_id, user_id)
+);
+CREATE TABLE vehicle_invites (
+  vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+  email TEXT NOT NULL,
+  PRIMARY KEY (vehicle_id, email)
+);
+ALTER TABLE vehicles ADD COLUMN type TEXT NOT NULL DEFAULT 'car';
+ALTER TABLE vehicles ADD COLUMN unit TEXT NOT NULL DEFAULT 'mi';
+ALTER TABLE service_logs ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE odometer_readings ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+PRAGMA user_version = 2;
+`;
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -95,14 +132,18 @@ function str(v, name, { max = 200, required = false } = {}) {
   return v;
 }
 
-function int(v, name, { min = 0, max = 9999999, required = false } = {}) {
+// Whole number by default; `decimals: 1` allows tenths (hour meters).
+function num(v, name, { min = 0, max = 9999999, required = false, decimals = 0 } = {}) {
   if (v === '' || v == null) {
     if (required) throw bad(`${name} is required`);
     return null;
   }
   const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));
-  if (!Number.isInteger(n) || n < min || n > max) throw bad(`${name} must be a whole number from ${min} to ${max}`);
-  return n;
+  const scaled = n * 10 ** decimals;
+  if (!Number.isFinite(n) || Math.abs(scaled - Math.round(scaled)) > 1e-6 || n < min || n > max) {
+    throw bad(`${name} must be a ${decimals ? 'number' : 'whole number'} from ${min} to ${max}`);
+  }
+  return Math.round(scaled) / 10 ** decimals;
 }
 
 function dateStr(v, name, fallback) {
@@ -119,13 +160,33 @@ function cents(v) {
 }
 
 const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold'];
+const meterDecimals = (unit) => (unit === 'hr' ? 1 : 0);
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+
+function parseCookies(req) {
+  const out = {};
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
 
 // ---- app --------------------------------------------------------------------
 
-function createApp(dbPath) {
+/**
+ * config.oidc: { issuer, clientId, clientSecret, scopes } turns on sign-in; without it
+ * the app runs as a single local user with no login. config.baseUrl is the public URL.
+ */
+function createApp(dbPath, config = {}) {
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  if (db.prepare('PRAGMA user_version').get().user_version < 2) {
+    db.exec('BEGIN');
+    db.exec(MIGRATE_V2);
+    db.exec('COMMIT');
+  }
 
   const q = (sql) => db.prepare(sql);
   const tx = (fn) => {
@@ -140,86 +201,199 @@ function createApp(dbPath) {
     }
   };
 
-  const vehicleOr404 = (id) => {
-    const v = q('SELECT * FROM vehicles WHERE id = ?').get(id);
-    if (!v) throw new HttpError(404, 'vehicle not found');
-    return v;
+  const oidc = config.oidc ? createOidc({ ...config.oidc, baseUrl: config.baseUrl }) : null;
+  const secureCookies = /^https:/i.test(config.baseUrl || '');
+  const cookie = (name, value, maxAge) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secureCookies ? '; Secure' : ''}`;
+
+  // ---- users ----------------------------------------------------------------
+
+  // The built-in user for no-login mode. It also holds any data created before sign-in was turned on.
+  function localUser() {
+    let u = q("SELECT * FROM users WHERE sub = 'local'").get();
+    if (!u) {
+      q("INSERT INTO users (sub, name, created_at) VALUES ('local', 'PLAYER 1', ?)").run(due.today());
+      u = q("SELECT * FROM users WHERE sub = 'local'").get();
+    }
+    return u;
+  }
+
+  function adoptOrphans(userId) {
+    q(`INSERT INTO vehicle_members (vehicle_id, user_id, role)
+       SELECT id, ?, 'owner' FROM vehicles WHERE id NOT IN (SELECT vehicle_id FROM vehicle_members)`).run(userId);
+  }
+
+  if (!oidc) tx(() => adoptOrphans(localUser().id));
+
+  function userFromClaims(claims) {
+    return tx(() => {
+      const sub = 'oidc:' + claims.sub;
+      const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase().slice(0, 200) : '';
+      const name = String(claims.name || claims.preferred_username || email || 'PLAYER').trim().slice(0, 40);
+      let u = q('SELECT * FROM users WHERE sub = ?').get(sub);
+      if (u) {
+        q('UPDATE users SET email = ?, name = ? WHERE id = ?').run(email, name, u.id);
+      } else {
+        const first = !q("SELECT 1 FROM users WHERE sub != 'local'").get();
+        const id = Number(q('INSERT INTO users (sub, email, name, created_at) VALUES (?,?,?,?)').run(sub, email, name, due.today()).lastInsertRowid);
+        if (first) {
+          // First person to sign in inherits whatever was created before sign-in was turned on.
+          const local = q("SELECT id FROM users WHERE sub = 'local'").get();
+          if (local) {
+            q('UPDATE vehicle_members SET user_id = ? WHERE user_id = ?').run(id, local.id);
+            q('UPDATE service_logs SET user_id = ? WHERE user_id = ?').run(id, local.id);
+            q('UPDATE odometer_readings SET user_id = ? WHERE user_id = ?').run(id, local.id);
+            q('UPDATE users SET settings = (SELECT settings FROM users WHERE id = ?) WHERE id = ?').run(local.id, id);
+          }
+          adoptOrphans(id);
+        }
+        u = { id };
+      }
+      if (email) {
+        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role) SELECT vehicle_id, ?, 'member' FROM vehicle_invites WHERE email = ?").run(u.id, email);
+        q('DELETE FROM vehicle_invites WHERE email = ?').run(email);
+      }
+      return q('SELECT * FROM users WHERE id = ?').get(u.id);
+    });
+  }
+
+  function currentUser(req) {
+    if (!oidc) return localUser();
+    const token = parseCookies(req).gb_session;
+    if (!token) return null;
+    return q('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?')
+      .get(sha256(token), Math.floor(Date.now() / 1000)) || null;
+  }
+
+  const settingsOf = (user) => {
+    let s = {};
+    try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
+    return { dlc: { boats: !!s.dlc?.boats, offroad: !!s.dlc?.offroad } };
   };
 
-  function buildState() {
-    const today = due.today();
-    let xp = 0;
-    const vehicles = q('SELECT * FROM vehicles ORDER BY id').all().map((v) => {
-      const readings = q('SELECT id, date, miles, log_id FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
-      const logs = q('SELECT id, date, odometer, title, cost_cents, shop, notes FROM service_logs WHERE vehicle_id = ? ORDER BY date DESC, odometer DESC, id DESC').all(v.id);
-      const links = q('SELECT i.log_id, i.schedule_item_id FROM service_log_items i JOIN service_logs l ON l.id = i.log_id WHERE l.vehicle_id = ?').all(v.id);
-      const byLog = new Map();
-      for (const l of links) {
-        if (!byLog.has(l.log_id)) byLog.set(l.log_id, []);
-        byLog.get(l.log_id).push(l.schedule_item_id);
-      }
-      for (const l of logs) l.item_ids = byLog.get(l.id) || [];
+  // ---- access control -------------------------------------------------------
 
-      const odometer = readings.reduce((m, r) => Math.max(m, r.miles), 0);
-      const odometer_date = readings.length ? readings[0].date : null;
-
-      const schedule = q('SELECT * FROM schedule_items WHERE vehicle_id = ? ORDER BY sort, id').all(v.id).map((item) => {
-        // logs are newest first, so the first match is the latest service
-        const log = logs.find((l) => l.item_ids.includes(item.id));
-        let last = log ? { date: log.date, odometer: log.odometer, source: 'log' } : null;
-        if (item.baseline_date && (!last || item.baseline_date > last.date)) {
-          last = { date: item.baseline_date, odometer: item.baseline_odometer, source: 'baseline' };
-        }
-        return { ...item, last, ...due.itemStatus(item, last, odometer, today) };
-      });
-
-      xp += logs.length * 40 + links.length * 15 + readings.filter((r) => !r.log_id).length * 5;
-
-      return {
-        ...v,
-        odometer,
-        odometer_date,
-        odometer_age_days: odometer_date ? due.daysBetween(odometer_date, today) : null,
-        estimate: due.estimateOdometer(readings, today),
-        hp: due.health(schedule),
-        schedule,
-        logs,
-        readings,
-      };
-    });
-    const level = due.levelFor(xp);
-    return { today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1) };
+  // Returns the vehicle (with the caller's role) or throws. Unknown and not-shared look the same.
+  function vehicleFor(user, id, ownerOnly = false) {
+    const v = q('SELECT v.*, m.role FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? WHERE v.id = ?').get(user.id, id);
+    if (!v) throw new HttpError(404, 'vehicle not found');
+    if (ownerOnly && v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
+    return v;
   }
+  function vehicleOfRow(user, table, id, what) {
+    const row = q(`SELECT * FROM ${table} WHERE id = ?`).get(id);
+    if (!row) throw new HttpError(404, `${what} not found`);
+    try {
+      return { row, vehicle: vehicleFor(user, row.vehicle_id) };
+    } catch {
+      throw new HttpError(404, `${what} not found`);
+    }
+  }
+
+  // ---- state ----------------------------------------------------------------
+
+  function vehicleState(v, today) {
+    const readings = q('SELECT id, date, miles, log_id FROM odometer_readings WHERE vehicle_id = ? ORDER BY date DESC, miles DESC').all(v.id);
+    const logs = q(`SELECT l.id, l.date, l.odometer, l.title, l.cost_cents, l.shop, l.notes, u.name AS by
+                    FROM service_logs l LEFT JOIN users u ON u.id = l.user_id
+                    WHERE l.vehicle_id = ? ORDER BY l.date DESC, l.odometer DESC, l.id DESC`).all(v.id);
+    const links = q('SELECT i.log_id, i.schedule_item_id FROM service_log_items i JOIN service_logs l ON l.id = i.log_id WHERE l.vehicle_id = ?').all(v.id);
+    const byLog = new Map();
+    for (const l of links) {
+      if (!byLog.has(l.log_id)) byLog.set(l.log_id, []);
+      byLog.get(l.log_id).push(l.schedule_item_id);
+    }
+    for (const l of logs) l.item_ids = byLog.get(l.id) || [];
+
+    const odometer = readings.reduce((m, r) => Math.max(m, r.miles), 0);
+    const odometer_date = readings.length ? readings[0].date : null;
+
+    const schedule = q('SELECT * FROM schedule_items WHERE vehicle_id = ? ORDER BY sort, id').all(v.id).map((item) => {
+      // logs are newest first, so the first match is the latest service
+      const log = logs.find((l) => l.item_ids.includes(item.id));
+      let last = log ? { date: log.date, odometer: log.odometer, source: 'log' } : null;
+      if (item.baseline_date && (!last || item.baseline_date > last.date)) {
+        last = { date: item.baseline_date, odometer: item.baseline_odometer, source: 'baseline' };
+      }
+      return { ...item, last, ...due.itemStatus(item, last, odometer, today, v.unit) };
+    });
+
+    const members = q(`SELECT u.id, u.name, u.email, m.role FROM vehicle_members m JOIN users u ON u.id = m.user_id
+                       WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id);
+    return {
+      ...v,
+      odometer,
+      odometer_date,
+      odometer_age_days: odometer_date ? due.daysBetween(odometer_date, today) : null,
+      estimate: due.estimateOdometer(readings, today, v.unit),
+      hp: due.health(schedule),
+      schedule,
+      logs,
+      readings,
+      members,
+      invites: v.role === 'owner' ? q('SELECT email FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id).map((r) => r.email) : [],
+    };
+  }
+
+  function buildState(user) {
+    const today = due.today();
+    const vehicles = q('SELECT v.*, m.role FROM vehicles v JOIN vehicle_members m ON m.vehicle_id = v.id AND m.user_id = ? ORDER BY v.id')
+      .all(user.id).map((v) => vehicleState(v, today));
+    // XP is personal: you earn it for what you logged yourself.
+    const n = (sql) => q(sql).get(user.id).n;
+    const xp = n('SELECT COUNT(*) AS n FROM service_logs WHERE user_id = ?') * 40
+      + n('SELECT COUNT(*) AS n FROM service_log_items i JOIN service_logs l ON l.id = i.log_id WHERE l.user_id = ?') * 15
+      + n('SELECT COUNT(*) AS n FROM odometer_readings WHERE user_id = ? AND log_id IS NULL') * 5;
+    const level = due.levelFor(xp);
+    return {
+      today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
+      me: { id: user.id, name: user.name, email: user.email },
+      auth: { mode: oidc ? 'oidc' : 'none' },
+      settings: settingsOf(user),
+      types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, dlc: t.dlc }])),
+    };
+  }
+
+  // ---- field parsing --------------------------------------------------------
 
   function vehicleFields(b) {
     const color = str(b.color, 'color') || 'red';
     if (!COLORS.includes(color)) throw bad('unknown color');
     return {
       name: str(b.name, 'name', { max: 24, required: true }),
-      year: int(b.year, 'year', { min: 1900, max: 2100 }),
+      year: num(b.year, 'year', { min: 1900, max: 2100 }),
       make: str(b.make, 'make', { max: 40 }),
       model: str(b.model, 'model', { max: 40 }),
       trim: str(b.trim, 'trim', { max: 40 }),
-      vin: str(b.vin, 'VIN', { max: 17 }).toUpperCase(),
+      vin: str(b.vin, 'VIN / hull ID', { max: 17 }).toUpperCase(),
       plate: str(b.plate, 'plate', { max: 12 }).toUpperCase(),
       color,
     };
   }
 
-  function scheduleFields(b) {
+  // Type and meter unit are fixed when the vehicle is created.
+  function kindFields(b) {
+    const type = str(b.type, 'type') || 'car';
+    if (!TYPES[type]) throw bad('unknown vehicle type');
+    const unit = str(b.unit, 'meter') || TYPES[type].unit;
+    if (unit !== 'mi' && unit !== 'hr') throw bad('meter must be miles or hours');
+    return { type, unit };
+  }
+
+  function scheduleFields(b, unit) {
     return {
       name: str(b.name, 'name', { max: 40, required: true }),
-      interval_miles: int(b.interval_miles, 'miles interval', { min: 1, max: 1000000 }),
-      interval_months: int(b.interval_months, 'months interval', { min: 1, max: 600 }),
+      interval_miles: num(b.interval_miles, 'interval', { min: unit === 'hr' ? 0.1 : 1, max: 1000000, decimals: meterDecimals(unit) }),
+      interval_months: num(b.interval_months, 'months interval', { min: 1, max: 600 }),
       notes: str(b.notes, 'notes', { max: 500 }),
     };
   }
 
-  function logFields(vehicleId, b) {
-    const itemIds = Array.isArray(b.item_ids) ? [...new Set(b.item_ids.map((x) => int(x, 'item', { min: 1, required: true })))] : [];
+  function logFields(vehicle, b) {
+    const itemIds = Array.isArray(b.item_ids) ? [...new Set(b.item_ids.map((x) => num(x, 'item', { min: 1, required: true })))] : [];
     const names = [];
     for (const id of itemIds) {
-      const it = q('SELECT name FROM schedule_items WHERE id = ? AND vehicle_id = ?').get(id, vehicleId);
+      const it = q('SELECT name FROM schedule_items WHERE id = ? AND vehicle_id = ?').get(id, vehicle.id);
       if (!it) throw bad('schedule item does not belong to this vehicle');
       names.push(it.name);
     }
@@ -229,7 +403,7 @@ function createApp(dbPath) {
     if (date > due.addDays(due.today(), 1)) throw bad('date is in the future');
     return {
       date,
-      odometer: int(b.odometer, 'odometer', { required: true }),
+      odometer: num(b.odometer, vehicle.unit === 'hr' ? 'hours' : 'odometer', { required: true, decimals: meterDecimals(vehicle.unit) }),
       title,
       cost_cents: cents(b.cost),
       shop: str(b.shop, 'shop', { max: 60 }),
@@ -238,28 +412,32 @@ function createApp(dbPath) {
     };
   }
 
-  function insertLog(vehicleId, f) {
-    const { lastInsertRowid: id } = q('INSERT INTO service_logs (vehicle_id, date, odometer, title, cost_cents, shop, notes) VALUES (?,?,?,?,?,?,?)')
-      .run(vehicleId, f.date, f.odometer, f.title, f.cost_cents, f.shop, f.notes);
+  // ---- writes ---------------------------------------------------------------
+
+  function insertLog(vehicleId, f, userId) {
+    const { lastInsertRowid: id } = q('INSERT INTO service_logs (vehicle_id, date, odometer, title, cost_cents, shop, notes, user_id) VALUES (?,?,?,?,?,?,?,?)')
+      .run(vehicleId, f.date, f.odometer, f.title, f.cost_cents, f.shop, f.notes, userId);
     for (const itemId of f.itemIds) q('INSERT INTO service_log_items (log_id, schedule_item_id) VALUES (?,?)').run(id, itemId);
-    q('INSERT INTO odometer_readings (vehicle_id, date, miles, log_id) VALUES (?,?,?,?)').run(vehicleId, f.date, f.odometer, id);
+    q('INSERT INTO odometer_readings (vehicle_id, date, miles, log_id, user_id) VALUES (?,?,?,?,?)').run(vehicleId, f.date, f.odometer, id, userId);
     return Number(id);
   }
 
-  function insertVehicle(f, odometer, withSchedule) {
-    const { lastInsertRowid } = q('INSERT INTO vehicles (name, year, make, model, trim, vin, plate, color, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, due.today());
+  function insertVehicle(f, kind, userId) {
+    const { lastInsertRowid } = q('INSERT INTO vehicles (name, year, make, model, trim, vin, plate, color, type, unit, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, kind.type, kind.unit, due.today());
     const id = Number(lastInsertRowid);
-    if (odometer != null) q('INSERT INTO odometer_readings (vehicle_id, date, miles) VALUES (?,?,?)').run(id, due.today(), odometer);
+    q("INSERT INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'owner')").run(id, userId);
+    return id;
+  }
+
+  function insertTemplate(vehicleId, kind) {
     const itemIds = {};
-    if (withSchedule) {
-      STANDARD_SCHEDULE.forEach((s, i) => {
-        const r = q('INSERT INTO schedule_items (vehicle_id, name, interval_miles, interval_months, notes, sort) VALUES (?,?,?,?,?,?)')
-          .run(id, s.name, s.interval_miles, s.interval_months, s.notes, i);
-        itemIds[s.key] = Number(r.lastInsertRowid);
-      });
-    }
-    return { id, itemIds };
+    scheduleFor(kind.type, kind.unit).forEach((s, i) => {
+      const r = q('INSERT INTO schedule_items (vehicle_id, name, interval_miles, interval_months, notes, sort) VALUES (?,?,?,?,?,?)')
+        .run(vehicleId, s.name, s.interval, s.interval_months, s.notes, i);
+      itemIds[s.key] = Number(r.lastInsertRowid);
+    });
+    return itemIds;
   }
 
   const csvCell = (v) => {
@@ -268,99 +446,140 @@ function createApp(dbPath) {
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
 
-  // ---- routes ---------------------------------------------------------------
+  // ---- routes: handler(match, body, user) -----------------------------------
 
   const routes = [
-    ['GET', /^\/healthz$/, () => ({ ok: true })],
-    ['GET', /^\/api\/state$/, () => buildState()],
+    ['GET', /^\/api\/state$/, (m, b, user) => buildState(user)],
 
-    ['POST', /^\/api\/vehicles$/, (m, b) => tx(() => {
-      const f = vehicleFields(b);
-      const odo = int(b.odometer, 'odometer');
-      return { id: insertVehicle(f, odo, b.template !== 'none').id };
+    ['PUT', /^\/api\/me\/settings$/, (m, b, user) => {
+      const s = settingsOf(user);
+      for (const k of Object.keys(s.dlc)) if (typeof b.dlc?.[k] === 'boolean') s.dlc[k] = b.dlc[k];
+      q('UPDATE users SET settings = ? WHERE id = ?').run(JSON.stringify(s), user.id);
+      return s;
+    }],
+
+    ['POST', /^\/api\/vehicles$/, (m, b, user) => tx(() => {
+      const f = vehicleFields(b), kind = kindFields(b);
+      const pack = TYPES[kind.type].dlc;
+      if (pack && !settingsOf(user).dlc[pack]) throw bad('turn that DLC pack on under OPTIONS first');
+      const odo = num(b.odometer, kind.unit === 'hr' ? 'hours' : 'odometer', { decimals: meterDecimals(kind.unit) });
+      const id = insertVehicle(f, kind, user.id);
+      if (odo != null) q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)').run(id, due.today(), odo, user.id);
+      if (b.template !== 'none') insertTemplate(id, kind);
+      return { id };
     })],
-    ['PUT', /^\/api\/vehicles\/(\d+)$/, (m, b) => {
-      vehicleOr404(m[1]);
+    ['PUT', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
+      vehicleFor(user, m[1], true);
       const f = vehicleFields(b);
       q('UPDATE vehicles SET name=?, year=?, make=?, model=?, trim=?, vin=?, plate=?, color=? WHERE id=?')
         .run(f.name, f.year, f.make, f.model, f.trim, f.vin, f.plate, f.color, m[1]);
       return { ok: true };
     }],
-    ['DELETE', /^\/api\/vehicles\/(\d+)$/, (m) => {
-      vehicleOr404(m[1]);
+    ['DELETE', /^\/api\/vehicles\/(\d+)$/, (m, b, user) => {
+      vehicleFor(user, m[1], true);
       q('DELETE FROM vehicles WHERE id = ?').run(m[1]);
       return { ok: true };
     }],
 
-    ['POST', /^\/api\/demo$/, () => tx(() => {
+    ['POST', /^\/api\/demo$/, (m, b, user) => tx(() => {
       const today = due.today();
       const demo = demoVehicle();
-      const { id, itemIds } = insertVehicle(vehicleFields(demo.vehicle), null, true);
+      const id = insertVehicle(vehicleFields(demo.vehicle), demo.vehicle, user.id);
+      const itemIds = insertTemplate(id, demo.vehicle);
+      const names = Object.fromEntries(scheduleFor('car', 'mi').map((s) => [s.key, s.name]));
       for (const r of demo.readings) {
-        q('INSERT INTO odometer_readings (vehicle_id, date, miles) VALUES (?,?,?)').run(id, due.addDays(today, -r.daysAgo), r.miles);
+        q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)').run(id, due.addDays(today, -r.daysAgo), r.miles, user.id);
       }
       for (const l of demo.logs) {
         insertLog(id, {
           date: due.addDays(today, -l.daysAgo), odometer: l.odometer,
-          title: l.title || l.items.map((k) => STANDARD_SCHEDULE.find((s) => s.key === k).name).join(' + '), cost_cents: l.cost * 100,
+          title: l.title || l.items.map((k) => names[k]).join(' + '), cost_cents: l.cost * 100,
           shop: l.shop, notes: l.notes || '', itemIds: l.items.map((k) => itemIds[k]),
-        });
+        }, user.id);
       }
       return { id };
     })],
 
-    ['POST', /^\/api\/vehicles\/(\d+)\/odometer$/, (m, b) => {
-      vehicleOr404(m[1]);
-      const miles = int(b.miles, 'odometer', { required: true });
-      const date = dateStr(b.date, 'date', due.today());
-      q('INSERT INTO odometer_readings (vehicle_id, date, miles) VALUES (?,?,?)').run(m[1], date, miles);
+    // ---- sharing ----
+    ['POST', /^\/api\/vehicles\/(\d+)\/share$/, (m, b, user) => tx(() => {
+      if (!oidc) throw bad('sharing needs sign-in (SSO) to be turned on');
+      vehicleFor(user, m[1], true);
+      const email = str(b.email, 'email', { max: 200, required: true }).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw bad('that does not look like an email address');
+      const other = q('SELECT id FROM users WHERE email = ?').get(email);
+      if (other) {
+        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role) VALUES (?, ?, 'member')").run(m[1], other.id);
+        return { status: 'added' };
+      }
+      q('INSERT OR IGNORE INTO vehicle_invites (vehicle_id, email) VALUES (?, ?)').run(m[1], email);
+      return { status: 'invited' }; // joins automatically the first time they sign in
+    })],
+    // Owner removes a member or a pending invite; a member can remove themselves (leave).
+    ['POST', /^\/api\/vehicles\/(\d+)\/unshare$/, (m, b, user) => {
+      const v = vehicleFor(user, m[1]);
+      if (b.email != null) {
+        if (v.role !== 'owner') throw new HttpError(403, 'only the owner can do that');
+        q('DELETE FROM vehicle_invites WHERE vehicle_id = ? AND email = ?').run(m[1], str(b.email, 'email').toLowerCase());
+        return { ok: true };
+      }
+      const target = num(b.user_id, 'user', { required: true });
+      if (v.role !== 'owner' && target !== user.id) throw new HttpError(403, 'only the owner can do that');
+      q("DELETE FROM vehicle_members WHERE vehicle_id = ? AND user_id = ? AND role != 'owner'").run(m[1], target);
       return { ok: true };
     }],
-    ['DELETE', /^\/api\/readings\/(\d+)$/, (m) => {
-      const r = q('SELECT log_id FROM odometer_readings WHERE id = ?').get(m[1]);
-      if (!r) throw new HttpError(404, 'reading not found');
-      if (r.log_id) throw bad('this reading belongs to a service record; edit or delete that record instead');
+
+    // ---- meter readings ----
+    ['POST', /^\/api\/vehicles\/(\d+)\/odometer$/, (m, b, user) => {
+      const v = vehicleFor(user, m[1]);
+      const miles = num(b.miles, v.unit === 'hr' ? 'hours' : 'odometer', { required: true, decimals: meterDecimals(v.unit) });
+      const date = dateStr(b.date, 'date', due.today());
+      q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)').run(m[1], date, miles, user.id);
+      return { ok: true };
+    }],
+    ['DELETE', /^\/api\/readings\/(\d+)$/, (m, b, user) => {
+      const { row } = vehicleOfRow(user, 'odometer_readings', m[1], 'reading');
+      if (row.log_id) throw bad('this reading belongs to a service record; edit or delete that record instead');
       q('DELETE FROM odometer_readings WHERE id = ?').run(m[1]);
       return { ok: true };
     }],
 
-    ['POST', /^\/api\/vehicles\/(\d+)\/schedule$/, (m, b) => {
-      vehicleOr404(m[1]);
-      const f = scheduleFields(b);
+    // ---- schedule ----
+    ['POST', /^\/api\/vehicles\/(\d+)\/schedule$/, (m, b, user) => {
+      const v = vehicleFor(user, m[1]);
+      const f = scheduleFields(b, v.unit);
       const sort = q('SELECT COALESCE(MAX(sort), -1) + 1 AS n FROM schedule_items WHERE vehicle_id = ?').get(m[1]).n;
       const r = q('INSERT INTO schedule_items (vehicle_id, name, interval_miles, interval_months, notes, sort) VALUES (?,?,?,?,?,?)')
         .run(m[1], f.name, f.interval_miles, f.interval_months, f.notes, sort);
       return { id: Number(r.lastInsertRowid) };
     }],
-    ['PUT', /^\/api\/schedule\/(\d+)$/, (m, b) => {
-      const f = scheduleFields(b);
-      const r = q('UPDATE schedule_items SET name=?, interval_miles=?, interval_months=?, notes=? WHERE id=?')
+    ['PUT', /^\/api\/schedule\/(\d+)$/, (m, b, user) => {
+      const { vehicle } = vehicleOfRow(user, 'schedule_items', m[1], 'schedule item');
+      const f = scheduleFields(b, vehicle.unit);
+      q('UPDATE schedule_items SET name=?, interval_miles=?, interval_months=?, notes=? WHERE id=?')
         .run(f.name, f.interval_miles, f.interval_months, f.notes, m[1]);
-      if (!r.changes) throw new HttpError(404, 'schedule item not found');
       return { ok: true };
     }],
-    // "No clue when this was last done": start counting from today's date and mileage.
-    ['POST', /^\/api\/schedule\/(\d+)\/baseline$/, (m) => {
-      const it = q('SELECT vehicle_id FROM schedule_items WHERE id = ?').get(m[1]);
-      if (!it) throw new HttpError(404, 'schedule item not found');
-      const odo = q('SELECT COALESCE(MAX(miles), 0) AS n FROM odometer_readings WHERE vehicle_id = ?').get(it.vehicle_id).n;
+    // "No clue when this was last done": start counting from today's date and meter reading.
+    ['POST', /^\/api\/schedule\/(\d+)\/baseline$/, (m, b, user) => {
+      const { vehicle } = vehicleOfRow(user, 'schedule_items', m[1], 'schedule item');
+      const odo = q('SELECT COALESCE(MAX(miles), 0) AS n FROM odometer_readings WHERE vehicle_id = ?').get(vehicle.id).n;
       q('UPDATE schedule_items SET baseline_date = ?, baseline_odometer = ? WHERE id = ?').run(due.today(), odo, m[1]);
       return { ok: true };
     }],
-    ['DELETE', /^\/api\/schedule\/(\d+)$/, (m) => {
-      const r = q('DELETE FROM schedule_items WHERE id = ?').run(m[1]);
-      if (!r.changes) throw new HttpError(404, 'schedule item not found');
+    ['DELETE', /^\/api\/schedule\/(\d+)$/, (m, b, user) => {
+      vehicleOfRow(user, 'schedule_items', m[1], 'schedule item');
+      q('DELETE FROM schedule_items WHERE id = ?').run(m[1]);
       return { ok: true };
     }],
 
-    ['POST', /^\/api\/vehicles\/(\d+)\/logs$/, (m, b) => tx(() => {
-      vehicleOr404(m[1]);
-      return { id: insertLog(Number(m[1]), logFields(Number(m[1]), b)) };
+    // ---- service records ----
+    ['POST', /^\/api\/vehicles\/(\d+)\/logs$/, (m, b, user) => tx(() => {
+      const v = vehicleFor(user, m[1]);
+      return { id: insertLog(v.id, logFields(v, b), user.id) };
     })],
-    ['PUT', /^\/api\/logs\/(\d+)$/, (m, b) => tx(() => {
-      const log = q('SELECT vehicle_id FROM service_logs WHERE id = ?').get(m[1]);
-      if (!log) throw new HttpError(404, 'record not found');
-      const f = logFields(log.vehicle_id, b);
+    ['PUT', /^\/api\/logs\/(\d+)$/, (m, b, user) => tx(() => {
+      const { vehicle } = vehicleOfRow(user, 'service_logs', m[1], 'record');
+      const f = logFields(vehicle, b);
       q('UPDATE service_logs SET date=?, odometer=?, title=?, cost_cents=?, shop=?, notes=? WHERE id=?')
         .run(f.date, f.odometer, f.title, f.cost_cents, f.shop, f.notes, m[1]);
       q('DELETE FROM service_log_items WHERE log_id = ?').run(m[1]);
@@ -368,43 +587,69 @@ function createApp(dbPath) {
       q('UPDATE odometer_readings SET date = ?, miles = ? WHERE log_id = ?').run(f.date, f.odometer, m[1]);
       return { ok: true };
     })],
-    ['DELETE', /^\/api\/logs\/(\d+)$/, (m) => {
-      const r = q('DELETE FROM service_logs WHERE id = ?').run(m[1]);
-      if (!r.changes) throw new HttpError(404, 'record not found');
+    ['DELETE', /^\/api\/logs\/(\d+)$/, (m, b, user) => {
+      vehicleOfRow(user, 'service_logs', m[1], 'record');
+      q('DELETE FROM service_logs WHERE id = ?').run(m[1]);
       return { ok: true };
     }],
 
-    ['GET', /^\/api\/vehicles\/(\d+)\/logs\.csv$/, (m) => {
-      const v = vehicleOr404(m[1]);
-      const rows = q('SELECT date, odometer, title, cost_cents, shop, notes FROM service_logs WHERE vehicle_id = ? ORDER BY date, odometer').all(m[1]);
-      const lines = ['date,odometer,service,cost,shop,notes'];
-      for (const r of rows) lines.push([r.date, r.odometer, r.title, (r.cost_cents / 100).toFixed(2), r.shop, r.notes].map(csvCell).join(','));
+    ['GET', /^\/api\/vehicles\/(\d+)\/logs\.csv$/, (m, b, user) => {
+      const v = vehicleFor(user, m[1]);
+      const rows = q(`SELECT l.date, l.odometer, l.title, l.cost_cents, l.shop, l.notes, u.name AS by FROM service_logs l
+                      LEFT JOIN users u ON u.id = l.user_id WHERE l.vehicle_id = ? ORDER BY l.date, l.odometer`).all(m[1]);
+      const lines = [`date,${v.unit === 'hr' ? 'hours' : 'odometer'},service,cost,shop,notes,logged_by`];
+      for (const r of rows) lines.push([r.date, r.odometer, r.title, (r.cost_cents / 100).toFixed(2), r.shop, r.notes, r.by].map(csvCell).join(','));
       const file = `${v.name.replace(/[^\w-]+/g, '_') || 'vehicle'}-service-history.csv`;
       return { raw: lines.join('\r\n') + '\r\n', type: 'text/csv; charset=utf-8', filename: file };
     }],
 
-    ['GET', /^\/api\/export$/, () => {
-      const data = { app: 'garageboy', version: 1, exported_at: new Date().toISOString() };
-      for (const t of TABLES) data[t] = q(`SELECT * FROM ${t}`).all();
-      return { raw: JSON.stringify(data, null, 2), type: 'application/json; charset=utf-8', filename: `garageboy-backup-${due.today()}.json` };
+    // ---- backup: every vehicle you can see, as one JSON file ----
+    ['GET', /^\/api\/export$/, (m, b, user) => {
+      const today = due.today();
+      const vehicles = buildState(user).vehicles.map((v) => ({
+        name: v.name, year: v.year, make: v.make, model: v.model, trim: v.trim, vin: v.vin, plate: v.plate,
+        color: v.color, type: v.type, unit: v.unit,
+        schedule: v.schedule.map((s) => ({
+          id: s.id, name: s.name, interval_miles: s.interval_miles, interval_months: s.interval_months, notes: s.notes,
+          baseline_date: s.baseline_date, baseline_odometer: s.baseline_odometer,
+        })),
+        logs: v.logs.map((l) => ({ date: l.date, odometer: l.odometer, title: l.title, cost_cents: l.cost_cents, shop: l.shop, notes: l.notes, item_ids: l.item_ids })),
+        readings: v.readings.filter((r) => !r.log_id).map((r) => ({ date: r.date, miles: r.miles })),
+      }));
+      const data = { app: 'garageboy', version: 2, exported_at: new Date().toISOString(), vehicles };
+      return { raw: JSON.stringify(data, null, 2), type: 'application/json; charset=utf-8', filename: `garageboy-backup-${today}.json` };
     }],
-    // Replaces everything with the contents of a backup file.
-    ['POST', /^\/api\/import$/, (m, b) => tx(() => {
-      if (!b || b.app !== 'garageboy' || !TABLES.every((t) => Array.isArray(b[t]))) throw bad('that is not a GarageBoy backup file');
-      for (const t of [...TABLES].reverse()) db.exec(`DELETE FROM ${t}`);
-      for (const t of TABLES) {
-        const cols = q(`SELECT name FROM pragma_table_info('${t}')`).all().map((c) => c.name);
-        const stmt = q(`INSERT INTO ${t} (${cols.join(',')}) VALUES (${cols.map(() => '?').join(',')})`);
-        for (const row of b[t]) {
-          if (!row || typeof row !== 'object') throw bad(`bad row in ${t}`);
-          stmt.run(...cols.map((c) => {
-            const v = row[c] ?? null;
-            if (v !== null && typeof v !== 'string' && typeof v !== 'number') throw bad(`bad value in ${t}.${c}`);
-            return v;
-          }));
+    // Restore adds the vehicles in the file as new vehicles owned by you. Nothing existing is touched.
+    ['POST', /^\/api\/import$/, (m, b, user) => tx(() => {
+      if (!b || b.app !== 'garageboy' || b.version !== 2 || !Array.isArray(b.vehicles)) throw bad('that is not a GarageBoy backup file');
+      const list = (x) => (Array.isArray(x) ? x : []);
+      for (const bv of b.vehicles) {
+        if (!bv || typeof bv !== 'object') throw bad('bad vehicle in backup');
+        const kind = kindFields(bv), dec = meterDecimals(kind.unit);
+        const vid = insertVehicle(vehicleFields(bv), kind, user.id);
+        const idMap = new Map();
+        list(bv.schedule).forEach((s, i) => {
+          const f = scheduleFields(s || {}, kind.unit);
+          const r = q('INSERT INTO schedule_items (vehicle_id, name, interval_miles, interval_months, notes, baseline_date, baseline_odometer, sort) VALUES (?,?,?,?,?,?,?,?)')
+            .run(vid, f.name, f.interval_miles, f.interval_months, f.notes,
+              s.baseline_date ? dateStr(s.baseline_date, 'baseline date') : null, num(s.baseline_odometer, 'baseline', { decimals: dec }), i);
+          idMap.set(s.id, Number(r.lastInsertRowid));
+        });
+        for (const l of list(bv.logs)) {
+          if (!l || typeof l !== 'object') throw bad('bad record in backup');
+          insertLog(vid, {
+            date: dateStr(l.date, 'date'), odometer: num(l.odometer, 'odometer', { required: true, decimals: dec }),
+            title: str(l.title, 'title', { max: 120, required: true }), cost_cents: num(l.cost_cents, 'cost', { max: 1e9 }) || 0,
+            shop: str(l.shop, 'shop', { max: 60 }), notes: str(l.notes, 'notes', { max: 2000 }),
+            itemIds: [...new Set(list(l.item_ids).map((id) => idMap.get(id)).filter(Boolean))],
+          }, user.id);
+        }
+        for (const r of list(bv.readings)) {
+          q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)')
+            .run(vid, dateStr(r?.date, 'date'), num(r?.miles, 'reading', { required: true, decimals: dec }), user.id);
         }
       }
-      return { ok: true };
+      return { ok: true, vehicles: b.vehicles.length };
     })],
   ];
 
@@ -439,6 +684,10 @@ function createApp(dbPath) {
     res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(obj));
   }
+  const redirect = (res, to, cookies = []) => {
+    res.writeHead(302, { Location: to, 'Set-Cookie': cookies, 'Cache-Control': 'no-store' });
+    res.end();
+  };
 
   function serveStatic(req, res, pathname) {
     let rel;
@@ -460,28 +709,74 @@ function createApp(dbPath) {
     });
   }
 
+  // JSON-only writes: a cross-site form post cannot set this header without a CORS preflight.
+  const requireJson = (req) => {
+    if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'content-type must be application/json');
+  };
+
+  async function handleAuth(req, res, url) {
+    if (!oidc) throw new HttpError(404, 'sign-in is not turned on');
+    if (req.method === 'GET' && url.pathname === '/auth/login') {
+      const { url: to, state } = await oidc.begin();
+      return redirect(res, to, [cookie('gb_flow', state, 600)]);
+    }
+    if (req.method === 'GET' && url.pathname === '/auth/callback') {
+      const state = url.searchParams.get('state') || '';
+      const code = url.searchParams.get('code');
+      // The state must come back to the same browser that started the login.
+      if (!code || !state || parseCookies(req).gb_flow !== state) {
+        throw new HttpError(400, url.searchParams.get('error_description') || url.searchParams.get('error') || 'sign-in did not complete');
+      }
+      let claims;
+      try {
+        claims = await oidc.finish({ code, state });
+      } catch (e) {
+        console.error('sign-in failed:', e.message);
+        throw new HttpError(400, 'sign-in failed: ' + e.message);
+      }
+      const user = userFromClaims(claims);
+      const token = crypto.randomBytes(32).toString('base64url');
+      const now = Math.floor(Date.now() / 1000);
+      q('DELETE FROM sessions WHERE expires_at <= ?').run(now);
+      q('INSERT INTO sessions (id, user_id, expires_at) VALUES (?,?,?)').run(sha256(token), user.id, now + SESSION_DAYS * 86400);
+      return redirect(res, '/', [cookie('gb_session', token, SESSION_DAYS * 86400), cookie('gb_flow', '', 0)]);
+    }
+    if (req.method === 'POST' && url.pathname === '/auth/logout') {
+      requireJson(req);
+      const token = parseCookies(req).gb_session;
+      if (token) q('DELETE FROM sessions WHERE id = ?').run(sha256(token));
+      res.setHeader('Set-Cookie', cookie('gb_session', '', 0));
+      return sendJson(res, 200, { ok: true });
+    }
+    throw new HttpError(404, 'not found');
+  }
+
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
-    const { pathname } = new URL(req.url, 'http://x');
+    const url = new URL(req.url, 'http://x');
+    const { pathname } = url;
+    const isAuth = pathname.startsWith('/auth/');
     try {
-      const isApi = pathname.startsWith('/api/') || pathname === '/healthz';
-      if (!isApi) {
+      if (pathname === '/healthz') return sendJson(res, 200, { ok: true });
+      if (isAuth) return await handleAuth(req, res, url);
+      if (!pathname.startsWith('/api/')) {
         if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'method not allowed');
         return serveStatic(req, res, pathname);
       }
+      const user = currentUser(req);
+      if (!user) throw new HttpError(401, 'sign in first');
       for (const [method, re, handler] of routes) {
         const m = req.method === method && re.exec(pathname);
         if (!m) continue;
         let body = {};
         if (method !== 'GET' && method !== 'DELETE') {
-          // JSON-only writes: a cross-site form post cannot set this header without a CORS preflight.
-          if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) throw new HttpError(415, 'content-type must be application/json');
+          requireJson(req);
           body = await readBody(req);
         }
-        const out = handler(m, body);
+        const out = handler(m, body, user);
         if (out && out.raw != null) {
           res.writeHead(200, { 'Content-Type': out.type, 'Content-Disposition': `attachment; filename="${out.filename}"`, 'Cache-Control': 'no-store' });
           return res.end(out.raw);
@@ -490,9 +785,15 @@ function createApp(dbPath) {
       }
       throw new HttpError(404, 'not found');
     } catch (e) {
-      if (e instanceof HttpError) return sendJson(res, e.status, { error: e.message });
-      console.error(e);
-      sendJson(res, 500, { error: 'internal error' });
+      const status = e instanceof HttpError ? e.status : 500;
+      if (status === 500) console.error(e);
+      const message = status === 500 ? 'internal error' : e.message;
+      if (isAuth && req.method === 'GET') {
+        // Browser navigation: show a plain page instead of JSON.
+        res.writeHead(status === 500 ? 502 : status, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(`GarageBoy could not sign you in.\n\n${status === 500 ? 'The identity provider could not be reached. Check the server log.' : message}\n\nGo back to ${config.baseUrl || '/'} and try again.\n`);
+      }
+      sendJson(res, status, { error: message });
     }
   });
 
@@ -500,13 +801,28 @@ function createApp(dbPath) {
   return server;
 }
 
-module.exports = { createApp };
+function configFromEnv(env = process.env) {
+  const config = { baseUrl: (env.BASE_URL || '').replace(/\/+$/, '') };
+  if (env.OIDC_ISSUER) {
+    for (const k of ['OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'BASE_URL']) {
+      if (!env[k]) throw new Error(`OIDC_ISSUER is set, so ${k} is required too`);
+    }
+    config.oidc = { issuer: env.OIDC_ISSUER, clientId: env.OIDC_CLIENT_ID, clientSecret: env.OIDC_CLIENT_SECRET, scopes: env.OIDC_SCOPES || undefined };
+  }
+  return config;
+}
+
+module.exports = { createApp, configFromEnv, DEFAULT_PORT };
 
 if (require.main === module) {
-  const port = Number(process.env.PORT) || 8080;
+  const port = Number(process.env.PORT) || DEFAULT_PORT;
   const dataDir = process.env.DATA_DIR || path.join(__dirname, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
-  const server = createApp(path.join(dataDir, 'garageboy.db'));
-  server.listen(port, '0.0.0.0', () => console.log(`GarageBoy listening on :${port} (data in ${dataDir})`));
+  const config = configFromEnv();
+  const server = createApp(path.join(dataDir, 'garageboy.db'), config);
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`GarageBoy listening on :${port} (data in ${dataDir})`);
+    console.log(config.oidc ? `Sign-in: OIDC via ${config.oidc.issuer} (redirect URI ${config.baseUrl}/auth/callback)` : 'Sign-in: off (single local user). Set OIDC_* to turn it on.');
+  });
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => server.close(() => process.exit(0)));
 }

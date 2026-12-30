@@ -108,9 +108,75 @@ window.Sprites = (() => {
     }
   }
 
-  // The garage: wall, floor, a few props, the car and Gus.
-  function scene(ctx, { color, frame = 0, mood = 'ok', showCar = true }) {
+  const blank = (w, h) => Array.from({ length: h }, () => new Array(w).fill(null));
+  const fill = (cells, x0, x1, y0, y1, col) => {
+    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) if (cells[j] && i >= 0 && i < cells[j].length) cells[j][i] = col;
+  };
+  // Paints a cell grid, outlining every cell that touches empty space.
+  function paint(ctx, cells, x, y) {
+    for (let j = 0; j < cells.length; j++) for (let i = 0; i < cells[j].length; i++) {
+      const col = cells[j][i];
+      if (!col) continue;
+      const edge = !cells[j - 1]?.[i] || !cells[j + 1]?.[i] || !cells[j][i - 1] || !cells[j][i + 1];
+      ctx.fillStyle = edge ? PAL.K : col;
+      ctx.fillRect(x + i, y + j, 1, 1);
+    }
+  }
+  function wheel(cells, cx, cy, rad) {
+    for (let dy = -rad; dy <= rad; dy++) for (let dx = -rad; dx <= rad; dx++) {
+      const d = dx * dx + dy * dy;
+      if (d <= rad * rad + rad && cells[cy + dy]?.[cx + dx] !== undefined) cells[cy + dy][cx + dx] = d <= 4 ? '#c8d0d8' : d <= 10 ? '#687080' : '#282838';
+    }
+  }
+
+  // Open runabout with an outboard, facing right. 52 x 23 px; rows 18+ sit under the waterline.
+  function boat(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 44, 51, 10, 10, body); // bow rise
+    for (let j = 11; j <= 19; j++) fill(cells, 4, 51 - (j - 11) * 2, j, j, j <= 12 ? '#f0f0e8' : j >= 17 ? shade : body);
+    fill(cells, 22, 30, 7, 10, shade); // console
+    fill(cells, 31, 33, 4, 10, '#88c8e8'); // windshield
+    fill(cells, 31, 33, 4, 4, '#d8f0f8');
+    fill(cells, 13, 19, 8, 10, '#f0f0e8'); // seat
+    fill(cells, 13, 14, 5, 7, '#f0f0e8');
+    fill(cells, 0, 5, 5, 12, '#505868'); // outboard
+    fill(cells, 0, 5, 7, 7, '#d83838');
+    fill(cells, 2, 3, 13, 21, '#687080');
+    fill(cells, 0, 5, 20, 21, '#687080');
+    fill(cells, 40, 41, 13, 14, '#f0f0e8'); // bow number
+    fill(cells, 43, 43, 13, 14, '#f0f0e8');
+    paint(ctx, cells, x, y);
+  }
+
+  // Quad bike facing right. 52 x 23 px.
+  function atv(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 2, 11, 4, 4, '#687080'); fill(cells, 4, 4, 5, 6, '#687080'); fill(cells, 9, 9, 5, 6, '#687080'); // rear rack
+    fill(cells, 40, 49, 5, 5, '#687080'); fill(cells, 42, 42, 6, 6, '#687080'); fill(cells, 47, 47, 6, 6, '#687080'); // front rack
+    fill(cells, 34, 35, 1, 5, '#404858'); fill(cells, 31, 37, 0, 1, '#404858'); // bars
+    fill(cells, 13, 27, 5, 7, '#303040'); // seat
+    fill(cells, 28, 34, 4, 7, body); // tank
+    fill(cells, 14, 38, 8, 13, body);
+    fill(cells, 14, 38, 12, 13, shade);
+    fill(cells, 3, 18, 7, 9, body); // fenders
+    fill(cells, 33, 48, 7, 9, body);
+    fill(cells, 20, 31, 12, 15, '#687080'); // engine
+    fill(cells, 22, 30, 16, 16, '#303040');
+    fill(cells, 39, 40, 8, 9, '#f8e060');
+    wheel(cells, 10, 16, 6);
+    wheel(cells, 41, 16, 6);
+    paint(ctx, cells, x, y);
+  }
+
+  const drawVehicle = { car, boat, offroad: atv };
+
+  // The backdrop depends on what is parked in it: garage, dock or trailhead.
+  function scene(ctx, { color, type = 'car', frame = 0, mood = 'ok', showCar = true }) {
     const r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
+    if (showCar && type === 'boat') return dock(ctx, r, { color, frame, mood });
+    if (showCar && type === 'offroad') return trail(ctx, r, { color, frame, mood });
     r(0, 0, 160, 56, '#c8d8e8');
     for (let x = 0; x < 160; x += 16) r(x, 0, 1, 38, '#b0c4d8'); // wall panels
     r(0, 36, 160, 2, '#202040');
@@ -134,10 +200,54 @@ window.Sprites = (() => {
       if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
       if (mood === 'great' && frame % 2) { r(60, 27, 1, 5, '#f8f8f0'); r(58, 29, 5, 1, '#f8f8f0'); r(22, 24, 1, 3, '#f8f8f0'); r(21, 25, 3, 1, '#f8f8f0'); } // sparkle
     }
-    const gy = 34 + (frame % 2);
     r(74, 51, 14, 2, '#687080');
+    gusAt(ctx, r, 34, frame, mood);
+  }
+
+  function gusAt(ctx, r, top, frame, mood) {
+    const gy = top + (frame % 2);
     grid(ctx, GUS_BODY, 75, gy);
     if (mood === 'bad') { r(80, gy - 9, 2, 5, '#d83030'); r(80, gy - 3, 2, 2, '#d83030'); } // "!"
+  }
+
+  function dock(ctx, r, { color, frame, mood }) {
+    r(0, 0, 160, 56, '#a8dcf8');
+    r(132, 5, 10, 10, '#f8e060'); r(130, 7, 14, 6, '#f8e060'); r(134, 3, 6, 14, '#f8e060'); // sun
+    r(14, 7, 18, 3, '#f8f8f0'); r(18, 5, 10, 2, '#f8f8f0'); r(84, 11, 14, 3, '#f8f8f0'); r(88, 9, 7, 2, '#f8f8f0'); // clouds
+    r(0, 29, 160, 4, '#58a868'); r(20, 27, 30, 2, '#58a868'); r(96, 26, 44, 3, '#58a868'); // far shore
+    r(0, 33, 160, 23, '#3878c8');
+    const bob = frame % 4 < 2 ? 0 : 1;
+    boat(ctx, 8, 15 + bob, color);
+    r(0, 35, 68, 21, '#3878c8'); // water in front of the hull
+    for (let x = 0; x < 160; x += 12) { r(x + (frame % 2 ? 2 : 6), 38, 5, 1, '#88b8f0'); r(x + (frame % 2 ? 8 : 3), 46, 4, 1, '#88b8f0'); r(x + 1, 52, 6, 1, '#2858a0'); }
+    // dock
+    for (const x of [72, 100, 128, 154]) { r(x, 36, 4, 20, '#704028'); r(x, 36, 1, 20, '#202040'); }
+    r(66, 36, 94, 5, '#c89858'); r(66, 36, 94, 1, '#202040'); r(66, 40, 94, 1, '#202040');
+    for (let x = 76; x < 160; x += 10) r(x, 37, 1, 3, '#a07040');
+    r(140, 26, 12, 10, '#d83838'); r(140, 26, 12, 1, '#202040'); r(140, 30, 12, 1, '#982028'); // cooler
+    r(110, 22, 2, 14, '#704028'); r(104, 22, 14, 6, '#f8f8f0'); r(104, 22, 14, 1, '#202040'); r(104, 27, 14, 1, '#202040'); r(107, 24, 8, 1, '#3878c8'); // sign
+    if (mood === 'great' && frame % 2) { r(48, 10, 1, 5, '#f8f8f0'); r(46, 12, 5, 1, '#f8f8f0'); }
+    gusAt(ctx, r, 19, frame, mood);
+  }
+
+  function trail(ctx, r, { color, frame, mood }) {
+    r(0, 0, 160, 56, '#a8dcf8');
+    r(20, 6, 16, 3, '#f8f8f0'); r(24, 4, 8, 2, '#f8f8f0'); r(96, 9, 18, 3, '#f8f8f0');
+    for (let i = 0; i < 14; i++) { r(40 + i * 3, 37 - i, 90 - i * 6, 1, '#58a868'); } // big hill
+    for (let i = 0; i < 9; i++) { r(i * 3 - 10, 37 - i, 60 - i * 6, 1, '#489058'); r(112 + i * 3, 37 - i, 60 - i * 6, 1, '#489058'); }
+    r(0, 38, 160, 18, '#c89858'); r(0, 38, 160, 1, '#202040');
+    for (let x = 0; x < 160; x += 10) { r(x + 3, 43, 3, 1, '#a07040'); r(x + 7, 49, 2, 1, '#e0b878'); r(x, 53, 4, 1, '#a07040'); }
+    // pine tree
+    r(133, 30, 3, 8, '#704028');
+    for (let i = 0; i < 4; i++) { r(128 + i, 26 - i * 5, 13 - i * 2, 5, '#206038'); r(128 + i, 30 - i * 5, 13 - i * 2, 1, '#202040'); }
+    // trail marker
+    r(104, 26, 2, 12, '#704028'); r(98, 24, 14, 6, '#e0c088'); r(98, 24, 14, 1, '#202040'); r(98, 29, 14, 1, '#202040'); r(101, 26, 6, 1, '#202040'); r(106, 25, 1, 3, '#202040');
+    r(14, 51, 54, 2, '#a07040');
+    atv(ctx, 14, 29, color);
+    if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); }
+    if (mood === 'great' && frame % 2) { r(60, 24, 1, 5, '#f8f8f0'); r(58, 26, 5, 1, '#f8f8f0'); }
+    r(74, 51, 14, 2, '#a07040');
+    gusAt(ctx, r, 34, frame, mood);
   }
 
   function face(ctx, frame) {
@@ -145,5 +255,5 @@ window.Sprites = (() => {
     grid(ctx, FACE[frame] || FACE.idle, 0, 0);
   }
 
-  return { scene, face, car, PAINT };
+  return { scene, face, drawVehicle, PAINT };
 })();
