@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -19,7 +20,8 @@ jobs:
       - run: npm test
 
   image:
-    # Publishes ghcr.io/<owner>/garageboy:latest (amd64 + arm64) from main once tests pass.
+    # Publishes ghcr.io/<owner>/garageboy (amd64 + arm64) once tests pass:
+    # `latest` and `sha-...` from main, `1.2.3` and `1.2` from a v1.2.3 tag.
     needs: test
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -40,8 +42,10 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable={{is_default_branch}}
             type=sha
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v7
         with:
           context: .
