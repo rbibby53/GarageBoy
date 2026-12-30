@@ -1721,3 +1721,20 @@ test('nested groups without a custom claim: the directory answers for the allowe
   assert.equal(await admin(boss), true);
   assert.equal((await signIn(claims(techP))).done.status, 403);
 });
+
+test('console: GarageBoy Advance is a setting saved on the account', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+
+  assert.equal((await call('GET', '/api/state')).body.settings.console, 'color');
+  assert.equal((await call('PUT', '/api/me/settings', { console: 'advance' })).body.console, 'advance');
+  assert.equal((await call('GET', '/api/state')).body.settings.console, 'advance');
+  assert.equal((await call('PUT', '/api/me/settings', { console: '64' })).status, 400);
+  // other settings leave it alone
+  await call('PUT', '/api/me/settings', { call_me: 'Boss' });
+  assert.equal((await call('GET', '/api/state')).body.settings.console, 'advance');
+  assert.equal((await call('PUT', '/api/me/settings', { console: 'color' })).body.console, 'color');
+  assert.equal((await fetch(base + '/advance.js')).status, 200);
+});

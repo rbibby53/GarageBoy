@@ -297,3 +297,60 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 .yearbars.costs .lbl { flex: none; width: 9em; max-width: 40%; overflow-wrap: anywhere; }
 .yearbars.costs .split { flex-basis: 100%; font-size: 0.7rem; color: var(--mid); margin: -2px 0 4px; }
 .notice.offline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* ---- GarageBoy Advance: a console choice under OPTIONS. Works with every SCREEN palette. ---- */
+/* Older browsers without color-mix() keep the Color panels and still get the Advance sprites. */
+@supports (color: color-mix(in srgb, red, blue)) {
+  [data-console='advance'] {
+    --hi: color-mix(in srgb, var(--panel), #fff 75%);
+    --lo: color-mix(in srgb, var(--light), var(--ink) 12%);
+  }
+  [data-console='advance']:not([data-theme='dmg']):not([data-theme='grape']) {
+    --bg: #e8ecf8; --panel: #f8faff; --ink: #181838; --mid: #4c5cb0; --light: #b8c4ec;
+    --accent: #e03838; --ok: #28a058; --warn: #e89818; --bad: #d82838; --xp: #3070e0;
+    --shell: #dfe2ee; --shell-dark: #8890a8;
+  }
+  [data-console='advance'] #console {
+    background: linear-gradient(90deg, color-mix(in srgb, var(--shell), #000 12%), color-mix(in srgb, var(--shell), #fff 18%) 12%, var(--shell) 88%, color-mix(in srgb, var(--shell), #000 18%));
+  }
+  [data-console='advance']:not([data-theme='dmg']):not([data-theme='grape']) #bezel { color: #3c3470; }
+  [data-console='advance']:not([data-theme='dmg']):not([data-theme='grape']) .bezel-btn { color: #3c3470; border-color: #3c3470; }
+  [data-console='advance'] .brand { font-style: italic; letter-spacing: 2px; }
+  [data-console='advance'] .brand::after { content: ' ADVANCE'; opacity: 0.75; }
+  [data-console='advance'] .led { background: #40e060; box-shadow: 0 0 6px #40e060; }
+  [data-console='advance'] #screen {
+    background: linear-gradient(var(--bg), color-mix(in srgb, var(--bg), var(--light) 45%));
+    border-width: 6px; border-radius: 4px;
+  }
+  [data-console='advance'] { --bevel: inset 2px 2px 0 var(--hi), inset -2px -2px 0 var(--lo), 3px 3px 0 color-mix(in srgb, var(--ink), transparent 65%); }
+  [data-console='advance'] #hud, [data-console='advance'] #dialog, [data-console='advance'] .card, [data-console='advance'] .stat {
+    background: linear-gradient(var(--hi), color-mix(in srgb, var(--panel), var(--light) 35%));
+    border-width: 3px; border-radius: 3px;
+    box-shadow: var(--bevel);
+  }
+  [data-console='advance'] .card.active { box-shadow: inset 0 0 0 2px var(--ok), var(--bevel); }
+  [data-console='advance'] .card.q-overdue { box-shadow: inset 4px 0 0 var(--bad), var(--bevel); }
+  [data-console='advance'] .card.q-soon { box-shadow: inset 4px 0 0 var(--warn), var(--bevel); }
+  [data-console='advance'] #scene { border-bottom-width: 3px; }
+  [data-console='advance'] #portrait { background: linear-gradient(var(--hi), var(--light)); }
+  [data-console='advance'] #dlg-name {
+    background: linear-gradient(color-mix(in srgb, var(--ink), var(--mid) 60%), var(--ink));
+  }
+  [data-console='advance'] .bar { height: 12px; border-radius: 2px; background: linear-gradient(var(--lo), var(--light)); }
+  [data-console='advance'] .bar .fill { --c: var(--ok); background: linear-gradient(color-mix(in srgb, var(--c), #fff 50%), var(--c) 55%, color-mix(in srgb, var(--c), #000 30%)); }
+  [data-console='advance'] .bar.warn .fill { --c: var(--warn); }
+  [data-console='advance'] .bar.bad .fill { --c: var(--bad); }
+  [data-console='advance'] .bar.xp .fill { --c: var(--xp); }
+  [data-console='advance'] :is(.btn, .menu-item) {
+    background: linear-gradient(var(--hi), color-mix(in srgb, var(--panel), var(--light) 60%));
+    border-radius: 3px;
+    box-shadow: inset 1px 1px 0 var(--hi), inset -2px -2px 0 var(--lo), 2px 2px 0 var(--ink);
+  }
+  [data-console='advance'] .btn.primary {
+    background: linear-gradient(color-mix(in srgb, var(--accent), #fff 35%), var(--accent) 60%, color-mix(in srgb, var(--accent), #000 18%));
+    box-shadow: inset 1px 1px 0 color-mix(in srgb, var(--accent), #fff 60%), inset -2px -2px 0 color-mix(in srgb, var(--accent), #000 40%), 2px 2px 0 var(--ink);
+  }
+  [data-console='advance'] :is(.btn, .menu-item):active { box-shadow: none; }
+  [data-console='advance'] .btn.mini { box-shadow: inset 1px 1px 0 var(--hi), 1px 1px 0 var(--ink); }
+  [data-console='advance'] :is(.hud-name, .view-head h2) { text-shadow: 2px 2px 0 var(--light); }
+}

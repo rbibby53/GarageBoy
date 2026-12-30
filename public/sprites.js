@@ -77,8 +77,9 @@ window.Sprites = (() => {
     red: ['#d83838', '#982028'], blue: ['#3868d0', '#203c90'], green: ['#38a058', '#206038'],
     silver: ['#b8c0c8', '#808898'], white: ['#f0f0e8', '#b0b8c0'], black: ['#505868', '#303040'],
     gold: ['#e0b030', '#a07818'], charcoal: ['#6c727c', '#454a56'], iceblue: ['#b4cce0', '#7c98b8'], burgundy: ['#8c2838', '#641c28'],
+    wrblue: ['#2c4cc0', '#182c80'],
   };
-  const PAINT_NAMES = { iceblue: 'ICE BLUE' };
+  const PAINT_NAMES = { iceblue: 'ICE BLUE', wrblue: 'RALLY BLUE' };
 
   const blank = (w, h) => Array.from({ length: h }, () => new Array(w).fill(null));
   const fill = (cells, x0, x1, y0, y1, col) => {
@@ -256,6 +257,28 @@ window.Sprites = (() => {
         fill(c, 4, 47, n + 4, n + 4, shade);
       },
       after(c, n) { fill(c, 47, 50, n + 1, n + 1, SHINE); fill(c, 1, 4, n + 1, n + 1, TAIL); fill(c, 50, 51, n + 4, n + 6, DARK); trim(c, 9, 43, n + 8, CHROME); } },
+    // Subaru WRX STI sedan: hood scoop, tall rear wing, white six-spoke wheels with bright calipers behind them, black lip and skirts.
+    wrx: { rows: [null, null, [18, 32], [16, 34], [15, 35], [14, 37], [13, 39], [12, 41]], glassFrom: 3, pillars: [25, 26], handles: [22, 23, 30, 31], lamps: false,
+      wheels: ['#585c68', '#f4f4ec'],
+      extra(c, n, body, shade) {
+        // Edges are drawn as outline, so each part is three cells thick to keep its colour.
+        fill(c, 0, 10, n - 7, n - 5, body); // wing blade
+        fill(c, 3, 5, n - 4, n - 1, body); fill(c, 4, 4, n - 5, n, body); // its upright, joined to blade and trunk
+        fill(c, 42, 47, n - 2, n - 1, body); fill(c, 43, 45, n - 1, n - 1, shade); fill(c, 46, 46, n - 1, n - 1, BLACK); // hood scoop, open to the front
+        fill(c, 4, 47, n + 4, n + 4, shade); // body line
+        c[n + 3][44] = '#e84860'; c[n + 3][45] = '#e84860'; // STI badge on the fender
+      },
+      after(c, n) {
+        fill(c, 47, 50, n + 1, n + 2, SHINE); c[n + 2][50] = LAMP; fill(c, 1, 3, n + 1, n + 2, TAIL); // swept headlights, tail lights
+        fill(c, 50, 51, n + 4, n + 6, BLACK); fill(c, 48, 51, n + 8, n + 9, BLACK); // grille and front lip
+        trim(c, 17, 34, n + 9, BLACK); // side skirts
+        fill(c, 1, 3, n + 8, n + 9, BLACK); // rear diffuser
+        for (const cx of [11, 40]) {
+          for (const [dx, dy] of [[0, -2], [2, -1], [2, 1], [0, 2], [-2, 1], [-2, -1]]) c[n + 9 + dy][cx + dx] = '#f4f4ec'; // six spokes
+          for (const [dx, dy] of [[1, -2], [2, 0], [1, 2], [-1, 2], [-2, 0], [-1, -2]]) c[n + 9 + dy][cx + dx] = '#383c48'; // the gaps between them
+          c[n + 9 - 2][cx + 1] = '#c8e020'; // caliper showing through
+        }
+      } },
   });
 
   function car(ctx, x, y, color, style) {
@@ -455,7 +478,7 @@ window.Sprites = (() => {
   const STYLES = {
     car: [['suv', 'SUV / CROSSOVER'], ['sedan', 'SEDAN'], ['hatch', 'HATCHBACK'], ['coupe', 'COUPE / SPORTS'], ['wagon', 'WAGON'], ['van', 'MINIVAN'],
       ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE'],
-      ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'],
+      ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'], ['wrx', "SUBARU WRX STI ('19)"],
       ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER']],
     boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI'], ['bowrider', 'BOWRIDER (WHITE, STRIPED)']],
     offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE']],
