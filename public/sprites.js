@@ -76,8 +76,9 @@ window.Sprites = (() => {
   const PAINT = {
     red: ['#d83838', '#982028'], blue: ['#3868d0', '#203c90'], green: ['#38a058', '#206038'],
     silver: ['#b8c0c8', '#808898'], white: ['#f0f0e8', '#b0b8c0'], black: ['#505868', '#303040'],
-    gold: ['#e0b030', '#a07818'],
+    gold: ['#e0b030', '#a07818'], charcoal: ['#6c727c', '#454a56'], iceblue: ['#b4cce0', '#7c98b8'], burgundy: ['#8c2838', '#641c28'],
   };
+  const PAINT_NAMES = { iceblue: 'ICE BLUE' };
 
   const blank = (w, h) => Array.from({ length: h }, () => new Array(w).fill(null));
   const fill = (cells, x0, x1, y0, y1, col) => {
@@ -136,12 +137,134 @@ window.Sprites = (() => {
         fill(c, 12, 18, 0, 0, CHROME); // roof vent
       } },
   };
+  // ---- family cars: particular models, drawn on the same 52-wide footprint as the generic styles.
+  // A cabin may also give its own lower body rows (`body`), skip the stock lamps (`lamps: false`),
+  // and add detail over the finished car, wheels included (`after`).
+  const SQUARE_BODY = [[1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 50]];
+  const BLACK = '#282838', TAIL = '#f84848';
+  const TYRE = new Set(['#c8d0d8', STEEL, '#282838', PAL.K]);
+  // A strip of trim along the body that stops at the wheels and arches.
+  const trim = (c, x0, x1, y, col) => { for (let i = x0; i <= x1; i++) if (c[y]?.[i] && !TYRE.has(c[y][i])) c[y][i] = col; };
+  const cladding = (c, n, from = 1, to = 50) => { trim(c, from, to, n + 8, '#3c4250'); trim(c, from, to, n + 9, '#3c4250'); }; // unpainted lower trim
+  Object.assign(CABINS, {
+    // 2013 Toyota RAV4: short nose, rising belt line, raked tailgate with a spoiler, black lower cladding.
+    rav4: { wheels: ['#8890a0', '#3c4250'], rows: [[12, 34], [10, 36], [9, 37], [8, 39], [7, 40], [6, 41], [6, 42], [5, 44]], glassFrom: 2, pillars: [19, 20, 30, 31], handles: [16, 17, 27, 28],
+      extra(c, n, body, shade) {
+        fill(c, 9, 12, 0, 0, body); fill(c, 9, 10, 1, 1, shade); // tailgate spoiler
+        fill(c, 15, 32, n - 9, n - 9, CHROME); // roof rails
+        fill(c, 9, 12, 2, 4, body); fill(c, 8, 10, 5, 6, body); // thick rear pillar: the back glass is small
+        fill(c, 4, 46, n + 4, n + 4, shade); // door crease
+      },
+      after(c, n) { cladding(c, n); fill(c, 48, 50, n + 2, n + 2, LAMP); fill(c, 1, 3, n + 1, n + 1, TAIL); fill(c, 49, 51, n + 6, n + 6, BLACK); } },
+    // 2019 Infiniti QX60: long three-row body, flowing roof, chrome window surround and the kinked rear pillar.
+    qx60: { rows: [[10, 35], [8, 37], [6, 39], [5, 40], [4, 42], [4, 43], [3, 45], [3, 46]], glassFrom: 2, pillars: [16, 17, 28, 29], handles: [20, 21, 32, 33],
+      extra(c, n, body, shade) {
+        fill(c, 6, 8, 2, 3, body); fill(c, 5, 9, 4, 4, body); fill(c, 5, 7, 5, 6, body); // crescent pillar eats into the rear glass
+        fill(c, 6, 42, n - 1, n - 1, CHROME); // bright strip under the windows
+        fill(c, 12, 34, n - 9, n - 9, CHROME); // roof rails
+        fill(c, 3, 47, n + 5, n + 5, shade);
+      },
+      after(c, n) { trim(c, 6, 46, n + 8, CHROME); fill(c, 47, 50, n + 2, n + 2, SHINE); fill(c, 1, 4, n + 2, n + 2, TAIL); fill(c, 50, 51, n + 4, n + 6, CHROME); } },
+    // 2011 Buick Enclave: big and rounded, chrome waterfall grille, portholes on the hood, bright rocker strip.
+    enclave: { wheels: ['#f0f4f8', '#c0c8d4'], rows: [[13, 33], [10, 36], [8, 38], [6, 40], [5, 41], [4, 43], [4, 45], [3, 47]], glassFrom: 2, pillars: [17, 18, 29, 30], handles: [21, 22, 33, 34],
+      body: [[2, 51], [1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [3, 49]],
+      extra(c, n, body) {
+        fill(c, 6, 8, 3, 4, body); fill(c, 5, 7, 5, 6, body); // rounded rear quarter
+        fill(c, 14, 32, n - 9, n - 9, CHROME);
+        fill(c, 10, 12, 0, 0, body); // tailgate spoiler
+        fill(c, 8, 42, n - 1, n - 1, CHROME); // bright window surround
+        fill(c, 44, 44, n, n, CHROME); fill(c, 46, 46, n, n, CHROME); fill(c, 48, 48, n, n, CHROME); // ventiports
+      },
+      after(c, n) { for (const i of [21, 22, 33, 34]) c[n + 1][i] = CHROME; trim(c, 7, 45, n + 8, CHROME); fill(c, 50, 51, n + 2, n + 6, CHROME); fill(c, 51, 51, n + 3, n + 3, DARK); fill(c, 51, 51, n + 5, n + 5, DARK); fill(c, 47, 49, n + 1, n + 1, LAMP); fill(c, 1, 2, n + 1, n + 3, TAIL); } },
+    // 1968 Mustang GT fastback: long hood with a scoop, roof that runs straight down to the tail, louvres behind the door glass,
+    // bright rocker moulding, chrome bumpers, red styled-steel wheels with trim rings.
+    mustang68: { rows: [null, null, null, [17, 29], [12, 31], [8, 33], [4, 35], [1, 37]], glassFrom: null, pillars: [], handles: [22, 23], lamps: false, wheels: ['#d83838', '#e0e4ec'],
+      body: [[1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [2, 50], [3, 49]],
+      extra(c, n, body, shade) {
+        fill(c, 21, 28, 4, 4, SHINE); fill(c, 20, 30, 5, 5, GLASS); fill(c, 20, 32, 6, 6, GLASS); // door glass and windscreen
+        fill(c, 27, 27, 4, 6, body); // vent window post
+        for (const i of [13, 15, 17]) fill(c, i, i, 5, 6, shade); // louvres on the sail panel
+        fill(c, 40, 44, n - 1, n - 1, shade); // hood scoop
+        fill(c, 3, 48, n + 3, n + 3, shade); // body line
+        c[n + 4][44] = CHROME; c[n + 4][45] = CHROME; // GT badge on the fender
+      },
+      after(c, n) {
+        trim(c, 17, 34, n + 8, CHROME); // rocker moulding
+        fill(c, 49, 51, n + 5, n + 6, CHROME); fill(c, 0, 2, n + 5, n + 6, CHROME); // bumpers
+        fill(c, 50, 51, n + 1, n + 2, LAMP); fill(c, 51, 51, n + 3, n + 3, BLACK); // headlight and grille
+        fill(c, 0, 0, n + 1, n + 3, TAIL); fill(c, 1, 1, n + 2, n + 2, CHROME); // three-bar tail lights
+        for (const cx of [11, 40]) { c[n + 9][cx] = CHROME; c[n + 5][cx - 2] = c[n + 5][cx + 2] = CREAM; } // hub cap, white lettering on the tyre
+      } },
+    // 2006 Silverado 2500HD crew cab: four doors, short bed, tall square hood, chrome front bumper, black tow mirrors,
+    // sitting a little high on black wheels and all-terrain tyres.
+    silverado: { rows: [[19, 37], [18, 38], [18, 39], [18, 39], [18, 40], [18, 40], [18, 41], [1, 46]], glassFrom: 2, pillars: [28, 29], handles: [24, 25, 34, 35], lamps: false,
+      body: SQUARE_BODY, lift: 1, wheels: ['#a8b0c0', '#3c4250'],
+      extra(c, n, body, shade) {
+        fill(c, 42, 51, n - 1, n - 1, body); fill(c, 43, 51, n - 2, n - 2, body); fill(c, 46, 51, n - 2, n - 2, shade); // raised diesel hood
+        fill(c, 1, 16, n + 1, n + 1, shade); fill(c, 17, 17, n - 1, n + 6, shade); // bed rail and cab gap
+        fill(c, 30, 40, n, n + 5, '#b8a888'); fill(c, 30, 40, n + 6, n + 7, '#948468'); // the tan front door
+        fill(c, 42, 44, n - 4, n - 2, BLACK); // tow mirror
+      },
+      after(c, n, body, shade, cy) {
+        fill(c, 49, 51, n + 6, n + 8, CHROME); fill(c, 0, 2, n + 6, n + 8, STEEL); // chrome front bumper, plain rear
+        fill(c, 50, 51, n + 1, n + 4, BLACK); fill(c, 50, 51, n + 3, n + 3, CHROME); c[n + 3][51] = '#e0b030'; // black grille, bright bar, gold bow tie
+        fill(c, 48, 49, n + 1, n + 3, SHINE); fill(c, 0, 0, n + 1, n + 4, TAIL);
+        fill(c, 4, 5, n + 9, n + 9, CHROME); // exhaust
+        for (const cx of [11, 40]) for (const [dx, dy] of [[0, -6], [6, 0], [-6, 0], [4, -4], [-4, -4]]) if (c[cy + dy]?.[cx + dx] !== undefined) c[cy + dy][cx + dx] = '#282838'; // all-terrain tread
+      } },
+    // 2005 Ram 2500 regular cab, long bed: one door, eight feet of bed, tall hood and the big crosshair grille.
+    ram: { rows: [[28, 40], [27, 41], [27, 42], [27, 42], [27, 43], [27, 43], [27, 44], [1, 47]], glassFrom: 2, pillars: [], handles: [35, 36], lamps: false,
+      body: SQUARE_BODY,
+      extra(c, n, body, shade) {
+        fill(c, 45, 51, n - 1, n - 1, body); fill(c, 46, 51, n - 2, n - 2, body); fill(c, 48, 51, n - 2, n - 2, shade); // tall hood
+        fill(c, 1, 25, n + 1, n + 1, shade); fill(c, 26, 26, n - 1, n + 6, shade); // bed rail and cab gap
+        fill(c, 3, 47, n + 5, n + 5, shade); // body line
+        fill(c, 45, 46, n - 3, n - 2, BLACK); // mirror
+      },
+      after(c, n) {
+        fill(c, 49, 51, n + 6, n + 8, CHROME); fill(c, 0, 2, n + 6, n + 8, CHROME); // bumpers
+        fill(c, 50, 51, n, n + 5, CHROME); fill(c, 51, 51, n + 1, n + 1, BLACK); fill(c, 51, 51, n + 4, n + 4, BLACK); // crosshair grille
+        fill(c, 48, 49, n + 1, n + 3, LAMP); fill(c, 0, 0, n + 1, n + 4, TAIL);
+        fill(c, 4, 5, n + 9, n + 9, CHROME); // exhaust
+      } },
+    // 1984 K5 Blazer with a 1973 windscreen, top off: roll cage, red seats, soft top folded at the back,
+    // lifted on big mud tyres with bright wheels.
+    k5: { rows: [null, null, null, null, null, null, null, [3, 41]], glassFrom: null, pillars: [], handles: [29, 30], lamps: false,
+      body: SQUARE_BODY, lift: 2, big: 1, wheels: ['#f0f4f8', '#c0c8d4'],
+      extra(c, n, body, shade) {
+        const RED = '#b83030', CAGE = '#383848';
+        fill(c, 37, 38, 1, n - 2, CAGE); fill(c, 34, 36, 2, n - 2, GLASS); fill(c, 34, 36, 2, 2, SHINE); // upright windscreen, seen edge on
+        fill(c, 12, 36, 1, 1, CAGE); // cage: top rail,
+        fill(c, 24, 24, 1, n - 2, CAGE); fill(c, 12, 12, 1, n - 2, CAGE); // hoops,
+        for (let k = 0; k < 5; k++) c[2 + k][11 - k] = CAGE; // and a brace down to the bed
+        fill(c, 26, 31, 3, n - 2, RED); fill(c, 27, 31, 2, 2, RED); // front seat and headrest
+        fill(c, 14, 20, 4, n - 2, RED); // rear bench
+        fill(c, 3, 8, n - 3, n - 2, '#404858'); // folded soft top
+        fill(c, 33, 33, n - 3, n - 2, BLACK); // steering wheel
+        fill(c, 3, 48, n + 5, n + 5, shade); // body line
+      },
+      after(c, n, body, shade, cy) {
+        fill(c, 49, 51, n + 6, n + 8, BLACK); fill(c, 0, 2, n + 6, n + 8, BLACK); // black bumpers
+        fill(c, 51, 51, n + 1, n + 4, CHROME); fill(c, 49, 50, n + 1, n + 2, LAMP); fill(c, 49, 50, n + 3, n + 4, CREAM); // grille, stacked square lamps
+        fill(c, 0, 0, n + 1, n + 4, TAIL);
+        for (const cx of [11, 40]) for (const [dx, dy] of [[0, -7], [7, 0], [-7, 0], [5, -5], [-5, -5]]) if (c[cy + dy]?.[cx + dx] !== undefined) c[cy + dy][cx + dx] = '#282838'; // mud lugs
+      } },
+    // 2016 Hyundai Sonata: low coupe-like roof, short deck, chrome line from the headlight along the windows.
+    sonata: { rows: [null, null, [19, 31], [16, 34], [13, 36], [11, 38], [9, 40], [7, 43]], glassFrom: 3, pillars: [25, 26], handles: [22, 23, 31, 32],
+      extra(c, n, body, shade) {
+        fill(c, 10, 47, n - 1, n - 1, CHROME); // the bright belt line
+        fill(c, 4, 47, n + 4, n + 4, shade);
+      },
+      after(c, n) { fill(c, 47, 50, n + 1, n + 1, SHINE); fill(c, 1, 4, n + 1, n + 1, TAIL); fill(c, 50, 51, n + 4, n + 6, DARK); trim(c, 9, 43, n + 8, CHROME); } },
+  });
+
   function car(ctx, x, y, color, style) {
     const [body, shade] = PAINT[color] || PAINT.red;
     const cabin = CABINS[style] || CABINS.suv;
     const n = cabin.rows.length;
-    const rows = [...cabin.rows, ...BODY_ROWS];
-    const W = 52, H = n + 15;
+    const rows = [...cabin.rows, ...(cabin.body || BODY_ROWS)];
+    const lift = cabin.lift || 0, big = cabin.big || 0; // ride height, and extra tyre radius
+    const W = 52, H = n + 15 + lift + big;
     const cells = blank(W, H);
     rows.forEach((row, j) => {
       if (!row) return;
@@ -155,20 +278,26 @@ window.Sprites = (() => {
     }
     if (cabin.extra) cabin.extra(cells, n, body, shade);
     // lights, door handles
-    cells[n + 2][50] = cells[n + 3][50] = cells[n + 2][49] = LAMP;
-    cells[n + 2][1] = cells[n + 3][1] = cells[n + 2][2] = '#f84848';
+    if (cabin.lamps !== false) {
+      cells[n + 2][50] = cells[n + 3][50] = cells[n + 2][49] = LAMP;
+      cells[n + 2][1] = cells[n + 3][1] = cells[n + 2][2] = '#f84848';
+    }
     for (const i of cabin.handles) cells[n + 1][i] = PAL.K;
     // wheels and arches
-    const cy = n + 9;
+    const cy = n + 9 + lift;
+    const [hub, rim] = cabin.wheels || ['#c8d0d8', STEEL];
+    const tyre = (5 + big) * (5 + big) + 5 + big, reach = 6 + big; // radius squared, roughly
+    if (lift) fill(cells, 8, 44, n + 10, n + 9 + lift, '#3c4250'); // the frame shows under a lifted body
     for (const cx of [11, 40]) {
-      for (let dy = -5; dy <= 5; dy++) for (let dx = -5; dx <= 5; dx++) {
+      for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
         const d = dx * dx + dy * dy, j = cy + dy, i = cx + dx;
         if (j < 0 || j >= H || i < 0 || i >= W) continue;
-        if (d <= 30) cells[j][i] = d <= 5 ? '#c8d0d8' : d <= 12 ? STEEL : '#282838';
-        else if (d <= 44 && j <= cy) cells[j][i] = cells[j][i] && PAL.K;
+        if (d <= tyre) cells[j][i] = d <= 5 ? hub : d <= 12 + 4 * big ? rim : '#282838';
+        else if (d <= tyre + 14 && j <= cy && j <= n + 9) cells[j][i] = cells[j][i] && PAL.K;
       }
     }
-    paint(ctx, cells, x, y - (n - 8), n + 10);
+    if (cabin.after) cabin.after(cells, n, body, shade, cy);
+    paint(ctx, cells, x, y - (n - 8) - lift - big, n + 10);
   }
 
   function moto(ctx, x, y, color) {
@@ -205,6 +334,21 @@ window.Sprites = (() => {
     outboard(cells, 0, 5);
     fill(cells, 40, 41, 13, 14, CREAM); // bow number
     fill(cells, 43, 43, 13, 14, CREAM);
+    paint(ctx, cells, x, y);
+  }
+  // The family bowrider: white hull with a band in the chosen paint, open bow with a rail, wraparound screen, sterndrive.
+  function bowrider(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.burgundy;
+    const cells = blank(52, 23);
+    fill(cells, 45, 51, 10, 10, CREAM); // bow rise
+    for (let j = 11; j <= 19; j++) fill(cells, 3, 51 - (j - 11) * 2, j, j, j === 13 ? body : j === 14 ? shade : j >= 18 ? '#b0b8c0' : CREAM);
+    fill(cells, 20, 28, 8, 10, CREAM); // console and helm seat
+    fill(cells, 29, 31, 5, 10, GLASS); fill(cells, 29, 31, 5, 5, SHINE); fill(cells, 32, 32, 7, 10, GLASS); // wraparound screen
+    fill(cells, 8, 15, 8, 10, body); fill(cells, 8, 9, 6, 7, body); // stern bench in the stripe colour
+    fill(cells, 36, 42, 9, 10, body); // bow cushions
+    fill(cells, 36, 49, 8, 8, CHROME); cells[9][49] = CHROME; cells[9][36] = CHROME; // bow rail
+    fill(cells, 0, 2, 12, 12, CREAM); // swim platform
+    fill(cells, 1, 2, 15, 19, STEEL); fill(cells, 0, 3, 19, 20, STEEL); // sterndrive
     paint(ctx, cells, x, y);
   }
   function outboard(cells, x, top) {
@@ -310,11 +454,13 @@ window.Sprites = (() => {
   // What you can pick for each vehicle type. The first one is the default.
   const STYLES = {
     car: [['suv', 'SUV / CROSSOVER'], ['sedan', 'SEDAN'], ['hatch', 'HATCHBACK'], ['coupe', 'COUPE / SPORTS'], ['wagon', 'WAGON'], ['van', 'MINIVAN'],
-      ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE']],
-    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI']],
+      ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE'],
+      ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'],
+      ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER']],
+    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI'], ['bowrider', 'BOWRIDER (WHITE, STRIPED)']],
     offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE']],
   };
-  const DRAW = { moto, runabout, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
+  const DRAW = { moto, runabout, bowrider, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
   /** Draws a vehicle with its 52 x 23 base box at x, y. Tall ones (RV, sailboat) rise above it. */
   function vehicle(ctx, x, y, { type = 'car', style, color } = {}) {
     const list = STYLES[type] || STYLES.car;
@@ -728,5 +874,5 @@ window.Sprites = (() => {
     if (pal.pom) { ctx.fillStyle = pal.pom; ctx.fillRect(12, 0, 3, 3); }
   }
 
-  return { scene, face, vehicle, thumb, env: envFor, STYLES, PAINT, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
+  return { scene, face, vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
 })();
