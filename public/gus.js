@@ -9,8 +9,8 @@ window.GusLines = (() => {
   /** One line from a pool with the blanks filled in. */
   const line = (pool, seed, vars = {}) => fmt(pick(pool, seed), vars);
 
-  // What Gus calls the thing in front of him.
-  const RIDES = { truck: 'truck', moto: 'bike', rv: 'rig', jeep: 'rig', van: 'van', wagon: 'wagon', coupe: 'car', pontoon: 'pontoon', sail: 'sailboat', jetski: 'ski', atv: 'quad', utv: 'side-by-side', dirtbike: 'bike' };
+  // What the mechanic calls the thing in front of them.
+  const RIDES = { sportbike: 'bike', scooter: 'scooter', trailer: 'trailer', snowmobile: 'sled', convertible: 'convertible', truck: 'truck', moto: 'bike', rv: 'rig', jeep: 'rig', van: 'van', wagon: 'wagon', coupe: 'car', pontoon: 'pontoon', sail: 'sailboat', jetski: 'ski', atv: 'quad', utv: 'side-by-side', dirtbike: 'bike' };
   const ride = (v) => RIDES[v.style] || { boat: 'boat', offroad: 'machine' }[v.type] || 'car';
 
   const TITLES = ['ROOKIE', 'GREASE MONKEY', 'WRENCH TURNER', 'DRIVEWAY PRO', 'GARAGE ACE', 'MASTER TECH', 'SHOP FOREMAN', 'PIT BOSS', 'GEARHEAD SAGE', 'LEGEND'];
@@ -20,10 +20,10 @@ window.GusLines = (() => {
     'DRIVEWAY PRO! The neighbors are going to start asking you questions.',
     'GARAGE ACE! Most people never keep records this good.',
     'MASTER TECH! I had a sign made. Look up.',
-    'SHOP FOREMAN! You could run this place.',
-    'PIT BOSS! I am taking notes from you now.',
-    'GEARHEAD SAGE! People will travel to hear you talk about torque specs.',
-    'LEGEND! There is nothing left I can teach you. I will keep talking anyway.',
+    'SHOP FOREMAN! You could run this place. I put in a lift.',
+    'PIT BOSS! I am taking notes from you now. Hung a banner for it.',
+    'GEARHEAD SAGE! People will travel to hear you talk about torque specs. I painted the bay lines.',
+    'LEGEND! There is nothing left I can teach you. I will keep talking anyway. The gold star is yours.',
   ];
 
   const TAGLINES = ['CAR MAINTENANCE QUEST', 'OIL IS CHEAPER THAN ENGINES', 'A PAPER TRAIL ADVENTURE', 'NOW WITH 100% MORE GUS', 'CHECK ENGINE LIGHT: THE GAME', 'RIGHTY TIGHTY, LEFTY LOOSEY'];
@@ -300,16 +300,86 @@ window.GusLines = (() => {
   const BACKWARDS = ['Meters don\'t run backwards, friend. Last I saw was {last}. If that one was a typo, fix it under GARAGE.', 'That is lower than the {last} I have on file. Meters only go one way. Fix the old reading under GARAGE if it was wrong.'];
   const JUMP = ['Whoa, that\'s {n} {word} since last time. You sure about {now}?', '{n} {word} in one go? Just checking before I write down {now}.'];
 
+  // ---- the crew. Gus is the voice everything above is written in. The other two bring their own hellos,
+  // welcomes, praise and comebacks, and share the rest of the shop talk.
+  const no = (pool, re) => pool.filter((l) => !re.test(l));
+  const VOICES = {
+    gus: { name: 'GUS', blurb: 'Dad jokes, a load-bearing hat, and thirty years of clipboards.' },
+    rosie: {
+      name: 'ROSIE', blurb: 'Ran a race shop. Fast hands, straight answers, zero patience for skipped oil changes.',
+      HELLO: {
+        morning: ['Morning. Let\'s get to it.', 'You\'re early. Good.', 'Morning! Bay is clear.'],
+        afternoon: ['Afternoon.', 'Hey. Good timing.', 'There you are.'],
+        evening: ['Evening.', 'Evening. Quick one before I lock up?', 'Still going? Same.'],
+        night: ['Night shift, huh? Me too.', 'Late. The good work always is.'],
+      },
+      WELCOME: ['I\'m Rosie. I used to keep race cars alive on a deadline, so your daily driver is in good hands. What are we working on?', 'Rosie. I keep the records, you turn up. Deal? What are we starting with?'],
+      STATUS: {
+        clean: ['{name} is clean. Nothing due.', 'Nothing on the board for {name}. That is how it should look.', '{name} would pass my tech inspection. Go drive.'],
+        over: ['{name} has {over} overdue. Let\'s fix that.', '{over} past due on {name}. Not on my watch.'],
+      },
+      PRAISE: ['Done and logged. That\'s how you do it.', 'Logged. Clean work.', 'In the book. Next.', 'Good. Every record is money in the bank at resale.', 'That\'s a pit-stop time. Nice.'],
+      POKE: ['Hands off the bandana.', 'I\'m torquing something. Give me a second.', 'Yes?', 'Poking me does not rotate your tires.', 'You\'re lucky I like you.', 'I timed that. Slow.',
+        'If you want a secret: clean as you go.', 'One more and you\'re sweeping the bay.', '...', 'Fine. The secret is I label every bolt.'],
+      JOKES: [...no(JOKES, /mustache/), 'In the pits you get twelve seconds. In your driveway you get all Saturday. Use it.', 'I have never lost a 10mm socket. I have six. Lugnut the cat has the seventh.',
+        'People ask why the bandana. It has polka dots. That is the whole reason.'],
+      LOOK: { again: ['New look? The wall has room.', 'Changing it up. I respect a refresh.'] },
+    },
+    abayomi: {
+      name: 'ABAYOMI', blurb: 'Big smile, sharp eye. Finds the rattle nobody else can hear.',
+      HELLO: {
+        morning: ['Good morning!', 'Morning, morning! Good to see you.', 'Ah, there you are. Good morning!'],
+        afternoon: ['Good afternoon!', 'Hey! Welcome back.', 'Good to see you, my friend.'],
+        evening: ['Good evening!', 'Evening! How was the drive in?', 'Hey, you made it.'],
+        night: ['Up late! So am I.', 'Night owl. The shop is quiet, I like it.'],
+      },
+      WELCOME: ['I\'m Abayomi. I listen to cars for a living, and I write everything down. What are we working on?', 'Abayomi. Welcome to the shop! Tell me about your car and I will keep it happy.'],
+      STATUS: {
+        clean: ['{name} is all caught up. Beautiful.', 'Nothing due on {name}. That is a happy machine.', '{name} is in great shape. Enjoy the drive.'],
+        over: ['{name} has {over} overdue. No stress, we will sort it.', '{over} overdue on {name}. Let us take care of it together.'],
+      },
+      PRAISE: ['Yes! That is in the books.', 'Wonderful. Logged.', 'Well done. The car felt that.', 'Logged. You are making my job easy.', 'Excellent work. Truly.'],
+      POKE: ['Careful, the glasses!', 'Ha! That tickles.', 'Yes, my friend?', 'I am listening to an engine. Shh.', 'You can poke, but the oil still needs changing.', 'Mind the hair. It took effort.',
+        'A secret? Listen before you wrench.', 'One more and I am putting you to work.', '...', 'Okay, okay. The secret is I hum while I work. Now you know.'],
+      JOKES: [...no(JOKES, /mustache/), 'People say I clean up nice. The floral tie is in my locker. The coveralls are for you.', 'I can tell a bad wheel bearing from across the parking lot. It is a gift and a curse.',
+        'Lugnut the cat supervises. Her notes are mostly about lunch.'],
+      LOOK: { again: ['A new look! Let me see.', 'Changing it up? I like the confidence.'] },
+    },
+  };
+
+  // What the crew says about particular cars they know.
+  const RIDE_LINES = {
+    mustang68: ['A \'68 fastback. Take your time leaving, I like the sound.', 'Carburetors need love. So does everything else on a car this age, and it is worth it.'],
+    wrx: ['That wing is doing real work. So is the turbo: change the oil on time.', 'A boxer rumble. I heard it from the street.'],
+    k5: ['Top off, roll cage, big tires. Check the lug torque after every trail day.', 'A K5. They do not make them like this any more.'],
+    silverado: ['A 2500HD diesel. Mind the fuel filter and it will pull anything.', 'One tan door. Every truck needs a story.'],
+    ram: ['Single cab, long bed. An honest truck.', 'Long bed Ram. Grease the front end and it will outlast the both of us.'],
+    rav4: ['A RAV4. Do the basics and it will never surprise you.'],
+    qx60: ['The QX60 has a CVT. Do not skip its fluid service.'],
+    enclave: ['Three rows in the Enclave. Check the tire pressures before a full-house road trip.'],
+    sonata: ['A Sonata. Keep the oil changes regular and keep the receipts.'],
+    bowrider: ['The bowrider. Flush the sterndrive after every outing.'],
+    convertible: ['Top down weather is the best weather. Clear the drain channels so the trunk stays dry.'],
+    trailer: ['Check the trailer tires for age, not just tread. They time out before they wear out.', 'Repack those wheel bearings every season.'],
+    scooter: ['Small wheels find every pothole. Keep the pressures right.'],
+    sportbike: ['Check chain slack and tire pressure before every ride. It takes two minutes.'],
+    snowmobile: ['Check the track tension and the slides before the first snow.'],
+    fishing: ['Rinse the reels and the trailer too. Salt gets everywhere.'],
+  };
+  const CAT = ['That is Lugnut. She came with the building.', 'Lugnut the cat has knocked exactly one drain pan over. We do not talk about it.', 'If you cannot find the 10mm socket, ask Lugnut.'];
+
   /** The rotating tips for a vehicle on a given day: its own kind first, then the general ones. */
   function tipsFor(v, env) {
     const out = [];
     const make = MAKES[String(v.make || '').trim().toLowerCase()];
     if (make) out.push(...make);
+    out.push(...(RIDE_LINES[v.style] || []));
+    if ((v.type || 'car') === 'car') out.push(CAT[hash(env.month + ':' + v.id) % CAT.length]);
     out.push(...(TIPS[v.style] || []));
     out.push(...(SEASON_TIPS[env.season] || []));
     const base = TIPS[v.type] || TIPS.car;
-    for (let i = 0; i < base.length; i++) { out.push(base[i]); if (i % 4 === 3) out.push(JOKES[(i >> 2) % JOKES.length]); }
-    out.push(...JOKES.slice(Math.ceil(base.length / 4)));
+    for (let i = 0; i < base.length; i++) { out.push(base[i]); if (i % 4 === 3) out.push(api.JOKES[(i >> 2) % api.JOKES.length]); }
+    out.push(...api.JOKES.slice(Math.ceil(base.length / 4)));
     // shuffle the same way all day
     const seed = hash(env.month + '-' + env.day + ':' + v.id);
     return out.map((t, i) => [hash(t) ^ seed, i, t]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
@@ -350,11 +420,22 @@ window.GusLines = (() => {
     doneAnon: ['You\'re on the wall. Up top!', 'That\'s a good-looking mechanic. High five!'],
   };
 
-  return {
-    LOOK, pick, line, fmt, ride, kindOf, milestone, tipsFor, TITLES, LEVEL_UP, TAGLINES,
+  const api = {
+    LOOK, JOKES, pick, line, fmt, ride, kindOf, milestone, tipsFor, TITLES, LEVEL_UP, TAGLINES,
     HELLO, HELLO_EVENT, HELLO_SEASON, HELLO_TYPE, AWAY, STATUS, WELCOME,
     ODO_FIRST, ODO_STALE, OVER_MILD, OVER_BAD, OVER_SEVERE, SOON, UNKNOWN, DATE_SOON, DATE_LATE, CODE, BATTERY, STRAY, RECALL_OPEN, RECALL_ASK, NUDGE,
     PRAISE, PRAISE_KIND, PRAISE_FIRST, PRAISE_DIY, PRAISE_PRICEY, PRAISE_BIG, PRAISE_CLEAN,
     FUEL_BEST, FUEL_GOOD, FUEL_BAD, FUEL_FIRST, VIEW, POKE, BACKWARDS, JUMP,
   };
+  // Switch whose voice the pools above speak in. Anything a mechanic has not rewritten stays as Gus wrote it.
+  const BASE = { HELLO, WELCOME, STATUS, PRAISE, POKE, JOKES, LOOK };
+  api.CREW = Object.fromEntries(Object.entries(VOICES).map(([k, v]) => [k, { name: v.name, blurb: v.blurb }]));
+  api.use = (id) => {
+    const v = VOICES[id] || VOICES.gus;
+    api.who = VOICES[id] ? id : 'gus';
+    api.NAME = v.name;
+    for (const [k, base] of Object.entries(BASE)) api[k] = Array.isArray(base) ? v[k] || base : { ...base, ...(v[k] || {}) };
+  };
+  api.use('gus');
+  return api;
 })();

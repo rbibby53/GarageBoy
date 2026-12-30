@@ -106,6 +106,7 @@ window.GBAdvance = (() => {
     wrap(sprites, 'face', false);
     wrap(sprites, 'thumb', false, true);
     wrap(sprites.player, 'face', false);
+    wrap(sprites.crew, 'face', false);
     wrap(sprites.player, 'body', false);
   }
   return { install, set(v) { mode = v === 'advance' || v === 'classic' ? v : 'color'; }, get mode() { return mode; } };

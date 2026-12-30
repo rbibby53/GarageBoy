@@ -192,6 +192,26 @@ link and the message shows a card: the title over Gus and a car in the garage.
 The images are drawn from the app's own sprites by `node dev/make-icons.js` (needs Playwright, which the app itself
 does not) and committed to `public/`.
 
+### Pick your mechanic
+
+Three mechanics work the shop, and each person picks who keeps their books: **Gus** (dad jokes and a load-bearing hat),
+**Rosie** (ex race shop, straight answers) or **Abayomi** (big smile, hears the rattle nobody else can). A new player is
+asked once, before making their own sprite; change it any time under OPTIONS → MECHANIC. Each has their own sprite,
+portrait and voice for greetings, praise and comebacks, and they share the rest of the shop talk. The choice is saved on
+your account.
+
+### A shop that changes
+
+- **The car shows how it is doing.** The hood goes up for a moment after you log a job, a tire sits flat while tire work
+  is overdue, a check-engine lamp blinks while the dongle has a stored code, and a neglected car collects road grime.
+- **The shop fills in as you level up:** tools on the pegboard, a radio, an oil drum, a neon sign, a two-post lift, a
+  chequered banner, painted bay lines and, at the top rank, a gold star.
+- **Lugnut the shop cat** naps on the toolbox, sits on the tire stack, chases a lug nut across the floor or sleeps on a
+  warm hood, depending on the day.
+- **Weather in the window.** About one day in five is rainy. It is worked out from the date, so nothing is looked up.
+- **More bodies:** convertible, sport bike, scooter, travel trailer, fishing boat and snowmobile.
+- The mechanic has something to say about the family cars, the WRX included.
+
 ### GarageBoy Advance
 
 OPTIONS has a CONSOLE choice: GARAGEBOY COLOR (the default), GARAGEBOY ADVANCE or GARAGEBOY CLASSIC. Advance keeps the same pixel art and
@@ -399,7 +419,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.1.1` (and `1.1`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.2.0` (and `1.2`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 

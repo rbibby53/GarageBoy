@@ -1739,3 +1739,27 @@ test('console: GarageBoy Advance is a setting saved on the account', async (t) =
   assert.equal((await call('PUT', '/api/me/settings', { console: 'color' })).body.console, 'color');
   assert.equal((await fetch(base + '/advance.js')).status, 200);
 });
+
+test('mechanic: unset until picked, then saved on the account; new body styles are accepted', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+
+  assert.equal((await call('GET', '/api/state')).body.settings.mechanic, '', 'a new player has not picked yet');
+  assert.equal((await call('PUT', '/api/me/settings', { mechanic: 'abayomi' })).body.mechanic, 'abayomi');
+  assert.equal((await call('PUT', '/api/me/settings', { mechanic: 'nobody' })).status, 400);
+  await call('PUT', '/api/me/settings', { console: 'advance' });
+  assert.equal((await call('GET', '/api/state')).body.settings.mechanic, 'abayomi');
+  assert.equal((await call('PUT', '/api/me/settings', { mechanic: 'rosie' })).body.mechanic, 'rosie');
+
+  for (const style of ['convertible', 'sportbike', 'scooter', 'trailer']) {
+    const { id } = (await call('POST', '/api/vehicles', { name: style.toUpperCase(), style })).body;
+    assert.equal((await call('GET', '/api/state')).body.vehicles.find((v) => v.id === id).style, style);
+  }
+  await call('PUT', '/api/me/settings', { dlc: { boats: true, offroad: true } });
+  for (const [type, style] of [['boat', 'fishing'], ['offroad', 'snowmobile']]) {
+    const { id } = (await call('POST', '/api/vehicles', { name: style.toUpperCase(), type, style })).body;
+    assert.equal((await call('GET', '/api/state')).body.vehicles.find((v) => v.id === id).style, style);
+  }
+});

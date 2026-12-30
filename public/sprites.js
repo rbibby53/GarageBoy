@@ -73,6 +73,83 @@ window.Sprites = (() => {
     });
   }
 
+  // ---- the crew: three mechanics on the same frame as Gus. One of them keeps your books.
+  // Faces share his eye and brow rows so the expressions work on all three; `sides` puts each one's hair back at the edges.
+  const CREW = {
+    gus: { name: 'GUS', face: GUS_FACE, body: GUS_BODY, wave: GUS_WAVE, pal: {}, moods: MOODS, frames: FRAMES },
+    // Rosie: red spotted bandana, dark hair, no moustache.
+    rosie: {
+      name: 'ROSIE', ownHat: true, pal: { H: '#3c2838', L: '#c84858', B: '#284890', G: '#e8e0d0' },
+      face: [
+        '....KKKKKKKK....',
+        '...KCCCCCCCCK...',
+        '..KCWCCCCWCCCK..',
+        '..KCCCWCCCCWCK..',
+        '.KKccccccccccKK.',
+        '.KHHHHKKKKHHHHK.',
+        '.KHSSSSSSSSSSHK.',
+        '.KHSKKSSSSKKSHK.',
+        '.KHSKWSSSSKWSHK.',
+        '.KHSSSSssSSSSHK.',
+        '..KSSSSSSSSSSK..',
+        '..KSSSLLLLSSSK..',
+        '...KSSSSSSSSK...',
+        '..KKKSSSSSSKKK..',
+        '.KBBGKKKKKKGBBK.',
+        '.KBBGGGGGGGGBBK.',
+      ],
+      sides: { 6: ['.KH', 'HK.'], 7: ['.KH', 'HK.'], 8: ['.KH', 'HK.'] },
+      moods: { ...MOODS, happy: { ...MOODS.happy, 11: '..KSSLLLLLLSSK..' } },
+      frames: { ...FRAMES, talk: { 11: '..KSSSKKKKSSSK..' } },
+      body: withRows(GUS_BODY, { 1: '..KCWCCWCK..', 2: '..KccccccK..', 3: '.KHSKSSKSHK.', 4: '.KHSSSSSSHK.', 5: '..KSSLLSSK..' }),
+    },
+    // Abayomi: a head of curls, round wire glasses, a thin moustache and a big smile.
+    abayomi: {
+      name: 'ABAYOMI', pal: { S: '#b87850', s: '#946038', A: '#2c2030', a: '#4c3c54', M: '#3c2828', B: '#2c7a6c', G: '#f0f0e8' }, glasses: '#e0b860',
+      face: [
+        '..KKKKKKKKKKKK..',
+        '.KAAaAAAAaAAAAK.',
+        'KAAAAAaAAAAAaAAK',
+        'KAaAAAAAAAAAAAAK',
+        'KAAAAaAAAAaAAAAK',
+        'KAAAASSSSSSAAAaK',
+        'KAASSSSSSSSSSAAK',
+        'KAASKKSSSSKKSAAK',
+        '.KsSKWSSSSKWSsK.',
+        '..KSSSSssSSSSK..',
+        '..KSSMMMMMMSSK..',
+        '..KSSSWWWWSSSK..',
+        '...KSSSSSSSSK...',
+        '..KKKSSSSSSKKK..',
+        '.KBBGKKKKKKGBBK.',
+        '.KBBGGGGGGGGBBK.',
+      ],
+      sides: { 6: ['KAA', 'AAK'], 7: ['KAA', 'AAK'] },
+      moods: { ...MOODS, happy: { ...MOODS.happy, 11: '..KSKWWWWWWKSK..' } },
+      frames: { ...FRAMES, talk: { 11: '..KSSSKKKKSSSK..' } },
+      body: withRows(GUS_BODY, { 0: '..KKKKKKKK..', 1: '.KAAaAAaAAK.', 2: '.KAAAAAAAAK.', 3: '.KASKSSKSAK.', 5: '..KSMMMMSK..' }),
+    },
+  };
+  // The wave only changes the arm, so each body keeps its own head and takes Gus's raised arm.
+  for (const m of Object.values(CREW)) {
+    if (!m.wave) m.wave = m.body.map((row, j) => (j >= 4 && j <= 6 ? row.slice(0, 9) + GUS_WAVE[j].slice(9) : j >= 7 && j <= 11 ? GUS_WAVE[j] : row));
+  }
+  let crewId = 'gus';
+  const mech = () => CREW[crewId];
+  /** 16 x 16 portrait of one of the crew. */
+  function crewFace(ctx, id, frame = 'idle', mood = 'idle', pal) {
+    const m = CREW[id] || CREW.gus;
+    let rows = withRows(withRows(m.face, m.moods[mood] || {}), mood === 'happy' && frame === 'blink' ? {} : m.frames[frame] || {});
+    if (m.sides) rows = rows.map((row, i) => (m.sides[i] ? m.sides[i][0] + row.slice(3, 13) + m.sides[i][1] : row));
+    ctx.clearRect(0, 0, 16, 16);
+    grid(ctx, rows, 0, 0, pal || { ...PAL, ...m.pal });
+    if (m.glasses) {
+      ctx.fillStyle = m.glasses;
+      for (const x of [3, 9]) { ctx.fillRect(x, 6, 4, 1); ctx.fillRect(x, 9, 4, 1); ctx.fillRect(x, 7, 1, 2); ctx.fillRect(x + 3, 7, 1, 2); }
+      ctx.fillRect(7, 7, 2, 1);
+    }
+  }
+
   const PAINT = {
     red: ['#d83838', '#982028'], blue: ['#3868d0', '#203c90'], green: ['#38a058', '#206038'],
     silver: ['#b8c0c8', '#808898'], white: ['#f0f0e8', '#b0b8c0'], black: ['#505868', '#303040'],
@@ -279,6 +356,14 @@ window.Sprites = (() => {
           c[n + 9 - 2][cx + 1] = '#c8e020'; // caliper showing through
         }
       } },
+
+    // Soft top down: just a windscreen, two headrests and the folded roof behind them.
+    convertible: { rows: [null, null, null, null, null, [31, 35], [30, 37], [8, 41]], glassFrom: 5, pillars: [], handles: [24, 25],
+      extra(c, n, body, shade) {
+        fill(c, 9, 17, n - 2, n - 1, DARK); // folded top
+        fill(c, 20, 22, n - 3, n - 1, '#806040'); fill(c, 26, 28, n - 3, n - 1, '#806040'); // headrests
+        fill(c, 6, 46, n + 5, n + 5, shade);
+      } },
   });
 
   function car(ctx, x, y, color, style) {
@@ -340,6 +425,86 @@ window.Sprites = (() => {
     fill(cells, 37, 46, 8, 9, body); // front fender
     wheel(cells, 9, 16, 6);
     wheel(cells, 42, 16, 6);
+    paint(ctx, cells, x, y);
+  }
+
+
+  function sportbike(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 6, 20, 15, 16, CHROME); // exhaust
+    fill(cells, 18, 30, 10, 16, STEEL); // engine
+    fill(cells, 4, 13, 5, 7, body); fill(cells, 4, 8, 4, 4, body); // raised tail
+    fill(cells, 2, 3, 5, 6, '#f84848');
+    fill(cells, 13, 21, 5, 8, DARK); // seat
+    fill(cells, 20, 31, 5, 9, body); fill(cells, 20, 31, 9, 9, shade); // tank
+    fill(cells, 28, 41, 7, 15, body); fill(cells, 30, 38, 13, 15, shade); // fairing
+    fill(cells, 33, 39, 3, 6, GLASS); fill(cells, 33, 39, 3, 3, SHINE); // screen
+    fill(cells, 40, 43, 8, 10, LAMP);
+    fill(cells, 30, 34, 4, 5, '#404858'); // clip-ons
+    fill(cells, 38, 47, 11, 12, body); // front fender
+    wheel(cells, 9, 16, 6);
+    wheel(cells, 42, 16, 6);
+    paint(ctx, cells, x, y);
+  }
+  function scooter(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 8, 22, 8, 15, body); fill(cells, 8, 22, 14, 15, shade); // rear body
+    fill(cells, 9, 21, 6, 7, DARK); // seat
+    fill(cells, 6, 8, 9, 10, '#f84848');
+    fill(cells, 22, 34, 14, 16, body); fill(cells, 22, 34, 16, 16, shade); // floorboard
+    fill(cells, 33, 37, 5, 15, body); fill(cells, 37, 38, 8, 14, shade); // leg shield
+    fill(cells, 34, 35, 1, 5, '#404858'); fill(cells, 30, 38, 0, 1, '#404858'); // bars
+    fill(cells, 38, 40, 5, 7, LAMP);
+    fill(cells, 37, 45, 12, 13, body); // front fender
+    wheel(cells, 13, 18, 4);
+    wheel(cells, 41, 18, 4);
+    paint(ctx, cells, x, y);
+  }
+  // A travel trailer: white box with a stripe in the chosen paint, one axle, the hitch out front.
+  function trailer(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 3, 40, 1, 15, CREAM); fill(cells, 4, 39, 0, 0, CREAM); fill(cells, 41, 42, 4, 15, CREAM);
+    fill(cells, 3, 42, 9, 10, body); fill(cells, 3, 42, 11, 11, shade); // stripe
+    fill(cells, 7, 15, 3, 7, GLASS); fill(cells, 7, 15, 3, 3, SHINE);
+    fill(cells, 33, 38, 4, 7, GLASS); fill(cells, 33, 38, 4, 4, SHINE);
+    fill(cells, 21, 27, 3, 15, '#c8d0d8'); fill(cells, 22, 26, 4, 7, GLASS); cells[10][26] = PAL.K; // door
+    fill(cells, 2, 2, 5, 7, '#f84848');
+    fill(cells, 43, 50, 14, 15, STEEL); fill(cells, 49, 50, 12, 13, STEEL); // tongue and coupler
+    fill(cells, 44, 45, 16, 21, STEEL); // jack
+    fill(cells, 12, 20, 0, 0, CHROME); // roof vent
+    wheel(cells, 22, 17, 5);
+    paint(ctx, cells, x, y);
+  }
+  // A centre-console fishing boat with a T-top and a rod in the holder.
+  function fishing(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 44, 51, 10, 10, body); // bow rise
+    for (let j = 11; j <= 19; j++) fill(cells, 4, 51 - (j - 11) * 2, j, j, j <= 12 ? CREAM : j >= 17 ? shade : body);
+    fill(cells, 20, 31, 2, 2, CREAM); fill(cells, 19, 32, 1, 1, CREAM); // T-top
+    fill(cells, 21, 21, 3, 10, STEEL); fill(cells, 30, 30, 3, 10, STEEL);
+    fill(cells, 23, 28, 6, 10, CREAM); fill(cells, 24, 27, 4, 5, GLASS); // console
+    fill(cells, 13, 17, 8, 10, CREAM); // seat
+    fill(cells, 36, 36, 2, 10, '#704028'); fill(cells, 37, 40, 2, 2, '#704028'); // rod
+    outboard(cells, 0, 5);
+    paint(ctx, cells, x, y);
+  }
+  function snowmobile(ctx, x, y, color) {
+    const [body, shade] = PAINT[color] || PAINT.red;
+    const cells = blank(52, 23);
+    fill(cells, 4, 30, 15, 19, '#282838'); fill(cells, 6, 28, 16, 18, STEEL); fill(cells, 3, 4, 16, 18, '#282838'); // track
+    for (let i = 7; i <= 27; i += 4) fill(cells, i, i, 19, 19, STEEL);
+    fill(cells, 6, 26, 9, 11, DARK); fill(cells, 4, 7, 7, 9, DARK); // seat and backrest
+    fill(cells, 6, 40, 12, 14, body); fill(cells, 6, 40, 14, 14, shade); // tunnel
+    fill(cells, 27, 42, 7, 12, body); fill(cells, 40, 46, 10, 13, body); // cowl
+    fill(cells, 30, 35, 3, 7, GLASS); fill(cells, 30, 35, 3, 3, SHINE); // screen
+    fill(cells, 27, 30, 5, 6, '#404858'); // bars
+    fill(cells, 44, 46, 9, 10, LAMP);
+    fill(cells, 41, 42, 14, 18, STEEL); // ski leg
+    fill(cells, 34, 50, 19, 20, body); fill(cells, 50, 51, 17, 19, body); // ski
     paint(ctx, cells, x, y);
   }
 
@@ -478,12 +643,13 @@ window.Sprites = (() => {
   const STYLES = {
     car: [['suv', 'SUV / CROSSOVER'], ['sedan', 'SEDAN'], ['hatch', 'HATCHBACK'], ['coupe', 'COUPE / SPORTS'], ['wagon', 'WAGON'], ['van', 'MINIVAN'],
       ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE'],
+      ['convertible', 'CONVERTIBLE'], ['sportbike', 'SPORT BIKE'], ['scooter', 'SCOOTER'], ['trailer', 'TRAVEL TRAILER'],
       ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'], ['wrx', "SUBARU WRX STI ('19)"],
       ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER']],
-    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI'], ['bowrider', 'BOWRIDER (WHITE, STRIPED)']],
-    offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE']],
+    boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI'], ['fishing', 'FISHING BOAT'], ['bowrider', 'BOWRIDER (WHITE, STRIPED)']],
+    offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE'], ['snowmobile', 'SNOWMOBILE']],
   };
-  const DRAW = { moto, runabout, bowrider, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
+  const DRAW = { moto, sportbike, scooter, trailer, fishing, snowmobile, runabout, bowrider, pontoon, sail: sailboat, jetski, atv, utv, dirtbike };
   /** Draws a vehicle with its 52 x 23 base box at x, y. Tall ones (RV, sailboat) rise above it. */
   function vehicle(ctx, x, y, { type = 'car', style, color } = {}) {
     const list = STYLES[type] || STYLES.car;
@@ -539,7 +705,10 @@ window.Sprites = (() => {
   /** Where and when we are: { ph: day|dusk|night, season, event, type }. */
   function envFor(o = {}) {
     const now = new Date(), month = o.month ?? now.getMonth() + 1, day = o.day ?? now.getDate();
-    return { ph: phase(o.hour ?? now.getHours()), season: season(month), event: festive(month, day, o.year ?? now.getFullYear()), type: o.showCar === false ? 'car' : o.type || 'car', month, day };
+    const year = o.year ?? now.getFullYear(), ssn = season(month);
+    // Weather is made up from the date, so it is the same all day and needs no lookup: about one day in five is wet.
+    const wet = o.wet ?? (ssn !== 'winter' && (Math.imul(year * 372 + month * 31 + day, 2654435761) >>> 0) % 5 === 0);
+    return { ph: phase(o.hour ?? now.getHours()), season: ssn, event: festive(month, day, year), type: o.showCar === false ? 'car' : o.type || 'car', month, day, wet };
   }
   // Gus dresses for the job and the time of year. C/c = hat and brim, B = overalls, G = shirt.
   const WORKWEAR = {
@@ -561,7 +730,12 @@ window.Sprites = (() => {
   };
   function outfit(env) {
     const extra = SEASONAL[env.event] || (env.type === 'car' ? SEASONAL[env.season] : env.season === 'winter' ? { G: '#d83838' } : null) || {};
-    return { ...PAL, ...WORKWEAR[env.type], ...extra };
+    // Rosie's bandana is hers: it changes for a holiday, not for the weather.
+    const worn = mech().ownHat && !SEASONAL[env.event] ? { ...extra, C: undefined, c: undefined, pom: undefined } : extra;
+    const pal = { ...PAL, ...mech().pal, ...WORKWEAR[env.type] };
+    for (const [k, v] of Object.entries(worn)) if (v !== undefined) pal[k] = v;
+    if (mech().ownHat && !SEASONAL[env.event]) { pal.C = PAL.C; pal.c = PAL.c; }
+    return pal;
   }
 
   // 3 x 5 digits for the wall calendar
@@ -611,9 +785,11 @@ window.Sprites = (() => {
     // neon sign for the top ranks
     if (level >= 6) {
       const on = frame % 8 !== 7, c = on ? '#f868b0' : '#904868';
-      r(40, 6, 20, 1, c); // G U S, 1 px strokes
-      const G = [[0, 0, 4, 1], [0, 0, 1, 7], [0, 6, 4, 1], [3, 3, 1, 4], [2, 3, 2, 1]], U = [[0, 0, 1, 7], [3, 0, 1, 7], [0, 6, 4, 1]], S2 = [[0, 0, 4, 1], [0, 0, 1, 4], [0, 3, 4, 1], [3, 3, 1, 4], [0, 6, 4, 1]];
-      [G, U, S2].forEach((L, k) => L.forEach(([dx, dy, w, h]) => r(41 + k * 6 + dx, 9 + dy, w, h, c)));
+      r(40, 6, 20, 1, c);
+      if (crewId === 'gus') { // G U S, 1 px strokes
+        const G = [[0, 0, 4, 1], [0, 0, 1, 7], [0, 6, 4, 1], [3, 3, 1, 4], [2, 3, 2, 1]], U = [[0, 0, 1, 7], [3, 0, 1, 7], [0, 6, 4, 1]], S2 = [[0, 0, 4, 1], [0, 0, 1, 4], [0, 3, 4, 1], [3, 3, 1, 4], [0, 6, 4, 1]];
+        [G, U, S2].forEach((L, k) => L.forEach(([dx, dy, w, h]) => r(41 + k * 6 + dx, 9 + dy, w, h, c)));
+      } else { r(45, 12, 11, 2, c); r(43, 9, 3, 2, c); r(43, 15, 3, 2, c); r(42, 11, 2, 4, c); r(55, 10, 3, 6, c); r(57, 12, 1, 2, lit ? '#b8c8dc' : '#c8d8e8'); } // a neon wrench
       r(40, 18, 20, 1, c);
     }
     // window: weather and time of day
@@ -623,11 +799,25 @@ window.Sprites = (() => {
     else if (env.season === 'winter') { for (let i = 0; i < 6; i++) r(114 + ((i * 9 + frame) % 22), 8 + ((i * 5 + frame * 2) % 12), 1, 1, '#f8f8f0'); r(113, 20, 24, 1, '#f8f8f0'); }
     else if (env.season === 'fall') { r(115, 9, 4, 1, sky.cloud); for (let i = 0; i < 3; i++) r(116 + ((i * 8 + frame) % 20), 9 + ((i * 4 + frame) % 11), 2, 1, i % 2 ? '#d87830' : '#c84828'); }
     else { r(115, 9, 4, 1, sky.cloud); r(128, 16, 5, 1, sky.cloud); if (env.season === 'summer' && env.ph === 'day') r(131, 8, 4, 4, '#f8e060'); }
+    if (env.wet) { if (env.ph !== 'night') r(113, 7, 24, 14, '#8c9cb0'); for (let i = 0; i < 7; i++) r(114 + ((i * 7 + frame * 2) % 22), 8 + ((i * 5 + frame * 3) % 11), 1, 2, '#d8e8f8'); }
     r(124, 7, 1, 14, '#202040'); r(113, 13, 24, 1, '#202040');
+    if (level >= 10) { r(123, 2, 5, 1, '#e0b030'); r(125, 0, 1, 5, '#e0b030'); r(124, 1, 3, 3, '#f8e060'); } // a gold star over the window
     // tire stack + toolbox
     for (let i = 0; i < 3; i++) { r(142, 30 - i * 5 + 3, 14, 5, '#282838'); r(145, 30 - i * 5 + 5, 8, 1, STEEL); }
     r(92, 30, 14, 8, '#d83838'); r(92, 30, 14, 1, '#202040'); r(92, 33, 14, 1, '#982028'); r(97, 34, 4, 1, '#f8f8f0');
-    if (o.cat) { // the shop cat naps on the toolbox some days
+    if (level >= 4) { r(127, 29, 8, 9, '#3868d0'); r(127, 31, 8, 1, '#202040'); r(127, 35, 8, 1, '#202040'); r(128, 28, 6, 1, STEEL); } // oil drum
+    if (level >= 8) { r(80, 2, 28, 4, '#f8f8f0'); for (let i = 0; i < 14; i++) r(80 + i * 2, 2 + (i % 2) * 2, 2, 2, '#202040'); } // chequered banner
+    if (level >= 9) for (let x = 0; x < 160; x += 8) { r(x, 53, 4, 3, '#e0b030'); r(x + 4, 53, 4, 3, '#404858'); } // painted bay edge
+    if (level >= 7 && showCar) { for (const x of [11, 67]) { r(x, 25, 2, 26, '#e0b030'); r(x - 1, 24, 4, 1, '#202040'); r(x - 1, 50, 4, 1, '#a07818'); } } // two-post lift
+    const cat = o.cat === true ? 1 : o.cat || 0, CAT = '#505868';
+    if (cat === 2) { // Lugnut sits on the tire stack and flicks her tail
+      r(146, 18, 6, 5, CAT); r(150, 15, 4, 4, CAT); r(150, 14, 1, 1, CAT); r(153, 14, 1, 1, CAT); r(145, frame % 6 < 3 ? 20 : 19, 1, 3, CAT); r(152, 16, 1, 1, '#f8e060');
+    } else if (cat === 3) { // or chases a lug nut across the floor
+      const cx = 104 + (frame % 36), up = frame % 2;
+      r(cx, 46, 7, 3, CAT); r(cx + 6, 44, 3, 3, CAT); r(cx + 6, 43, 1, 1, CAT); r(cx + 8, 43, 1, 1, CAT); r(cx - 1, 45 - up, 1, 2, CAT);
+      r(cx + 1 + up, 49, 1, 1, CAT); r(cx + 5 - up, 49, 1, 1, CAT); r(cx + 12 + (frame % 3), 48, 2, 2, CHROME);
+    }
+    if (cat === 1) { // the shop cat naps on the toolbox some days
       r(94, 27, 9, 3, '#505868'); r(101, 25, 3, 3, '#505868'); r(101, 24, 1, 1, '#505868'); r(103, 24, 1, 1, '#505868'); r(93, 28, 1, 2, '#505868');
       if (frame % 6 < 3) { r(106, 22, 2, 1, '#202040'); r(107, 23, 1, 1, '#202040'); r(106, 24, 2, 1, '#202040'); } // z
     }
@@ -635,6 +825,7 @@ window.Sprites = (() => {
       r(14, 50, 54, 2, STEEL); // shadow
       if ((o.hp ?? 100) < 35) { r(30, 51, 9, 1, '#202040'); r(32, 52, 5, 1, '#202040'); } // drip pan worth of trouble
       vehicle(ctx, 14, 29, o);
+      condition(r, o, frame, cat);
       if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
       if (mood === 'great') sparkle(r, frame, [[60, 27], [22, 22], [44, 24]]);
     }
@@ -642,6 +833,28 @@ window.Sprites = (() => {
     if (showCar && env.event === 'xmas' && env.day >= 20 && o.style !== 'moto') r(65, (o.style === 'rv' ? 23 : 29) + (o.style === 'rv' ? 16 : 10), 2, 2, '#f83030'); // a red nose for the sleigh
     r(74, 51, 14, 2, STEEL);
     gusAt(ctx, r, 34, frame, mood, env, o);
+  }
+
+  // What the car in the bay is going through: hood up after a job, a flat when tires are overdue,
+  // a warning light for a stored code, road grime when it has been neglected. Four-wheelers in the garage only.
+  const NO_HOOD = ['moto', 'sportbike', 'scooter', 'trailer', 'rv', 'van'];
+  function condition(r, o, frame, cat) {
+    const two = ['moto', 'sportbike', 'scooter'].includes(o.style), plain = (o.type || 'car') === 'car' && !two;
+    if (!plain) return;
+    if ((o.hp ?? 100) < 35) for (const [x, y] of [[30, 42], [33, 44], [37, 43], [41, 45], [45, 42], [22, 40], [48, 44], [58, 43], [61, 41]]) r(x, y, 1, 1, '#a08060');
+    if (o.flat) { r(19, 50, 13, 2, '#282838'); r(21, 49, 9, 1, '#282838'); }
+    if (o.style === 'trailer') return;
+    const hood = o.hood && !NO_HOOD.includes(o.style);
+    if (hood) {
+      const body = (PAINT[o.color] || PAINT.red)[0];
+      for (let i = 0; i < 8; i++) { r(55 + i, 34 - i, 3, 3, PAL.K); }
+      for (let i = 0; i < 8; i++) { r(56 + i, 35 - i, 1, 1, body); }
+      r(61, 31, 1, 6, STEEL); // prop rod
+    } else if (o.cel && frame % 4 < 3) { // check-engine lamp over the hood
+      r(57, 24, 7, 4, '#f0a020'); r(59, 23, 3, 1, '#f0a020'); r(56, 25, 1, 2, '#f0a020'); r(64, 25, 1, 2, '#f0a020'); r(59, 25, 3, 2, PAL.K);
+    } else if (cat === 4 && !NO_HOOD.includes(o.style)) { // Lugnut asleep on the warm hood
+      r(55, 34, 7, 3, '#505868'); r(61, 33, 3, 3, '#505868'); r(61, 32, 1, 1, '#505868'); r(63, 32, 1, 1, '#505868'); r(54, 35, 1, 2, '#505868');
+    }
   }
 
   // Seasonal touches, placed by each scene.
@@ -714,6 +927,7 @@ window.Sprites = (() => {
     }
   }
 
+  function rain(r, frame, w, h) { for (let i = 0; i < 26; i++) r((i * 13 + frame * 3) % w, (i * 7 + frame * 5) % h, 1, 2, '#c8d8f0'); }
   function sparkle(r, frame, spots) {
     const [x, y] = spots[Math.floor(frame / 2) % spots.length];
     if (frame % 2) { r(x, y - 2, 1, 5, '#f8f8f0'); r(x - 2, y, 5, 1, '#f8f8f0'); } else r(x, y, 1, 1, '#f8f8f0');
@@ -728,7 +942,7 @@ window.Sprites = (() => {
       playerBody(ctx, o.player, 88, top + ((frame + 1) % 2), wave);
       if (wave && o.cheer) { r(87, top + 1, 1, 1, '#f8f8f0'); r(85, top - 1, 1, 1, LAMP); r(89, top - 1, 1, 1, LAMP); r(87, top - 3, 1, 1, '#f8f8f0'); }
     }
-    grid(ctx, wave ? GUS_WAVE : GUS_BODY, 75, gy, pal);
+    grid(ctx, wave ? mech().wave : mech().body, 75, gy, pal);
     if (pal.pom) r(82, gy - 1, 2, 2, pal.pom);
     if (pal.ears) { r(78, gy - 3, 2, 4, '#f8f8f0'); r(82, gy - 3, 2, 4, '#f8f8f0'); r(78, gy - 2, 1, 2, '#f868b0'); r(83, gy - 2, 1, 2, '#f868b0'); }
     if (mood === 'bad') { r(80, gy - 9, 2, 5, '#d83030'); r(80, gy - 3, 2, 2, '#d83030'); } // "!"
@@ -754,6 +968,7 @@ window.Sprites = (() => {
     r(140, 26, 12, 10, '#d83838'); r(140, 26, 12, 1, '#202040'); r(140, 30, 12, 1, '#982028'); // cooler
     r(110, 22, 2, 14, '#704028'); r(104, 22, 14, 6, '#f8f8f0'); r(104, 22, 14, 1, '#202040'); r(104, 27, 14, 1, '#202040'); r(107, 24, 8, 1, '#3878c8'); // sign
     r(124, 30, 1, 6, '#704028'); r(124, 28, 1, 2, '#202040'); if (env.ph !== 'day') r(123, 27, 3, 2, LAMP); // dock light
+    if (env.wet) rain(r, frame, 160, 34);
     decorate(r, env, frame, { lights: [34, 66, 160], prop: [127, 36], fireworks: [[30, 10], [84, 8], [112, 12]], ghost: [50, 4], hearts: [90, 11], sky: 30 });
     if (mood === 'great') sparkle(r, frame, [[48, 10], [20, 18]]);
     gusAt(ctx, r, 19, frame, mood, env, { ...o, shadow: '#a07040' });
@@ -781,6 +996,7 @@ window.Sprites = (() => {
     if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); }
     if (mood === 'great') sparkle(r, frame, [[60, 24], [24, 22]]);
     if (env.event === 'xmas') { r(134, 8, 1, 3, LAMP); r(133, 9, 3, 1, LAMP); for (let i = 0; i < 5; i++) r(130 + (i * 3) % 9, 14 + i * 3, 1, 1, (i + Math.floor(frame / 2)) % 2 ? '#d83838' : LAMP); } // the pine gets a star
+    if (env.wet) rain(r, frame, 160, 38);
     decorate(r, env, frame, { prop: [113, 38], snowman: true, fireworks: [[24, 12], [100, 6], [140, 4]], ghost: [46, 8], hearts: [90, 26], sky: 30 });
     if (env.season === 'spring' && !env.event) for (const x of [6, 50, 92, 118]) { r(x, 36, 1, 2, '#38a058'); r(x - 1, 35, 3, 1, x % 4 ? '#f868b0' : '#f8e060'); }
     r(74, 51, 14, 2, '#a07040');
@@ -892,10 +1108,10 @@ window.Sprites = (() => {
   /** frame: idle | talk | blink. mood: idle | happy | worried | think. */
   function face(ctx, frame, mood, envOpts) {
     const pal = outfit(envFor(envOpts));
-    ctx.clearRect(0, 0, 16, 16);
-    grid(ctx, withRows(withRows(GUS_FACE, MOODS[mood] || {}), mood === 'happy' && frame === 'blink' ? {} : FRAMES[frame] || {}), 0, 0, pal);
+    crewFace(ctx, crewId, frame, mood, pal);
     if (pal.pom) { ctx.fillStyle = pal.pom; ctx.fillRect(12, 0, 3, 3); }
   }
 
-  return { scene, face, vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
+  const crew = { face: (ctx, id) => crewFace(ctx, id), set(id) { crewId = CREW[id] ? id : 'gus'; }, get id() { return crewId; }, NAMES: Object.fromEntries(Object.entries(CREW).map(([k, m]) => [k, m.name])) };
+  return { scene, face, crew, vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
 })();
