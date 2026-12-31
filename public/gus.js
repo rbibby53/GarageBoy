@@ -350,6 +350,12 @@ window.GusLines = (() => {
   // What the crew says about particular cars they know.
   const RIDE_LINES = {
     mustang68: ['A \'68 fastback. Take your time leaving, I like the sound.', 'Carburetors need love. So does everything else on a car this age, and it is worth it.'],
+    impala67: ['A \'67 Impala, four doors, all that trunk. I will not ask what is in it.', 'Big block, long road trips. Keep the oil fresh and it will outlast both of us.', 'Somebody left salt in the door pockets. Bad for the floor pans, just so you know.'],
+    delorean: ['Stainless panels: no wax, no rust, every fingerprint.', 'I service oil, coolant and brakes. Anything that needs 1.21 of something is on you.', 'Mind the door struts. Gullwings are heavy when they get tired.'],
+    transam: ['Shaker hood, gold wheels. Keep the T-tops sealed and one eye on the mirror.', 'Eastbound and overdue is no way to run a V8.'],
+    beetle: ['Air-cooled: no coolant to check, so we check the valves instead.', 'I swear this one moved on its own. Parking brake, please.'],
+    db5: ['A DB5. I looked for the ejector seat button. Purely professional interest.', 'Wire wheels: lovely to look at, an afternoon to clean.', 'Shaken or stirred, the suspension bushings still wear out.'],
+    caddy59: ['Fins, a beacon and three tons of Cadillac. Who am I going to call? The parts counter.', 'It is long enough to need its own bay. Worth it.'],
     wrx: ['That wing is doing real work. So is the turbo: change the oil on time.', 'A boxer rumble. I heard it from the street.'],
     k5: ['Top off, roll cage, big tires. Check the lug torque after every trail day.', 'A K5. They do not make them like this any more.'],
     silverado: ['A 2500HD diesel. Mind the fuel filter and it will pull anything.', 'One tan door. Every truck needs a story.'],

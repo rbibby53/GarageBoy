@@ -211,6 +211,9 @@ your account.
 - **Weather in the window.** About one day in five is rainy. It is worked out from the date, so nothing is looked up.
 - **More bodies:** convertible, sport bike, scooter, travel trailer, fishing boat and snowmobile.
 - The mechanic has something to say about the family cars, the WRX included.
+- **Famous cars.** Six sprites for cars you know from the screen: the '67 Chevy Impala, DeLorean DMC-12, '77 Trans Am,
+  classic VW Beetle, Aston Martin DB5 and a '59 Cadillac ambulance. They are drawn as the plain cars (no liveries or
+  logos), take any paint, and the mechanic has a line or two about each.
 - **Antics.** Between jobs the mechanic gets up to something: Gus sips coffee, ticks his clipboard or finds the 10mm
   socket; Rosie spins a wrench, times herself or rolls a tire past; Abayomi listens for a rattle, polishes his glasses
   or hums. Anyone might juggle lug nuts, sweep up, or get a visit from Lugnut. Tap the car to honk it, or tap the
