@@ -656,12 +656,12 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
 
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
-  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE odometer_readings DROP COLUMN source; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; ALTER TABLE users DROP COLUMN admin; DROP TABLE admin_log; ' +
+  raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE odometer_readings DROP COLUMN source; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; ALTER TABLE users DROP COLUMN admin; DROP TABLE admin_log; ALTER TABLE vehicle_invites DROP COLUMN dir_uid; ALTER TABLE vehicle_dates DROP COLUMN day; DROP TABLE seen_entries; ' +
     ['devices', 'seen', 'pending', 'state', 'codes', 'trips', 'events', 'requests'].map((x) => `DROP TABLE obd_${x};`).join(' ') + ' PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v13.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v14.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -821,7 +821,8 @@ test('back-channel logout: the provider ends the session it names and nothing el
     missing: undefined, garbage: 'x.y.z', tampered: good.slice(0, -4) + (good.endsWith('AAAA') ? 'BBBB' : 'AAAA'),
     unsigned: none({ alg: 'none' }) + '.' + good.split('.')[1] + '.',
     'other client': idp.logoutToken('someone-else', { sub: 'u-1' }), 'other issuer': idp.logoutToken('gb', { sub: 'u-1', iss: 'https://evil.example/' }),
-    expired: idp.logoutToken('gb', { sub: 'u-1', exp: 1000 }), 'no expiry': idp.logoutToken('gb', { sub: 'u-1', exp: undefined }),
+    expired: idp.logoutToken('gb', { sub: 'u-1', exp: 1000 }), 'no expiry and old': idp.logoutToken('gb', { sub: 'u-1', exp: undefined, iat: Math.floor(Date.now() / 1000) - 3600 }),
+    'no expiry or issue time': idp.logoutToken('gb', { sub: 'u-1', exp: undefined, iat: undefined }),
     'no event': idp.logoutToken('gb', { sub: 'u-1', events: undefined }), nonce: idp.logoutToken('gb', { sub: 'u-1', nonce: 'n' }),
     nobody: idp.logoutToken('gb', {}), 'other type': idp.logoutToken('gb', { sub: 'u-1' }, { typ: 'at+jwt' }), huge: 'x'.repeat(70000),
   };
@@ -1852,4 +1853,195 @@ test('shop decor: bought with earned points, once each, and can be put away', as
   assert.equal((await call('PUT', '/api/me/settings', { decor_buy: 'plant' })).status, 400, 'only once');
   assert.deepEqual((await call('PUT', '/api/me/settings', { decor_on: ['clock'] })).body.decor, { owned: ['plant'], on: [] }, 'only what you own can be shown');
   assert.deepEqual((await call('PUT', '/api/me/settings', { decor_on: ['plant'] })).body.decor.on, ['plant']);
+});
+
+// ---- regression tests for the audit fixes ---------------------------------------------------------------------------
+
+test('sign-in: any number of abandoned logins leaves the next one working, and a flow cookie cannot be forged', async (t) => {
+  const { appBase, signIn } = await ssoApp(t);
+  for (let i = 0; i < 600; i++) assert.equal((await fetch(appBase + '/auth/login', { redirect: 'manual' })).status, 302);
+  const me = await signIn({ sub: 'u-1', name: 'Bibby', email: 'bibby@example.com' });
+  assert.equal(await me.status(), 200);
+  // a made-up flow cookie with a matching state is turned away before the provider is asked anything
+  const res = await fetch(appBase + '/auth/callback?code=x&state=abc', { redirect: 'manual', headers: { Cookie: 'gb_flow=abc' } });
+  assert.notEqual(res.headers.get('location'), '/');
+  assert.equal(/gb_session=[^;]/.test(res.headers.getSetCookie().join(';')), false);
+});
+
+test('back-channel logout: a token without an expiry is taken while fresh, and each token works once', async (t) => {
+  const { idp, appBase, signIn } = await ssoApp(t);
+  const post = (token) => fetch(appBase + '/auth/backchannel-logout', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ logout_token: token }) });
+  const who = { sub: 'u-1', name: 'Bibby', email: 'bibby@example.com' };
+  let me = await signIn(who);
+  // what authentik sends: iss, sub, aud, iat, jti, events, sid and no exp
+  const token = idp.logoutToken('gb', { sub: 'u-1', exp: undefined });
+  assert.equal((await post(token)).status, 200);
+  assert.equal(await me.status(), 401);
+  me = await signIn(who);
+  assert.equal((await post(token)).status, 400); // the same token again
+  assert.equal(await me.status(), 200);
+  const dated = idp.logoutToken('gb', { sub: 'u-1' });
+  assert.equal((await post(dated)).status, 200);
+  me = await signIn(who);
+  assert.equal((await post(dated)).status, 400);
+  assert.equal(await me.status(), 200);
+});
+
+test('small hardening: odd paths, future readings, HSTS, an older program on a newer database', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { DatabaseSync } = require('node:sqlite');
+  const server = createApp(':memory:', { baseUrl: 'https://garage.test' });
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const nul = await fetch(base + '/%00');
+  assert.equal(nul.status, 404);
+  assert.equal(nul.headers.get('strict-transport-security'), 'max-age=31536000');
+  const { body: car } = await call('POST', '/api/vehicles', { name: 'RAV4', odometer: 100 });
+  assert.equal((await call('POST', `/api/vehicles/${car.id}/odometer`, { miles: 200, date: due.addDays(due.today(), 400) })).status, 400);
+  assert.equal((await call('POST', `/api/vehicles/${car.id}/odometer`, { miles: 200, date: due.today() })).status, 200);
+
+  const plain = createApp(':memory:');
+  const plainBase = await listen(plain);
+  t.after(() => plain.close());
+  assert.equal((await fetch(plainBase + '/healthz')).headers.get('strict-transport-security'), null); // no BASE_URL: plain http on a LAN
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-newer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'garageboy.db');
+  createApp(file, { backupKeep: 0 }).close();
+  const raw = new DatabaseSync(file);
+  const now = raw.prepare('PRAGMA user_version').get().user_version;
+  raw.exec(`PRAGMA user_version = ${now + 1}`);
+  raw.close();
+  assert.throws(() => createApp(file, { backupKeep: 0 }), /newer GarageBoy/);
+  const again = new DatabaseSync(file);
+  assert.equal(again.prepare('PRAGMA user_version').get().user_version, now + 1); // left as it was
+  again.close();
+});
+
+test('entries saved without a signal: the same entry sent twice is kept once', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: car } = await call('POST', '/api/vehicles', { name: 'RAV4', odometer: 100 });
+  const before = (await call('GET', '/api/state')).body.vehicles[0];
+  const send = (kind, body, id) => call('POST', `/api/vehicles/${car.id}/${kind}`, body, id ? { 'X-Entry-Id': id } : {});
+  assert.equal((await send('odometer', { miles: 150 }, '1700000000000-abcdef12')).status, 200);
+  assert.deepEqual((await send('odometer', { miles: 150 }, '1700000000000-abcdef12')).body, { ok: true, duplicate: true });
+  assert.equal((await send('logs', { title: 'Wipers', odometer: 160 }, '1700000000001-abcdef12')).status, 200);
+  assert.equal((await send('logs', { title: 'Wipers', odometer: 160 }, '1700000000001-abcdef12')).status, 200);
+  assert.equal((await send('fuel', { volume: 10, odometer: 170 }, '1700000000002-abcdef12')).status, 200);
+  assert.equal((await send('fuel', { volume: 10, odometer: 170 }, '1700000000002-abcdef12')).status, 200);
+  // a refused entry is not remembered, so the corrected one goes through under the same id
+  assert.equal((await send('logs', { odometer: 180 }, '1700000000003-abcdef12')).status, 400);
+  assert.equal((await send('logs', { title: 'Bulb', odometer: 180 }, '1700000000003-abcdef12')).status, 200);
+  const v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(v.logs.length - before.logs.length, 2);
+  assert.equal(v.fuel.entries.length, 1);
+  assert.equal(v.readings.filter((r) => r.miles === 150).length, 1);
+  // without an id nothing is held back
+  assert.equal((await send('odometer', { miles: 190 })).status, 200);
+  assert.equal((await send('odometer', { miles: 190 })).status, 200);
+});
+
+test('directory: a list that puts nobody in the allowed group revokes nothing', async (t) => {
+  const { idp, server, signIn } = await ssoApp(t, { OIDC_ALLOWED_GROUP: 'garage', AUTHENTIK_TOKEN: 'dir-token' });
+  idp.people = [{ uid: 'u-1', username: 'bibby', name: 'Bibby', email: 'bibby@example.com', groups: ['garage'] }, { uid: 'u-2', username: 'sam', name: 'Sam', email: 'sam@example.com', groups: ['garage'] }];
+  await server.directory.sync();
+  const me = await signIn({ sub: 'u-1', name: 'Bibby', email: 'bibby@example.com', groups: ['garage'] });
+  const { body: tok } = await me.call('POST', '/api/me/token', {});
+  idp.people = idp.people.map((p) => ({ ...p, groups: [] })); // the list comes back without its group data
+  await assert.rejects(server.directory.sync(), /nobody in "garage"/);
+  assert.equal(await me.status(), 200);
+  assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/api/summary`, { headers: { Authorization: 'Bearer ' + tok.token } })).status, 200);
+  // one person leaving the group is still acted on
+  idp.people = [{ ...idp.people[0], groups: [] }, { ...idp.people[1], groups: ['garage'] }];
+  assert.deepEqual((await server.directory.sync()).revoked, ['bibby@example.com']);
+  assert.equal(await me.status(), 401);
+});
+
+test('invites: one picked from the directory is for that account; a share-only member cannot touch a bigger invite', async (t) => {
+  const { idp, server, signIn } = await ssoApp(t, { AUTHENTIK_TOKEN: 'dir-token' });
+  const p = (uid, name) => ({ uid, username: name.toLowerCase(), name, email: `${name.toLowerCase()}@example.com` });
+  idp.people = [p('u-1', 'Bibby'), p('u-2', 'Sam'), p('u-3', 'Mallory'), p('u-4', 'Helper')];
+  await server.directory.sync();
+  const claims = (uid, name, extra = {}) => ({ sub: uid, name, email: `${name.toLowerCase()}@example.com`, ...extra });
+  const bibby = await signIn(claims('u-1', 'Bibby'));
+  const { body: car } = await bibby.call('POST', '/api/vehicles', { name: 'RAV4', odometer: 5 });
+  assert.deepEqual((await bibby.call('POST', `/api/vehicles/${car.id}/share`, { uid: 'u-2', perms: ['meter', 'log'] })).body, { status: 'invited' });
+  // another directory account reporting Sam's address does not get Sam's invite
+  const mallory = await signIn(claims('u-3', 'Mallory', { email: 'sam@example.com', email_verified: false }));
+  assert.equal((await mallory.call('GET', '/api/state')).body.vehicles.length, 0);
+  // a typed address still goes by the address
+  assert.deepEqual((await bibby.call('POST', `/api/vehicles/${car.id}/share`, { email: 'typed@example.com', perms: ['meter'] })).body, { status: 'invited' });
+
+  // someone holding only SHARE: may not strip or withdraw an invite that carries what they lack
+  const helper = await signIn(claims('u-4', 'Helper'));
+  await bibby.call('POST', `/api/vehicles/${car.id}/share`, { uid: 'u-4', perms: ['share'] });
+  assert.equal((await helper.call('PUT', `/api/vehicles/${car.id}/perms`, { email: 'sam@example.com', perms: [] })).status, 403);
+  assert.equal((await helper.call('POST', `/api/vehicles/${car.id}/unshare`, { email: 'sam@example.com' })).status, 403);
+  assert.equal((await bibby.call('PUT', `/api/vehicles/${car.id}/perms`, { email: 'sam@example.com', perms: ['meter'] })).status, 200);
+
+  const sam = await signIn(claims('u-2', 'Sam'));
+  const mine = (await sam.call('GET', '/api/state')).body.vehicles;
+  assert.equal(mine.length, 1);
+  assert.deepEqual(mine[0].perms, ['meter']);
+});
+
+test('ntfy: a title outside Latin-1 is sent encoded, and topics can be held to a prefix', async (t) => {
+  const sent = [];
+  // like the real fetch, this refuses a header value that is not Latin-1
+  const fakeFetch = async (url, init = {}) => { new Headers(init.headers); sent.push({ url: String(url), title: init.headers.Title }); return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }); };
+  const { call, dongle } = await obdRig(t, { vehicle: { name: 'Škoda 🚗' }, config: { fetch: fakeFetch, ntfy: { url: 'https://ntfy.test/', topicPrefix: 'garage-' }, notifyHour: 0 } });
+  assert.equal(configFromEnv({ NTFY_URL: 'https://ntfy.test', NTFY_TOPIC_PREFIX: 'garage-' }).ntfy.topicPrefix, 'garage-');
+  assert.throws(() => configFromEnv({ NTFY_URL: 'https://ntfy.test', NTFY_TOPIC_PREFIX: 'a/b' }), /NTFY_TOPIC_PREFIX/);
+  assert.equal((await call('PUT', '/api/me/settings', { notify: { topic: 'someone-elses', enabled: true } })).status, 400);
+  assert.equal((await call('PUT', '/api/me/settings', { notify: { topic: 'garage-bibby', enabled: true } })).status, 200);
+  dongle.drive(commute(20), FAULTS.misfire);
+  await dongle.upload();
+  for (let i = 0; i < 50 && !sent.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sent.length, 1); // the alert about the new code went out
+  const m = /^=\?UTF-8\?B\?(.+)\?=$/.exec(sent[0].title);
+  assert.ok(m, sent[0].title);
+  assert.match(Buffer.from(m[1], 'base64').toString(), /Škoda 🚗/i);
+});
+
+test('renewals: one on the 31st comes back to the 31st', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: car } = await call('POST', '/api/vehicles', { name: 'RAV4', odometer: 5 });
+  const year = Number(due.today().slice(0, 4)) + 1;
+  const { body: d } = await call('POST', `/api/vehicles/${car.id}/dates`, { name: 'Parking permit', due_date: `${year}-01-31`, repeat_months: 1 });
+  const next = async () => { await call('POST', `/api/dates/${d.id}/done`, {}); return (await call('GET', '/api/state')).body.vehicles[0].dates.find((x) => x.id === d.id).due_date; };
+  const feb = await next();
+  assert.match(feb, new RegExp(`^${year}-02-2[89]$`));
+  assert.equal(await next(), `${year}-03-31`);
+  assert.equal(await next(), `${year}-04-30`);
+  assert.equal(await next(), `${year}-05-31`);
+});
+
+test('import: a semicolon sheet with decimal commas is read as written, and the preview shows rows', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: made } = await call('POST', '/api/vehicles', { name: 'Golf', odometer: 200000, unit: 'km' });
+  const url = `/api/vehicles/${made.id}/import-csv`;
+  const eu = ['Date;km;Service;Cost', '14.03.2019;120.500;Oil;45,50', '02.11.2020;141.200;Tires;1.204,10'].join('\n');
+  const a = (await call('POST', url, { csv: eu })).body;
+  assert.equal(a.decimal_comma, true);
+  assert.deepEqual(a.sample.map((r) => [r.odometer, r.cost_cents]), [[120500, 4550], [141200, 120410]]);
+  // semicolons with plain decimal points stay as they are
+  const mixed = ['Date;Odometer;Service;Cost', '2019-03-14;120500;Oil;45.50'].join('\n');
+  const b = (await call('POST', url, { csv: mixed })).body;
+  assert.equal(b.decimal_comma, false);
+  assert.deepEqual([b.sample[0].odometer, b.sample[0].cost_cents], [120500, 4550]);
+  // commas as separators: a comma inside a number is between thousands
+  const us = ['Date,Odometer,Service,Cost', '3/14/2019,"120,500",Oil,"1,204.10"'].join('\n');
+  const c = (await call('POST', url, { csv: us })).body;
+  assert.deepEqual([c.sample[0].odometer, c.sample[0].cost_cents], [120500, 120410]);
 });

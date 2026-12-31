@@ -1,0 +1,9 @@
+# Actions and base images are pinned to an exact commit or digest. This keeps the pins moving.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly }

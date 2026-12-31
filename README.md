@@ -44,10 +44,10 @@ the owner's manual and edit them under SCHEDULE.**
 
 - **FUEL.** Log fill-ups and get MPG (L/100 km for a vehicle in kilometres, gal/hr for one in hours), cost per gallon and total spend. Each fill-up doubles as a meter reading. Partial fills are folded into the next full tank.
 - **GLOVEBOX.**
-  - *Renewals + dates*: tag, emissions, insurance, registration. Repeating ones roll forward when you mark them done. Gus brings them up 30 days out.
+  - *Renewals + dates*: tag, emissions, insurance, registration. Repeating ones roll forward when you mark them done, keeping their day of the month (the 31st stays the 31st where the month has one). Gus brings them up 30 days out.
   - *Spec sheet*: oil type, filter numbers, tire size, torque. "ADD COMMON ROWS" adds blank rows for the usual items; GarageBoy never fills in a value for you. Rows you fill in show up where they are needed: an oil change quest lists your oil type, capacity and filter number under YOU WILL NEED, and so does its calendar event.
   - *Recalls*: looks up open safety recalls at NHTSA for cars and trucks (see below).
-- **Receipts and photos.** Attach JPEG, PNG, WebP, HEIC or PDF files (10 MB each, 12 per record) to any service record. They live in `DATA_DIR/files`.
+- **Receipts and photos.** Attach JPEG, PNG, WebP, HEIC or PDF files (10 MB each, 12 per record, 500 MB per vehicle) to any service record. They live in `DATA_DIR/files`.
 - **Kilometres.** Cars can be tracked in miles or kilometres, off-road machines in hours, miles or kilometres. The standard schedule is converted when the vehicle is created.
 - **Sprites for what you actually own.** Cars: SUV, sedan, hatchback, coupe, wagon, minivan, pickup, 4x4, RV, motorcycle. Boats: runabout, pontoon, sailboat, jet ski. Off-road: ATV, UTV, dirt bike. Pick one per vehicle, with a live preview.
 - **A shop that changes.** The window and sky follow the time of day and season. The pegboard, shelf and a neon sign fill in as you level up, trophies show up on the shelf, the calendar shows today's date, and the shop cat drops by some days.
@@ -75,7 +75,7 @@ GarageBoy can push through your own [ntfy](https://ntfy.sh) server when somethin
 2. In GarageBoy, go to **OPTIONS → PUSH REMINDERS**, enter a topic name, press **TURN ON**, then **SEND TEST**.
 3. Subscribe to that topic in the ntfy app.
 
-It checks once a day, from `NOTIFY_HOUR` onward, and sends one message per person listing only what changed since the last one. If you use ntfy access control, the token needs write access to the topics people choose.
+It checks once a day, from `NOTIFY_HOUR` onward, and sends one message per person listing only what changed since the last one. If you use ntfy access control, the token needs write access to the topics people choose. Set `NTFY_TOPIC_PREFIX` (for example `garage-`) to accept only topics that start with it, so nobody can aim reminders at another topic the token can write to.
 
 ### OBD dongle
 
@@ -103,7 +103,7 @@ Setup:
 2. Put the VIN on the vehicle. Reports from an unknown VIN wait under OPTIONS until you say which car it is.
 3. If the car does not report its odometer, the glovebox asks for the number on the dash once and counts from there. Clearing codes with another tool resets that count, so it asks again.
 
-A dongle reaches only vehicles its owner has or shares. Trips, codes and recordings are in the daily database snapshots but not in the JSON backup.
+A dongle reaches only vehicles its owner has or shares. On a shared vehicle its owner needs the METER permission, and that permission then covers everything a dongle reports: the odometer, and also trouble codes, readiness and recordings, which alert the vehicle's owner. Give METER only to people whose dongle you would trust in that car. Trips, codes and recordings are in the daily database snapshots but not in the JSON backup.
 
 Try it without hardware:
 
@@ -162,6 +162,8 @@ found before anything is saved.
 - Dates can be `2021-03-14`, `3/14/2021`, `14.3.2021` or `Mar 14, 2021`. `3/4/2021` is read month first unless some
   row in the file can only be day first (`25/12/2020`), in which case the whole file is read day first; the preview
   says so.
+- Numbers can be `1,234.50` or, in a file split by semicolons, `1.234,50`. The preview shows the first rows as
+  they were read; check the odometer and cost there before importing.
 - A row with **gallons** or **liters** (volume, fuel) and no description becomes a fill-up.
 - When a row's description is the name of a job on the schedule (or several joined with `+`), the record counts
   toward that job, so the schedule knows when it was last done.
@@ -177,7 +179,8 @@ Up to 5,000 rows per file.
 Once it has been opened with a connection, GarageBoy opens without one (a garage, a gas pump with one bar). You see
 your garage as it was last loaded, with a notice saying so. A **meter reading, service record or fill-up** entered
 with no signal is kept on the device and sent when the server can be reached again; WAITING TO SEND lists them, and
-an entry the server refuses stays there with the reason until you discard it. Everything else (editing, deleting,
+an entry the server refuses stays there with the reason until you discard it. Each entry is saved once, even if
+the answer to the first try was lost or two tabs send the same list. Everything else (editing, deleting,
 attaching photos, sharing) needs a connection and says so.
 
 This uses a service worker, which browsers only allow over HTTPS or on `localhost`. On a plain `http://` address
@@ -349,7 +352,7 @@ If you use the directory with a token that can only view users, its hourly read 
 Give GarageBoy an authentik API token and it reads the list of people from authentik itself, once an hour:
 
 - **Share with a tap.** EDIT / SHARE lists everyone who is allowed to sign in, including people who have never opened GarageBoy. Pick one and the vehicle is waiting for them at first sign-in.
-- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token, dongle keys and calendar address at the next read. Without the directory a session lasts until it expires (`SESSION_DAYS`).
+- **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token, dongle keys and calendar address at the next read. If the directory ever lists nobody at all in the allowed group (the group was renamed, or the list came back without its group data), nothing is revoked and the log says so. Without the directory a session lasts until it expires (`SESSION_DAYS`).
 
 Setup:
 
@@ -404,7 +407,7 @@ Releases cut themselves. Change `"version"` in `package.json`, merge to `main`, 
 The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list, or enters their email address.
 
 - If they have signed in before, they get the vehicle immediately. Otherwise it is waiting for them at first sign-in.
-- Matching is by the email address your identity provider reports, so the provider is trusted to get that right.
+- A person picked from the directory list is matched by their account, not just their address: another account in the directory cannot take the invite by reporting the same email. (This relies on authentik's default subject mode, where the token subject is the directory's user id; with another subject mode the address decides.) A typed email address is matched by the address your identity provider reports, so the provider is trusted to get that right: if people may change their own email there (authentik: "Allow users to change email", off by default), anyone can claim an invite typed for someone else's address.
 - Everyone a vehicle is shared with can see all of it. What they can change is set per person with six switches:
 
   | Switch | Lets them |
@@ -445,14 +448,15 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 | `BACKUP_KEEP`        | `14`    | Daily database snapshots to keep in `DATA_DIR/backups`. `0` turns them off |
 | `NTFY_URL`           |         | Your ntfy server. Setting it turns push reminders on           |
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
+| `NTFY_TOPIC_PREFIX`  |         | If set, a person's topic has to start with this                |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
 
 ## Before you put real data in it
 
-1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
+1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure` and tells browsers to use HTTPS only). `compose.yaml` publishes the port on `127.0.0.1` only, so the proxy on the same machine is the one way in; if your proxy is on another machine, change that line and firewall the port.
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.3.0` (and `1.3`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.3.1` (and `1.3`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose. Only move forward: `latest` can be ahead of the newest numbered release, and GarageBoy refuses to start on a database that a newer version has already upgraded (it names the snapshot to restore if you really want to go back).
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 
@@ -460,6 +464,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 
 - **Automatic.** Once a day GarageBoy writes a complete copy of the database to `DATA_DIR/backups/garageboy-YYYY-MM-DD.db` and keeps the newest 14 (`BACKUP_KEEP`; `0` turns it off). It also writes `garageboy-before-vN.db` before it upgrades an existing database to a new schema version.
 - **Attached files** are ordinary files in `DATA_DIR/files`. They are not inside the snapshots, so back up the whole volume.
+- **Restore only from `backups/*.db`.** Those snapshots are complete at one moment. A copy of the live `garageboy.db` taken while GarageBoy runs can silently miss recent entries, because they may still be in `garageboy.db-wal`.
 - **Restore a snapshot.** Stop the container, then inside the volume replace `garageboy.db` with the snapshot and delete `garageboy.db-wal` and `garageboy.db-shm` if they exist. Start the container.
 
   ```sh
