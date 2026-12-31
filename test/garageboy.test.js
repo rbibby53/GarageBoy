@@ -1974,8 +1974,10 @@ test('invites: one picked from the directory is for that account; a share-only m
   // another directory account reporting Sam's address does not get Sam's invite
   const mallory = await signIn(claims('u-3', 'Mallory', { email: 'sam@example.com', email_verified: false }));
   assert.equal((await mallory.call('GET', '/api/state')).body.vehicles.length, 0);
-  // a typed address still goes by the address
-  assert.deepEqual((await bibby.call('POST', `/api/vehicles/${car.id}/share`, { email: 'typed@example.com', perms: ['meter'] })).body, { status: 'invited' });
+  // with the directory connected an address cannot be typed, not even the address of someone on the list
+  assert.equal((await bibby.call('POST', `/api/vehicles/${car.id}/share`, { email: 'typed@example.com', perms: ['meter'] })).status, 400);
+  assert.equal((await bibby.call('POST', `/api/vehicles/${car.id}/share`, { email: 'sam@example.com' })).status, 400);
+  assert.deepEqual((await bibby.call('GET', '/api/state')).body.vehicles[0].invites_by_email, []);
 
   // someone holding only SHARE: may not strip or withdraw an invite that carries what they lack
   const helper = await signIn(claims('u-4', 'Helper'));
@@ -2044,4 +2046,55 @@ test('import: a semicolon sheet with decimal commas is read as written, and the 
   const us = ['Date,Odometer,Service,Cost', '3/14/2019,"120,500",Oil,"1,204.10"'].join('\n');
   const c = (await call('POST', url, { csv: us })).body;
   assert.deepEqual([c.sample[0].odometer, c.sample[0].cost_cents], [120500, 120410]);
+});
+
+test('invites typed before the directory was connected are tied to the one person who has that address', async (t) => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gb-invites-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const idp = mockIdp();
+  idp.base = await listen(idp.server);
+  const probe = http.createServer();
+  const appBase = await listen(probe);
+  await new Promise((r) => probe.close(r));
+  const start = async (env = {}) => {
+    const server = createApp(path.join(dir, 'garageboy.db'), { quiet: true, backupKeep: 0, ...configFromEnv({
+      BASE_URL: appBase, OIDC_ISSUER: idp.base + '/application/o/garageboy/', OIDC_CLIENT_ID: 'gb', OIDC_CLIENT_SECRET: 'shh', ...env }) });
+    await new Promise((r) => server.listen(Number(new URL(appBase).port), '127.0.0.1', r));
+    return server;
+  };
+  const signIn = async (person) => {
+    const u = client(appBase);
+    idp.person = person;
+    const a = await u.call('GET', '/auth/login');
+    const b = await u.call('GET', a.location);
+    await u.call('GET', b.location);
+    return u;
+  };
+  const claims = (uid, name, extra = {}) => ({ sub: uid, name, email: `${name.toLowerCase()}@example.com`, ...extra });
+  t.after(() => idp.server.close());
+
+  // no directory: an address is typed
+  let server = await start();
+  let bibby = await signIn(claims('u-1', 'Bibby'));
+  const { body: car } = await bibby.call('POST', '/api/vehicles', { name: 'RAV4', odometer: 5 });
+  for (const email of ['sam@example.com', 'nobody@example.com']) assert.deepEqual((await bibby.call('POST', `/api/vehicles/${car.id}/share`, { email })).body, { status: 'invited' });
+  assert.deepEqual((await bibby.call('GET', '/api/state')).body.vehicles[0].invites_by_email, ['nobody@example.com', 'sam@example.com']);
+  await new Promise((r) => server.close(r));
+
+  // the directory is connected
+  const p = (uid, name) => ({ uid, username: name.toLowerCase(), name, email: `${name.toLowerCase()}@example.com` });
+  idp.people = [p('u-1', 'Bibby'), p('u-2', 'Sam'), p('u-3', 'Mallory')];
+  server = await start({ AUTHENTIK_TOKEN: 'dir-token' });
+  t.after(() => server.close());
+  await server.directory.sync();
+  bibby = await signIn(claims('u-1', 'Bibby'));
+  assert.deepEqual((await bibby.call('GET', '/api/state')).body.vehicles[0].invites_by_email, ['nobody@example.com']);
+  const mallory = await signIn(claims('u-3', 'Mallory', { email: 'sam@example.com' }));
+  assert.equal((await mallory.call('GET', '/api/state')).body.vehicles.length, 0);
+  const sam = await signIn(claims('u-2', 'Sam'));
+  assert.equal((await sam.call('GET', '/api/state')).body.vehicles.length, 1);
+  // the leftover can still be withdrawn
+  assert.equal((await bibby.call('POST', `/api/vehicles/${car.id}/unshare`, { email: 'nobody@example.com' })).status, 200);
+  assert.deepEqual((await bibby.call('GET', '/api/state')).body.vehicles[0].invites, []);
 });
