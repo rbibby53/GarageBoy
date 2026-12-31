@@ -91,11 +91,16 @@ What it brings in:
 - **Recordings**: second-by-second readings from two minutes before to one minute after a new code, overheating or a voltage drop, as CSV.
 - **Trips** (off until the vehicle's owner turns them on under GLOVEBOX > TRIPS): time, distance, idling, top speed and estimated fuel. Never location. Everyone the vehicle is shared with can see them. While trips are off, speeds are left out of recordings too.
 
+What you can ask of it, under GLOVEBOX:
+
+- **READ THE CAR NOW**: start the engine at home and leave the car standing. The dongle checks in over home Wi-Fi and sends fresh readings. It cannot be reached while the car is parked and off, because then both it and the car's computers sleep; the request waits up to 7 days, and any drive answers it too.
+- **CLEAR CODES** (owner only): turns the check engine light off. Ask, start the engine at home, and when the page says so turn the engine off and the ignition back on. The codes are saved first and stay under PAST CODES. It fixes nothing, and it restarts the emissions self-tests, so do not do it shortly before a test. An unused request is dropped after an hour. CANCEL works until the engine is off; after that the dongle no longer hears it.
+
 Setup:
 
-1. **OPTIONS > OBD DONGLES > ADD DONGLE** and copy the key into the dongle. The key can post reports and nothing else.
+1. **OPTIONS > OBD DONGLES > ADD DONGLE** and copy the key into the dongle. The key can post reports, fetch what you asked of the dongle, and nothing else.
 2. Put the VIN on the vehicle. Reports from an unknown VIN wait under OPTIONS until you say which car it is.
-3. If the car does not report its odometer, the glovebox asks for the number on the dash once and counts from there. Clearing codes resets that count, so it asks again.
+3. If the car does not report its odometer, the glovebox asks for the number on the dash once and counts from there. Clearing codes with another tool resets that count, so it asks again.
 
 A dongle reaches only vehicles its owner has or shares. Trips, codes and recordings are in the daily database snapshots but not in the JSON backup.
 
@@ -105,7 +110,7 @@ Try it without hardware:
 node dev/sim-dongle.js --token gbd_... --trips 3 --odometer 58300 --fault misfire
 ```
 
-Add `--rav4 --low-tire` for the Toyota readings. The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
+Add `--rav4 --low-tire` for the Toyota readings, or `--obey` to have it carry out what you asked for in the glovebox. The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
 
 ### Home Assistant and other dashboards
 
@@ -474,7 +479,7 @@ serve it over HTTPS (session cookies are marked `Secure` when `BASE_URL` is http
 runs as a non-root user with a read-only filesystem.
 
 Three kinds of key work without a session, each for one thing only and each stored as a hash: a dashboard token
-(reads `/api/summary`), a dongle token (posts OBD reports) and a calendar address (reads the `.ics` feed).
+(reads `/api/summary`), a dongle token (posts OBD reports and fetches requests for the dongle) and a calendar address (reads the `.ics` feed).
 
 ## Development
 

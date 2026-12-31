@@ -184,11 +184,18 @@ void Drive::end_recording() {
 
 void Drive::finish() { end_recording(); }
 
-std::vector<Record> Drive::summary() const {
-  if (vin_.empty() || duration_ < 1) return {};
-  std::string c = head("check", check_id_, vin_, last_answer_at_);
+std::vector<Record> Drive::snapshot() {
+  slow_poll();
+  if (vin_.empty()) return {};
+  const std::string id = env_.new_id();
+  // Without the resting voltage: the check at the end of the drive has it, and twice would count as two mornings.
+  return {{'c', id, check(id, NAN)}};
+}
+
+std::string Drive::check(const std::string& id, float rest_volts) const {
+  std::string c = head("check", id, vin_, last_answer_at_);
   c += ",\"odometer_km\":" + num(odometer_km_) + ",\"since_clear_km\":" + num(since_clear_km_, 0);
-  c += ",\"battery_rest_v\":" + num(rest_volts_, 2) + ",\"battery_run_v\":" + num(run_volts_, 2) + ",\"readiness\":";
+  c += ",\"battery_rest_v\":" + num(rest_volts, 2) + ",\"battery_run_v\":" + num(run_volts_, 2) + ",\"readiness\":";
   if (readiness_) {
     c += std::string("{\"mil\":") + (readiness_->mil ? "true" : "false") + ",\"monitors\":{";
     bool first = true;
@@ -229,16 +236,51 @@ std::vector<Record> Drive::summary() const {
     extra("misfires", "[" + a + "]");
   }
   if (!x.empty()) c += ",\"extra\":{" + x + "}";
-  c += "}";
+  return c + "}";
+}
 
+std::vector<Record> Drive::summary() const {
+  if (vin_.empty() || duration_ < 1) return {};
   std::string t = head("trip", trip_id_, vin_, last_answer_at_);
   t += ",\"duration_s\":" + num(duration_, 0) + ",\"distance_km\":" + num(distance_, 2) + ",\"idle_s\":" + num(std::min(idle_, duration_), 0);
   t += ",\"max_kmh\":" + num(max_speed_, 0) + ",\"fuel_l\":" + (has_maf_ && !diesel_ ? num(fuel_, 2) : "null") + ",\"coolant_max_c\":" + num(coolant_max_, 0);
   if (!std::isnan(gearbox_max_)) t += ",\"gearbox_max_c\":" + num(gearbox_max_, 0);
   if (!std::isnan(oil_max_)) t += ",\"oil_max_c\":" + num(oil_max_, 0);
   t += "}";
-  std::vector<Record> out{{'c', check_id_, std::move(c)}};
+  std::vector<Record> out{{'c', check_id_, check(check_id_, rest_volts_)}};
   if (distance_ >= 0.1f) out.push_back({'t', trip_id_, std::move(t)});  // warming up in the drive is not a trip
+  return out;
+}
+
+std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::string& vin, const std::string& command, const std::function<void(uint32_t)>& wait_ms) {
+  bool codes = false;
+  auto look = [&](std::vector<Record>& out, float* since) {
+    Env quiet = env;
+    quiet.emit = [](Record) {};
+    Drive d(obd, quiet, NAN, vin);
+    if (!d.tick(1, NAN) || d.vin() != vin || !d.codes_known() || d.rpm() != 0 || d.speed() != 0) return false;
+    codes = d.has_codes();
+    if (since) *since = d.since_clear_km();
+    for (auto& r : d.summary()) out.push_back(std::move(r));
+    return true;
+  };
+  std::vector<Record> out;
+  if (!look(out, nullptr)) return {};
+  const bool had = codes;
+  const Cleared done = obd.clear_codes();
+  if (done == Cleared::kNotNow) return {};
+  float since = NAN;
+  std::vector<Record> after;
+  for (int i = 0; i < 3 && after.empty(); i++) {  // some control units restart after this
+    wait_ms(2000);
+    look(after, &since);
+  }
+  // Some clear without answering in time.
+  const bool gone = done == Cleared::kYes || (had && !after.empty() && !codes);
+  const std::string id = env.new_id();
+  out.push_back({'r', id, head("result", id, vin, env.unix_time()) + ",\"command\":\"" + command + "\",\"result\":\"" +
+                              (gone ? "cleared" : "refused") + "\",\"since_clear_km\":" + num(since, 0) + "}"});
+  for (auto& r : after) out.push_back(std::move(r));
   return out;
 }
 

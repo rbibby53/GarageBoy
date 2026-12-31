@@ -28,7 +28,7 @@ class SimBus : public gb::CanBus {
   bool noise = false;   // other traffic on the bus
   std::vector<SimEcu> ecus;
   std::vector<gb::Frame> sent;
-  std::function<void()> on_request;
+  std::function<void()> on_request, on_clear;
   uint32_t now = 1000;
 
   uint32_t now_ms() override { return now; }
@@ -53,6 +53,8 @@ class SimBus : public gb::CanBus {
         continue;
       }
       for (int i = 0; i < e.pending_first; i++) push(e, {0x03, 0x7F, req[0], 0x78}, 20);
+      if (req[0] == 4 && &e == &ecus[0] && on_clear) on_clear();
+      if (e.mute) continue;
       reply(e, it->second, e.pending_first ? 400 : 10);
     }
     return true;
@@ -122,6 +124,8 @@ struct SimCar {
   double speed = 0, coolant = 20, rpm = 0;
   std::vector<gb::Bytes> stored, pending;  // {hi, lo}
   std::vector<gb::Bytes> gearbox_stored;
+  bool refuses_clearing = false;
+  int cleared = 0;
 
   explicit SimCar(SimBus& b, bool ext = false) : bus(b) {
     b.ext = ext;
@@ -129,6 +133,7 @@ struct SimCar {
     b.ecus[0].reply_id = ext ? 0x18DAF110 : 0x7E8;
     b.ecus[1].reply_id = ext ? 0x18DAF118 : 0x7E9;
     b.on_request = [this] { refresh(); };
+    b.on_clear = [this] { cleared++; stored.clear(); pending.clear(); gearbox_stored.clear(); since_clear_km = 0; };
     refresh();
   }
 
@@ -229,6 +234,8 @@ struct SimCar {
       for (const auto& c : list) m.insert(m.end(), c.begin(), c.end());
       return m;
     };
+    a.erase({4});
+    if (!refuses_clearing) a[{4}] = {0x44};
     a[{3}] = codes(0x43, stored);
     a[{7}] = codes(0x47, pending);
     bus.ecus[1].answers[{3}] = codes(0x43, gearbox_stored);

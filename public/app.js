@@ -1396,7 +1396,7 @@
     },
   };
 
-  const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, render: () => render() });
+  const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load, render: () => render() });
   const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
   const M = window.GBMore({ h, api, act, go, S, vehicle, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, render: () => render() });
   const F = window.GBFun({ h, api, act, go, S, vehicle, unitOf, mi, head, snd, toast, remark, G, LS, addDays, levelTitle, sceneOpts: () => sceneOpts() });

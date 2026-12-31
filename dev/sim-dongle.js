@@ -10,6 +10,7 @@
 //     --low-tire           with --rav4, one tire is losing air
 //     --no-odometer        the car does not answer PID A6 (distance since codes cleared only)
 //     --no-clock           the dongle lost its clock
+//     --obey               then do what was asked on the website: read again, clear the codes
 //     --lost-ack           the first answer from the server gets lost, so everything is sent twice
 //
 // SimCar answers requests with the raw bytes a real car would (SAE J1979 over CAN, after
@@ -36,6 +37,7 @@ class SimCar {
     this.incomplete = 0b00000100; // EVAP still running, as is common
   }
 
+  ignition() { this.running = true; this.speed = 0; this.rpm = 0; } // on, engine off
   start() { this.running = true; this.volts = 14.2; }
   stop() { this.running = false; this.speed = 0; this.rpm = 0; this.volts = this.restVolts; }
 
@@ -120,6 +122,7 @@ class SimCar {
     }
     if (mode === 0x03) return [0x43, this.stored.length, ...this.stored.flatMap(dtc)];
     if (mode === 0x07) return [0x47, this.pending.length, ...this.pending.flatMap(dtc)];
+    if (mode === 0x04) { if (this.rpm) return [0x7f, 0x04, 0x22]; this.clearCodes(); return [0x44]; } // not with the engine running
     if (mode === 0x09 && pid === 0x02) return [0x49, 0x02, 0x01, ...Buffer.from(this.vin, 'ascii')];
     return null;
   }
@@ -168,6 +171,7 @@ class SimDongle {
   constructor({ car, url = '', token = '', fetch: doFetch = fetch, now = Date.now(), clock = true }) {
     Object.assign(this, { car, url, token, fetch: doFetch, now, clock });
     this.queue = [];
+    this.commands = [];
     this.pids = null;
   }
 
@@ -243,16 +247,28 @@ class SimDongle {
       run = s.volts;
     });
 
+    this.endRecording();
+    const tank = this.check(rest, run);
+    this.add('trip', {
+      duration_s: trip.duration, distance_km: Math.round(trip.distance * 100) / 100, idle_s: trip.idle, max_kmh: trip.max,
+      fuel_l: this.pids.has(0x10) ? Math.round(trip.fuel * 100) / 100 : null, coolant_max_c: trip.coolant,
+      ...(tank ? { gearbox_max_c: trip.gearbox, oil_max_c: trip.oil } : {}),
+    });
+    car.stop();
+  }
+
+  /** Reads the state of the car into a record. */
+  check(rest, run) {
+    const { car } = this;
     const odo = this.read(0xa6), since = this.read(0x31), ready = this.read(0x01);
     const own = (id) => car.request(0x21, id)?.slice(2);
     const km = own(0x28), tank = own(0x29), tires = own(0x30), misses = own(0x45);
     const freeze = this.readFreeze();
     const stored = this.readCodes(0x03), pending = this.readCodes(0x07).filter((c) => !stored.includes(c));
-    this.endRecording();
     this.add('check', {
       odometer_km: odo ? Buffer.from(odo).readUInt32BE(0) / 10 : km ? km[0] * 65536 + km[1] * 256 + km[2] : null,
       since_clear_km: since ? since[0] * 256 + since[1] : null,
-      battery_rest_v: r1(rest), battery_run_v: run == null ? null : r1(run),
+      battery_rest_v: rest == null ? null : r1(rest), battery_run_v: run == null ? null : r1(run),
       readiness: ready ? decodeReadiness(ready) : null,
       codes: [
         ...stored.map((code) => ({ code, state: 'stored', freeze: freeze?.code === code ? freeze.values : null })),
@@ -260,11 +276,21 @@ class SimDongle {
       ],
       ...(tank ? { extra: { tank_l: tank[0] / 2, tires_bar: tires.slice(0, 4).map((b) => Math.round((b / 58 - 0.5) * 100) / 100), misfires: misses.slice(3, 7) } } : {}),
     });
-    this.add('trip', {
-      duration_s: trip.duration, distance_km: Math.round(trip.distance * 100) / 100, idle_s: trip.idle, max_kmh: trip.max,
-      fuel_l: this.pids.has(0x10) ? Math.round(trip.fuel * 100) / 100 : null, coolant_max_c: trip.coolant,
-      ...(tank ? { gearbox_max_c: trip.gearbox, oil_max_c: trip.oil } : {}),
-    });
+    return tank;
+  }
+
+  /** Does what the last answer asked for, parked, with the ignition on and the engine off. */
+  obey() {
+    const { car } = this;
+    car.ignition();
+    for (const c of this.commands) {
+      this.check(null, null); // for a clear: nothing is lost with the codes
+      if (c.do !== 'clear') continue;
+      const cleared = car.request(0x04)?.[0] === 0x44, since = this.read(0x31);
+      this.add('result', { command: c.id, result: cleared ? 'cleared' : 'refused', since_clear_km: since ? since[0] * 256 + since[1] : null });
+      this.check(null, null);
+    }
+    this.commands = [];
     car.stop();
   }
 
@@ -303,22 +329,23 @@ class SimDongle {
    */
   async upload({ loseAnswer = false } = {}) {
     const results = [];
-    while (this.queue.length) {
+    do {
       const batch = this.queue.slice(0, BATCH);
       const res = await this.fetch(`${this.url}/api/obd/report`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` },
-        body: JSON.stringify({ v: 1, fw: 'sim-1', records: batch }),
+        body: JSON.stringify({ v: 1, fw: 'sim-1', vin: this.vin, records: batch }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(`server answered ${res.status}: ${body.error || ''}`);
       if (loseAnswer) throw new Error('the answer got lost');
+      this.commands = body.commands;
       const done = new Set(body.results.map((r) => r.id));
       const left = this.queue.filter((r) => !done.has(r.id));
-      if (left.length === this.queue.length) throw new Error('the server did not answer for any record');
+      if (batch.length && left.length === this.queue.length) throw new Error('the server did not answer for any record');
       this.queue = left;
       results.push(...body.results);
-    }
+    } while (this.queue.length);
     return results;
   }
 }
@@ -345,7 +372,7 @@ if (require.main === module) {
     options: {
       url: { type: 'string', default: 'http://localhost:7284' }, token: { type: 'string' }, vin: { type: 'string' },
       trips: { type: 'string', default: '3' }, odometer: { type: 'string', default: '58300' }, fault: { type: 'string' },
-      'weak-battery': { type: 'boolean' }, 'no-odometer': { type: 'boolean' }, rav4: { type: 'boolean' }, 'low-tire': { type: 'boolean' }, 'no-clock': { type: 'boolean' }, 'lost-ack': { type: 'boolean' },
+      'weak-battery': { type: 'boolean' }, 'no-odometer': { type: 'boolean' }, rav4: { type: 'boolean' }, 'low-tire': { type: 'boolean' }, 'no-clock': { type: 'boolean' }, 'lost-ack': { type: 'boolean' }, obey: { type: 'boolean' },
     },
   });
   (async () => {
@@ -363,6 +390,13 @@ if (require.main === module) {
     }
     console.log(`${n} drive${n === 1 ? '' : 's'} in ${car.vin}, ${dongle.queue.length} records waiting, dash reads ${Math.floor(car.odometerKm / KM_PER_MI)} mi`);
     if (o['lost-ack']) await dongle.upload({ loseAnswer: true }).catch((e) => console.log(`first try: ${e.message}, ${dongle.queue.length} records kept`));
-    for (const r of await dongle.upload()) console.log(`${r.id.slice(0, 8)}  ${r.status}${r.error ? `: ${r.error}` : ''}`);
+    const send = async () => { for (const r of await dongle.upload()) console.log(`${r.id.slice(0, 8)}  ${r.status}${r.error ? `: ${r.error}` : ''}`); };
+    await send();
+    if (o.obey) {
+      console.log(`asked to: ${dongle.commands.map((c) => c.do).join(', ') || 'nothing'}`);
+      dongle.now = Date.now();
+      dongle.obey();
+      await send();
+    }
   })().catch((e) => { console.error(e.message); process.exitCode = 1; });
 }

@@ -657,11 +657,11 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
   // wind the schema back one version; opening it again snapshots first, then upgrades
   const raw = new DatabaseSync(dbFile);
   raw.exec('DROP TABLE directory_users; ALTER TABLE users DROP COLUMN avatar; ALTER TABLE users DROP COLUMN dir_uid; ALTER TABLE sessions DROP COLUMN sid; ALTER TABLE odometer_readings DROP COLUMN source; ALTER TABLE vehicle_members DROP COLUMN perms; ALTER TABLE vehicle_invites DROP COLUMN perms; ALTER TABLE users DROP COLUMN admin; DROP TABLE admin_log; ' +
-    ['devices', 'seen', 'pending', 'state', 'codes', 'trips', 'events'].map((x) => `DROP TABLE obd_${x};`).join(' ') + ' PRAGMA user_version = 4;');
+    ['devices', 'seen', 'pending', 'state', 'codes', 'trips', 'events', 'requests'].map((x) => `DROP TABLE obd_${x};`).join(' ') + ' PRAGMA user_version = 4;');
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v11.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v12.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -1089,6 +1089,66 @@ test('OBD without an odometer PID: counts from a starting point until codes are 
   v = await veh();
   assert.equal(v.obd.needs_start, true);
   assert.equal(v.odometer, frozen);
+});
+
+test('OBD requests: read now and clear codes, fetched by the dongle', async (t) => {
+  const { dongle, car, veh, call, id, post, check } = await obdRig(t, { car: { hasOdometer: false } });
+  const url = `/api/vehicles/${id}/obd/requests`;
+  assert.equal((await call('POST', url, { do: 'read' })).status, 400); // no dongle has been in this car
+  dongle.drive(commute(20), FAULTS.misfire);
+  await dongle.upload();
+  await call('POST', `/api/vehicles/${id}/obd/start`, { miles: Math.floor(car.odometerKm / MI) });
+  assert.equal((await call('POST', url, { do: 'explode' })).status, 400);
+  assert.equal((await call('POST', url, { do: 'read' })).status, 200);
+  assert.equal((await call('POST', url, { do: 'read' })).status, 400); // once is enough
+  assert.equal((await veh()).obd.requests.read.status, 'waiting');
+
+  // a dongle that does not say which car it is in is told nothing, and a drive from before is no answer
+  const old = await post([check({ at: new Date(Date.now() - 3600e3).toISOString() })]);
+  assert.deepEqual(old.body.commands, []);
+  assert.equal((await veh()).obd.requests.read.status, 'waiting');
+  await dongle.upload();
+  assert.deepEqual(dongle.commands.map((c) => c.do), ['read']);
+  assert.equal((await veh()).obd.requests.read.status, 'taken');
+  dongle.now = Date.now();
+  dongle.obey();
+  await dongle.upload();
+  assert.deepEqual(dongle.commands, []);
+  let v = await veh();
+  assert.equal(v.obd.requests.read.status, 'done');
+  assert.equal(v.obd.codes.length, 1);
+
+  // clearing: cancelled, then for real
+  await call('POST', url, { do: 'clear' });
+  assert.equal((await call('DELETE', `${url}/clear`)).status, 200);
+  assert.equal((await call('DELETE', `${url}/clear`)).status, 404);
+  await dongle.upload();
+  assert.deepEqual(dongle.commands, []);
+  await call('POST', url, { do: 'clear' });
+  await dongle.upload();
+  dongle.obey();
+  assert.deepEqual(dongle.queue.map((r) => r.kind), ['check', 'result', 'check']);
+  assert.deepEqual((await dongle.upload()).map((r) => r.status), ['ok', 'ok', 'ok']);
+  v = await veh();
+  assert.equal(v.obd.requests.clear.status, 'cleared');
+  assert.equal(v.obd.codes.length, 0);
+  assert.equal(v.obd.cleared[0].code, 'P0301');
+  assert.ok(v.obd.cleared[0].freeze.rpm > 700);
+  assert.equal(v.obd.emissions.status, 'not_ready');
+  assert.equal((await call('POST', url, { do: 'clear' })).status, 400); // nothing left
+
+  // the car's distance counter started over, the meter did not
+  assert.equal(v.obd.needs_start, false);
+  dongle.drive(commute(30));
+  dongle.queue.forEach((r) => { r.at = new Date().toISOString(); });
+  await dongle.upload();
+  v = await veh();
+  assert.ok(Math.abs(v.odometer - car.odometerKm / MI) <= 2, `${v.odometer} vs ${car.odometerKm / MI}`);
+  assert.equal(v.obd.held, null);
+
+  for (const x of [{ command: '999', result: 'cleared' }, { command: '1', result: 'cleared' }, { command: 'x', result: 'refused' }, { result: 'cleared' }]) {
+    assert.equal((await post([check({ kind: 'result', ...x })])).body.results[0].status, 'rejected');
+  }
 });
 
 test('OBD wrong readings are held for a person to judge', async (t) => {

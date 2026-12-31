@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <set>
 
 #include "board.h"
 #include "can.h"
@@ -60,11 +62,85 @@ static std::string random_id() {
   return s;
 }
 
+// ---- what the owner asks for on the website -------------------------------------
+// GarageBoy cannot call the dongle, so the dongle asks: while the car stands with its engine running and
+// home Wi-Fi is in reach, and after every drive.
+
+static std::mutex orders_lock;                 // for the three below
+static std::string in_car;                     // VIN of the car it was last in
+static std::string clear_order;                // id of a request to clear the codes
+static std::string read_order;                 // same for a fresh reading
+
+static void take_orders(const std::vector<gb::Command>& commands) {
+  std::lock_guard<std::mutex> l(orders_lock);
+  clear_order.clear();  // no longer in the answer: cancelled, or done
+  read_order.clear();
+  for (const auto& c : commands) {
+    if (c.what == "clear") clear_order = c.id;
+    if (c.what == "read") read_order = c.id;
+  }
+}
+static std::string order(const std::string& which) {
+  std::lock_guard<std::mutex> l(orders_lock);
+  return which;
+}
+static void forget(std::string& which) {
+  std::lock_guard<std::mutex> l(orders_lock);
+  which.clear();
+}
+
+// Talks to GarageBoy during a drive, in a task of its own so the car is still read every second.
+class HomeLink {
+ public:
+  void start() {
+    run_ = true;
+    done_ = false;
+    if (settings.ssid.empty() || settings.url.empty() || settings.key.empty() || xTaskCreate(task, "home", 10240, this, 1, nullptr) != pdPASS) done_ = true;
+  }
+  void standing(bool yes) { standing_ = yes; }
+  // The Wi-Fi is free for others once this returns.
+  void stop() {
+    run_ = false;
+    standing_ = false;
+    while (!done_) wait_ms(100);
+  }
+
+ private:
+  static void task(void* self) {
+    esp_task_wdt_add(nullptr);
+    static_cast<HomeLink*>(self)->loop();
+    esp_task_wdt_delete(nullptr);
+    static_cast<HomeLink*>(self)->done_ = true;
+    vTaskDelete(nullptr);
+  }
+  void pause(int s) { for (int i = 0; i < s * 10 && standing_; i++) wait_ms(100); }
+  void loop() {
+    while (run_) {
+      if (!standing_) { wait_ms(500); continue; }
+      pause(5);  // not at every stop sign
+      if (!standing_) continue;
+      if (!net::join(settings, 20000, &standing_)) { pause(60); continue; }
+      while (standing_) {
+        std::vector<gb::Command> commands;
+        const char* problem = net::upload(settings, *store, order(in_car), commands);
+        if (problem) ESP_LOGW(TAG, "not uploaded: %s", problem);
+        else take_orders(commands);
+        pause(problem ? 30 : 5);
+      }
+      net::leave();
+    }
+  }
+  std::atomic<bool> run_{false}, standing_{false}, done_{true};
+};
+static HomeLink home;
+
 static const char* send_home(uint32_t timeout_ms) {
   if (settings.ssid.empty() || settings.url.empty() || settings.key.empty()) return "set ssid, pass, url and key first";
   const char* problem = "home Wi-Fi not found";
   if (net::join(settings, timeout_ms)) {
-    problem = net::upload(settings, *store);
+    std::vector<gb::Command> commands;
+    problem = net::upload(settings, *store, order(in_car), commands);
+    if (!problem) take_orders(commands);
     net::leave();
   }
   if (problem) ESP_LOGW(TAG, "not uploaded: %s (%u waiting)", problem, static_cast<unsigned>(store->count()));
@@ -72,16 +148,25 @@ static const char* send_home(uint32_t timeout_ms) {
   return problem;
 }
 
-// Returns whether there was a drive worth the name.
-static bool drive(gb::ObdClient& car) {
+static gb::Env drive_env() {
   gb::Env env;
   env.unix_time = net::now;
   env.new_id = random_id;
   env.emit = [](gb::Record r) { if (!store->put(r)) ESP_LOGE(TAG, "could not save a recording"); };
-  gb::Drive d(car, env, rest.value(), settings.vin);
+  return env;
+}
+
+// Returns whether there was a drive worth the name.
+static bool drive(gb::ObdClient& car) {
+  gb::Drive d(car, drive_env(), rest.value(), settings.vin);
   gb::EndWatch end(rules());
   driving = true;
   ESP_LOGI(TAG, "drive started, VIN %s", d.vin().empty() ? "not reported (set vin)" : "read");
+  { std::lock_guard<std::mutex> l(orders_lock); in_car = d.vin(); }
+  forget(clear_order);
+  forget(read_order);
+  std::set<std::string> answered_orders;
+  home.start();
   double last = seconds(), saved = last;
   for (bool over = false; !over;) {
     const double left = last + 1 - seconds();
@@ -91,12 +176,21 @@ static bool drive(gb::ObdClient& car) {
     last = t;
     const bool answered = d.tick(dt, v);
     over = end.over(answered, d.rpm(), d.speed(), v, dt);
+    home.standing(answered && d.speed() == 0);
+    if (d.speed() > 0) forget(clear_order);  // driving off calls it off; asked again when standing at home
+    if (const std::string id = order(read_order); !id.empty() && answered && answered_orders.insert(id).second) {
+      for (const auto& r : d.snapshot()) if (!store->put(r)) ESP_LOGE(TAG, "could not save a reading");
+    }
+    // The engine is off, the ignition is not, and there are codes to clear: the drive ends here.
+    if (d.ran() && answered && d.rpm() == 0 && d.speed() == 0 && !order(clear_order).empty()) over = true;
     if (t - saved >= 10 && (d.ran() || !settings.sense)) {  // power can go at any moment
       saved = t;
       if (!store->checkpoint(d.summary())) ESP_LOGW(TAG, "could not save the drive so far");
     }
   }
+  home.stop();
   d.finish();
+  { std::lock_guard<std::mutex> l(orders_lock); in_car = d.vin(); }
   // On the bench a car with only the ignition on is worth a report; in use it is not a drive.
   const bool counts = d.ran() || !settings.sense;
   if (counts) {
@@ -107,6 +201,31 @@ static bool drive(gb::ObdClient& car) {
   driving = false;
   ESP_LOGI(TAG, "drive over after %.0f s, %u records waiting", d.seconds(), static_cast<unsigned>(store->count()));
   return counts;
+}
+
+// Waits up to three minutes for the ignition to be on with the engine off, then clears the codes.
+static void clear_if_asked() {
+  const std::string id = order(clear_order), vin = order(in_car);
+  if (id.empty() || vin.empty()) return;
+  ESP_LOGI(TAG, "asked to clear the codes: ignition on, engine off");
+  for (const double until = seconds() + 180; seconds() < until;) {
+    std::vector<gb::Record> records;
+    bool running = false;
+    {
+      TwaiBus bus;
+      gb::ObdClient car(bus);
+      if (bus.open() && car.connect()) {
+        running = car.value(0x0C) > 0 || car.value(0x0D) > 0;
+        if (!running) records = gb::clear_codes(car, drive_env(), vin, id, wait_ms);
+      }
+      bus.close();
+      board::can_awake(false);
+    }
+    for (const auto& r : records) if (!store->put(r)) ESP_LOGE(TAG, "could not save the result");
+    if (!records.empty() || running) break;  // done, or off on another drive
+    wait_ms(2000);
+  }
+  forget(clear_order);
 }
 
 static bool try_drive() {
@@ -300,7 +419,12 @@ extern "C" void app_main() {
       if (try_drive()) {
         rest.reset();
         backoff.reset();
+        clear_if_asked();
         send_home(kFindHomeMs);
+        if (!order(clear_order).empty()) {  // asked for while driving home
+          clear_if_asked();
+          send_home(30000);
+        }
         backoff.failed();  // a pause before asking again, in case the engine is still on
       } else {
         backoff.failed();

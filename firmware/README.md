@@ -59,7 +59,9 @@ The Wi-Fi password and key are stored unencrypted on the chip. Anyone who takes 
 
 ## What it does
 
-- **It only reads.** The code refuses to send any request that could change the car, clearing codes included. It listens for the bus speed before it transmits.
+- **It only reads, with one exception**: clearing trouble codes when the owner asks for it in GarageBoy. Nothing else that could change the car can be sent. It listens for the bus speed before it transmits.
+- **Does what you ask on the website.** GarageBoy cannot call the dongle, so the dongle checks in every few seconds while the car stands with its engine running and home Wi-Fi in reach, and once after every drive. A sleeping dongle cannot be reached.
+- **Clearing codes** happens only with the ignition on and the engine off, within three minutes of switching the engine off, and only after the codes have been read and saved. Driving off first calls it off.
 - **Asleep when parked** (`sense on`). It looks at the battery voltage every 10 seconds and leaves the car's bus alone until that says the engine is running, 13.2 V. If the voltage is up but the car is not running, a battery charger for instance, it asks less and less often, down to once an hour.
 - **While driving**: speed, rpm, load, throttle and airflow every second; temperatures and fuel trims every 10; odometer, codes, readiness and fuel level every minute.
 - **More from some cars**, such as tire pressures, fuel in the tank, transmission fluid temperature or the odometer, where the car answers: Toyota RAV4 2013 to 2018, Hyundai Sonata 2015 to 2017, Infiniti QX60 2014 to 2020, Buick Enclave 2010 to 2017 and the 2006 and 2007 Silverado HD diesel. See [the tables](../docs/obd-protocol.md#readings-beyond-the-standard).
@@ -80,7 +82,7 @@ Parked, ignition on:
 2. `sweep`, and keep the output. It prints everything the car offers, so more readings can be added from it.
 3. Drive a few minutes and `scan` again: tire sensors only report once the wheels have turned.
 
-Update GarageBoy before the dongle. An older GarageBoy refuses recordings with the two extra temperatures in them.
+Update GarageBoy before the dongle. An older GarageBoy refuses recordings with the two extra temperatures in them, and has no requests to fetch.
 
 ## Testing
 

@@ -85,10 +85,20 @@ bool ObdClient::is_reply(const Frame& f) const {
 }
 
 std::vector<Reply> ObdClient::ask(const Bytes& request, Unit unit) {
+  return request.empty() || !read_only(request[0]) ? std::vector<Reply>{} : exchange(request, unit);
+}
+
+Cleared ObdClient::clear_codes() {
+  if (!ecu_ || value(0x0C) != 0 || value(0x0D) != 0) return Cleared::kNotNow;  // no answer is NAN, so not 0 either
+  for (const auto& r : exchange({0x04}, {})) if (r.id == ecu_) return Cleared::kYes;
+  return Cleared::kRefused;
+}
+
+std::vector<Reply> ObdClient::exchange(const Bytes& request, Unit unit) {
   std::vector<Reply> done;
   const uint32_t to = unit.reply_id;
   const int skip = unit.address >= 0 ? 1 : 0;  // the address takes the first byte of every frame
-  if (request.empty() || request.size() > 7u - static_cast<size_t>(skip) || (skip && !to) || (request[0] == 0x22 && request.size() != 3) || !read_only(request[0])) return done;
+  if (request.empty() || request.size() > 7u - static_cast<size_t>(skip) || (skip && !to) || (request[0] == 0x22 && request.size() != 3)) return done;
   const uint8_t mode = request[0];
 
   Frame f;

@@ -2,7 +2,7 @@
 // OBD dongle screens: the glovebox section, TRIPS, and the dongle list under OPTIONS.
 // app.js hands in its helpers and merges the view it gets back.
 window.GBObd = (c) => {
-  const { h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load } = c;
 
   const pad = (n) => String(n).padStart(2, '0');
   const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -30,6 +30,60 @@ window.GBObd = (c) => {
     not_ready: ['soon', 'NOT READY', ''],
     light_on: ['overdue', 'LIGHT ON', 'A CHECK ENGINE LIGHT FAILS THE TEST.'],
   };
+
+  // While the dongle is at it, look again now and then. Not while someone is typing, and not in a hidden tab.
+  let timer;
+  function watch(v) {
+    clearTimeout(timer);
+    const r = v.obd.requests, active = Object.values(r).filter((x) => x.status === 'waiting' || x.status === 'taken');
+    if (!active.length) return;
+    timer = setTimeout(async () => {
+      if (S.view !== 'glovebox') return;
+      if (!document.hidden && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '')) await load().catch(() => {});
+      if (S.view !== 'glovebox') return;
+      const now = vehicle();
+      if (now?.id === v.id && now.obd && JSON.stringify(now.obd) !== JSON.stringify(v.obd)) c.render(); else watch(v);
+    }, active.some((x) => x.status === 'taken') ? 5000 : 15000);
+  }
+
+  const START = 'Start the engine at home and leave it standing. The dongle picks this up within a minute.';
+  const REQUESTS = {
+    read: {
+      title: 'READ THE CAR NOW',
+      waiting: ['soon', 'WAITING', `${START} Any drive answers it too.`], taken: ['soon', 'READING', 'The dongle has it. Leave the engine running.'],
+      done: ['ok', 'DONE', ''], expired: ['unknown', 'NO ANSWER', 'The dongle did not come by.'],
+    },
+    clear: {
+      title: 'CLEAR CODES',
+      waiting: ['soon', 'WAITING', `1. ${START} 2. Come back here for the next step. This is dropped after an hour.`],
+      taken: ['soon', 'YOUR TURN', 'Turn the engine off, then the ignition back on without starting it, within 3 minutes. Do not drive off first: that calls it off until the car stands at home again.'],
+      cleared: ['ok', 'CLEARED', 'If a code comes back, the fault is still there.'],
+      refused: ['overdue', 'REFUSED', 'The car would not clear its codes. A scan tool may still manage it.'],
+      expired: ['unknown', 'NOT CLEARED', 'An hour went by. Ask again when you are at the car.'],
+    },
+  };
+  function requests(v) {
+    const o = v.obd, owner = v.role === 'owner', url = `/api/vehicles/${v.id}/obd/requests`, out = [];
+    const ask = (what) => act(() => api('POST', url, { do: what }));
+    for (const what of ['read', 'clear']) {
+      const r = o.requests[what], text = r && REQUESTS[what][r.status];
+      const busy = r?.status === 'waiting' || r?.status === 'taken', allowed = what === 'clear' ? owner : can(v, 'meter');
+      if (what === 'clear' && !o.codes.length && !text) continue;
+      if (!allowed && !text) continue;
+      const button = !allowed ? null
+        : busy ? h('button', { type: 'button', class: 'btn', text: 'CANCEL', onclick: () => act(() => api('DELETE', `${url}/${what}`)) })
+        : what === 'read' ? h('button', { type: 'button', class: 'btn', text: 'READ', onclick: () => ask(what) })
+        : o.codes.length ? dangerBtn('CLEAR', () => ask(what)) : null;
+      out.push(h('li', { class: 'card' },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: REQUESTS[what].title }), text ? h('span', { class: 'badge ' + text[0], text: text[1] }) : null),
+        text?.[2] ? h('div', { class: 'card-detail', text: text[2] }) : null,
+        text && !busy ? h('div', { class: 'card-meta', text: when(r.at) }) : null,
+        what === 'clear' && !busy && o.codes.length ? h('div', { class: 'card-detail', text: 'Turns the check engine light off. It does not fix anything, and the emissions self-tests start over, so not right before a test. GarageBoy keeps the codes under PAST CODES.' }) : null,
+        button ? h('div', { class: 'card-actions' }, button) : null));
+    }
+    watch(v);
+    return out.length ? h('ul', { class: 'cards' }, out) : null;
+  }
 
   const section = (v) => {
     const o = v.obd, u = unitOf(v), owner = v.role === 'owner';
@@ -93,7 +147,7 @@ window.GBObd = (c) => {
     let start = null;
     if (o.needs_start) {
       start = h('form', { class: 'form' },
-        field(`ODOMETER NOW (${u.U})`, inp('miles', '', { inputmode: u.mode, required: true }), 'This vehicle reports distance driven, not its odometer. Enter the number on the dash once, before the next drive, and the dongle counts from there. Clearing codes means doing this again.'),
+        field(`ODOMETER NOW (${u.U})`, inp('miles', '', { inputmode: u.mode, required: true }), 'This vehicle reports distance driven, not its odometer. Enter the number on the dash once, before the next drive, and the dongle counts from there. Clearing codes with another tool means doing this again.'),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: 'START COUNTING' })));
       start.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -103,7 +157,7 @@ window.GBObd = (c) => {
 
     return box(
       h('p', { class: 'card-meta', text: `LAST SYNC ${when(o.last_sync)}. ${o.codes.length ? '' : 'NO TROUBLE CODES.'}` }),
-      h('ul', { class: 'cards' }, cards), start,
+      h('ul', { class: 'cards' }, cards), start, requests(v),
       o.events.length ? h('div', {}, h('h3', { text: 'RECORDINGS' }), h('p', { class: 'hint', text: 'Second-by-second readings from around a fault, for you or a mechanic.' }),
         h('ul', { class: 'cards' }, o.events.map((e) => h('li', { class: 'card' },
           h('div', { class: 'card-title', text: e.title + (e.detail ? `: ${e.detail}` : '') }), h('div', { class: 'card-meta', text: about(e, e.at) }),
@@ -143,7 +197,7 @@ window.GBObd = (c) => {
     const { devices, unclaimed } = S.state.obd;
     const name = h('input', { type: 'text', placeholder: 'NAME', 'aria-label': 'Dongle name', maxlength: 30, autocomplete: 'off' });
     return h('div', {}, h('h3', { text: 'OBD DONGLES' }),
-      h('p', { class: 'hint', text: 'Each dongle gets its own key. It can only send reports, and it finds the vehicle by VIN.' }),
+      h('p', { class: 'hint', text: 'Each dongle gets its own key. It can only send reports and fetch what you ask of it, and it finds the vehicle by VIN.' }),
       unclaimed.length ? h('ul', { class: 'cards' }, unclaimed.map((x) => {
         const cars = S.state.vehicles.filter((v) => v.role === 'owner' && v.type !== 'boat' && !v.vin);
         const pick = h('select', { 'aria-label': `Which vehicle is ${x.vin}?` }, cars.map((v) => h('option', { value: v.id, text: v.name })));

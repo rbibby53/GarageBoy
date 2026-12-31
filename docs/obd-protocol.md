@@ -11,8 +11,10 @@ Content-Type: application/json
 ```
 
 ```json
-{ "v": 1, "fw": "1.0.0", "records": [ ... ] }
+{ "v": 1, "fw": "1.0.0", "vin": "...", "records": [ ... ] }
 ```
+
+`vin` is the car the dongle is in now. It is optional; without it the answer carries no [requests](#requests-from-the-website). `records` may be empty.
 
 At most 200 records and 5 MB per request. The simulator sends 20 at a time, oldest first.
 
@@ -21,7 +23,7 @@ Every record has:
 | Field | |
 |---|---|
 | `id` | 8 to 64 letters, digits, `-` or `_`. Make it random, once, when the record is created, and keep it across retries |
-| `kind` | `check`, `trip` or `event` |
+| `kind` | `check`, `trip`, `event` or `result` |
 | `vin` | From mode `09` PID `02`, read again at every engine start |
 | `at` | UTC, `2027-01-15T17:04:05Z`. **`null` if the clock was lost**; GarageBoy then uses the arrival time and marks it approximate |
 
@@ -72,7 +74,7 @@ A check may carry `extra`, for what the car's maker offers beyond the standard. 
 ## Answer
 
 ```json
-{ "time": "2027-01-15T17:30:00.000Z", "results": [ { "id": "...", "status": "ok" } ] }
+{ "time": "2027-01-15T17:30:00.000Z", "results": [ { "id": "...", "status": "ok" } ], "commands": [] }
 ```
 
 | Status | Meaning |
@@ -88,6 +90,31 @@ Rules for the dongle:
 1. Forget a record only when its `id` comes back in `results`, whatever the status.
 2. On no answer, or any status other than 200, keep everything and try again later. `401` means the key was revoked.
 3. `time` can set the clock if NTP is not available.
+
+## Requests from the website
+
+GarageBoy cannot reach the dongle, so the dongle fetches what is asked of it. `commands` in the answer lists what is open for the car named in `vin`:
+
+```json
+{ "commands": [ { "id": "12", "do": "read" }, { "id": "13", "do": "clear" } ] }
+```
+
+A command stays in every answer until it is carried out, cancelled or too old. One that is no longer listed must not be carried out.
+
+- **`read`**, open for 7 days: send a fresh `check`. No reference to the command is needed, since any check dated after the request answers it. Leave `battery_rest_v` out, or the same morning's voltage counts twice.
+- **`clear`**, open for an hour, owner only: erase the codes with service `04`. Send, in this order, a `check` from just before, the `result`, and a `check` from after.
+
+```json
+{ "id": "...", "kind": "result", "vin": "...", "at": "...", "command": "13", "result": "cleared", "since_clear_km": 0 }
+```
+
+`result` is `cleared` or `refused`. With `since_clear_km` as read afterwards, GarageBoy carries the meter on for cars that report distance instead of their odometer.
+
+Rules for clearing:
+
+1. Only with the ignition on, the engine off (rpm 0) and the car standing (speed 0), read right before. That is the state in which J1979 has every car accept it.
+2. Only after the codes and their freeze frame have been read and stored.
+3. If the car drives off first, drop the command.
 
 ## Readings beyond the standard
 

@@ -54,7 +54,7 @@ void init() {
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 }
 
-bool join(const Settings& s, uint32_t timeout_ms) {
+bool join(const Settings& s, uint32_t timeout_ms, const std::atomic<bool>* go) {
   wifi_config_t w = {};
   memcpy(w.sta.ssid, s.ssid.data(), std::min(s.ssid.size(), sizeof w.sta.ssid));
   memcpy(w.sta.password, s.pass.data(), std::min(s.pass.size(), sizeof w.sta.password));
@@ -65,7 +65,7 @@ bool join(const Settings& s, uint32_t timeout_ms) {
   wanted = true;
   if (esp_wifi_set_config(WIFI_IF_STA, &w) != ESP_OK || esp_wifi_start() != ESP_OK) return false;
   const int64_t until = esp_timer_get_time() + timeout_ms * 1000LL;
-  while (esp_timer_get_time() < until) {
+  while (esp_timer_get_time() < until && (!go || *go)) {
     esp_task_wdt_reset();
     if (xEventGroupWaitBits(events, kUp, pdFALSE, pdTRUE, pdMS_TO_TICKS(1000)) & kUp) return true;
   }
@@ -138,18 +138,20 @@ static const char* explain(int status) {
   }
 }
 
-const char* upload(const Settings& s, gb::Store& store) {
+const char* upload(const Settings& s, gb::Store& store, const std::string& vin, std::vector<gb::Command>& commands) {
   const char* fw = esp_app_get_description()->version;
   std::string answer;
   // An empty report first: it proves the key and brings the right time, needed before dating anything.
-  int status = post(s, std::string("{\"v\":1,\"fw\":\"") + fw + "\",\"records\":[]}", answer);
+  int status = post(s, std::string("{\"v\":1,\"fw\":\"") + fw + "\",\"vin\":\"" + vin + "\",\"records\":[]}", answer);
   if (status != 200) return explain(status);
   if (!set_clock(answer)) return "the answer had no time in it; is that GarageBoy?";
+  commands = gb::parse_commands(answer);
   std::vector<std::string> ids;
-  for (std::string body; !(body = store.batch(fw, ids, 20, now())).empty();) {
+  for (std::string body; !(body = store.batch(fw, ids, 20, now(), 48 * 1024, vin)).empty();) {
     status = post(s, body, answer);
     if (status != 200) return explain(status);
     const size_t n = store.settle(ids, answer);
+    commands = gb::parse_commands(answer);
     if (answer.find("\"rejected\"") != std::string::npos) ESP_LOGW(TAG, "some were rejected: %s", answer.c_str());
     ESP_LOGI(TAG, "%u of %u records delivered", static_cast<unsigned>(n), static_cast<unsigned>(ids.size()));
     if (!n) return "GarageBoy answered without confirming anything";
