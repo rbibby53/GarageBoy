@@ -11,3 +11,8 @@ CONFIG_ESP_TASK_WDT_PANIC=y
 CONFIG_BOOTLOADER_SKIP_VALIDATE_IN_DEEP_SLEEP=y
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+# HTTPS is checked against the public authorities' root certificates. These are the build's defaults too;
+# stated here so that a change of defaults cannot quietly turn the check off.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# CONFIG_ESP_TLS_INSECURE is not set

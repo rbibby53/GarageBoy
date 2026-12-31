@@ -1,6 +1,7 @@
 name: Firmware
 
-# Builds the OBD dongle's firmware. The result can be downloaded from the run and flashed without a toolchain.
+# Builds the OBD dongle's firmware. A build of main can be downloaded from its run and flashed without a
+# toolchain. A pull request is only built, not offered: its code has not been reviewed.
 on:
   push:
     branches: [main]
@@ -14,20 +15,22 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: espressif/idf:v6.1.1
+    container: espressif/idf:v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
     defaults:
       run:
         shell: bash
         working-directory: firmware
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: |
           . "$IDF_PATH/export.sh"
           idf.py build
           mkdir out
           cp build/garageboy-dongle.bin out/
-          cd build && python -m esptool --chip esp32s3 merge-bin -o ../out/garageboy-dongle-full.bin @flash_args
-      - uses: actions/upload-artifact@v4
+          (cd build && python -m esptool --chip esp32s3 merge-bin -o ../out/garageboy-dongle-full.bin @flash_args)
+          (cd out && sha256sum garageboy-dongle.bin garageboy-dongle-full.bin > SHA256SUMS && cat SHA256SUMS)
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: garageboy-dongle
           path: firmware/out/
