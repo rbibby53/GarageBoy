@@ -2,7 +2,7 @@
 // Extra screens: FUEL, GLOVEBOX (renewals, spec sheet, recalls), TROPHIES, and the
 // background music. app.js hands in its helpers and merges the views it gets back.
 window.GBExtras = (c) => {
-  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G, meterOk, pager } = c;
 
   const ECON = { mi: 'MPG', km: 'L/100KM', hr: 'GAL/HR' };
   const econLabel = (v) => ECON[v.unit] || 'MPG';
@@ -23,22 +23,31 @@ window.GBExtras = (c) => {
   const views = {
     fuel() {
       const v = vehicle(), u = unitOf(v), f = v.fuel, vu = f.volume_unit.toUpperCase();
-      const form = h('form', { class: 'form' },
+      // S.arg.fuel is a fill-up being corrected; the same form saves it back.
+      const old = S.arg?.fuel ? f.entries.find((e) => e.id === S.arg.fuel) : null;
+      const form = h('form', { class: 'form', id: 'fuel-form' },
         h('div', { class: 'row2' },
-          field('DATE', inp('date', S.state.today, { type: 'date', required: true, max: S.state.today })),
-          field(u.METER, inp('odometer', '', { inputmode: u.mode, required: true, placeholder: v.odometer ? mi(v.odometer) : '' })),
+          field('DATE', inp('date', old ? old.date : S.state.today, { type: 'date', required: true, max: S.state.today })),
+          field(u.METER, inp('odometer', old ? old.odometer : '', { inputmode: u.mode, required: true, placeholder: v.odometer ? `LAST: ${mi(v.odometer)}` : '' })),
         ),
         h('div', { class: 'row2' },
-          field(vu === 'L' ? 'LITERS' : 'GALLONS', inp('volume', '', { inputmode: 'decimal', required: true, placeholder: '0.000' })),
-          field('TOTAL COST $', inp('cost', '', { inputmode: 'decimal', placeholder: '0.00' })),
+          field(vu === 'L' ? 'LITERS' : 'GALLONS', inp('volume', old ? old.volume : '', { inputmode: 'decimal', required: true, placeholder: '0.000' })),
+          field('TOTAL COST $', inp('cost', old && old.cost_cents ? (old.cost_cents / 100).toFixed(2) : '', { inputmode: 'decimal', placeholder: '0.00' })),
         ),
-        h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'full', checked: true }), h('span', { text: 'FILLED THE TANK' })),
-        h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: 'ADD FILL-UP' })),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'full', checked: old ? !!old.full : true }), h('span', { text: 'FILLED THE TANK' })),
+        h('div', { class: 'form-actions' },
+          h('button', { type: 'submit', class: 'btn primary', text: old ? 'SAVE CHANGES' : 'ADD FILL-UP' }),
+          old ? h('button', { type: 'button', class: 'btn', text: 'CANCEL', onclick: () => go('fuel', null, true) }) : null),
       );
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
+      const submit = async (sure) => {
         const d = formData(form);
         d.full = !!d.full;
+        // A slipped digit here would wreck the odometer, every due date and the economy figures.
+        if (!sure && !meterOk(d.odometer, d.date, () => submit(true), { field: form.querySelector('[name=odometer]'), skip: old ? (r) => r.fuel_id === old.id : null })) return;
+        if (old) {
+          if (await act(() => api('PUT', `/api/fuel/${old.id}`, d))) { snd.ok(); go('fuel', null, true); toast('FILL-UP CORRECTED'); }
+          return;
+        }
         const out = await act(() => api('POST', `/api/vehicles/${v.id}/fuel`, d));
         if (!out || out.queued) return;
         snd.ok(); toast('FILL-UP LOGGED   +10 XP');
@@ -53,24 +62,27 @@ window.GBExtras = (c) => {
           else if (better(mine.economy, avg * (nv.unit === 'mi' ? 1.07 : 0.93))) remark(G.line(G.FUEL_GOOD, out.id, vars));
           else if (better(avg * (nv.unit === 'mi' ? 0.88 : 1.12), mine.economy)) remark(G.line(G.FUEL_BAD, out.id, vars), 'worried');
         }
-      });
+      };
+      form.addEventListener('submit', (e) => { e.preventDefault(); submit(false); });
       const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'stat-label', text: label }), h('span', { class: 'stat-value', text: value }));
       return h('div', {}, head('FUEL'),
         h('div', { class: 'stat-grid' },
           stat(`AVERAGE ${econLabel(v)}`, f.average != null ? String(f.average) : '---'),
           stat('FUEL SPENT', money(f.total_cents)),
         ),
-        h('h3', { text: 'NEW FILL-UP' }), form,
+        h('h3', { text: old ? `FIX THE FILL-UP OF ${fdate(old.date)}` : 'NEW FILL-UP' }), form,
         h('h3', { text: `FILL-UPS (${f.entries.length})` }),
         f.entries.length ? null : h('p', { class: 'empty', text: `NOTHING YET. ${econLabel(v)} SHOWS UP AFTER TWO FULL TANKS.` }),
-        h('ul', { class: 'cards' }, f.entries.map((e) => h('li', { class: 'card' },
+        ...pager('fuel', f.entries, (e) => h('li', { class: 'card' },
           h('div', { class: 'card-top' },
             h('span', { class: 'card-title', text: `${mi(e.volume)} ${vu}${e.full ? '' : ' (PARTIAL)'}` }),
             e.economy != null ? h('span', { class: 'badge ok', text: `${e.economy} ${econLabel(v)}` }) : null),
           h('div', { class: 'card-meta', text: [`${fdate(e.date)} @ ${mi(e.odometer)} ${u.U}`, e.cost_cents ? money(e.cost_cents) : null,
             e.cost_cents ? `$${(e.cost_cents / 100 / e.volume).toFixed(3)}/${vu}` : null].filter(Boolean).join(' / ') }),
-          h('div', { class: 'card-actions' }, dangerBtn('DELETE', () => act(() => api('DELETE', `/api/fuel/${e.id}`)), `Delete the fill-up of ${fdate(e.date)}`)),
-        ))),
+          h('div', { class: 'card-actions' },
+            h('button', { type: 'button', class: 'btn', text: 'EDIT', 'aria-label': `Edit the fill-up of ${fdate(e.date)}`, onclick: () => go('fuel', { fuel: e.id, at: 'fuel-form' }) }),
+            dangerBtn('DELETE', () => act(() => api('DELETE', `/api/fuel/${e.id}`)), `Delete the fill-up of ${fdate(e.date)}`)),
+        )),
       );
     },
 
@@ -80,7 +92,7 @@ window.GBExtras = (c) => {
       const missing = labels.filter((l) => !v.specs.some((s) => s.label === l));
       const noun = [v.year, v.make, v.model].filter(Boolean).join(' ').toUpperCase();
 
-      const renewals = h('div', {}, h('h3', { text: 'RENEWALS + DATES' }),
+      const renewals = h('div', { id: 'sec-dates' }, h('h3', { text: 'RENEWALS + DATES' }),
         v.dates.length ? null : h('p', { class: 'empty', text: 'TAG, EMISSIONS, INSURANCE... ADD THE DATES YOU DO NOT WANT TO MISS.' }),
         h('ul', { class: 'cards' }, v.dates.map((d) => h('li', { class: 'card q-' + d.status },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: d.name }),
@@ -89,8 +101,8 @@ window.GBExtras = (c) => {
           d.repeat_months ? h('div', { class: 'card-meta', text: `REPEATS EVERY ${plural(d.repeat_months, 'MONTH').toUpperCase()}` }) : null,
           d.notes ? h('p', { class: 'notes', text: d.notes }) : null,
           h('div', { class: 'card-actions' },
-            h('button', { type: 'button', class: 'btn primary', text: 'DONE!', 'aria-label': `Mark ${d.name} done`, onclick: async () => {
-              if (await act(() => api('POST', `/api/dates/${d.id}/done`))) { snd.ok(); toast(d.repeat_months ? `${d.name} ROLLED TO NEXT TIME` : `${d.name} DONE`); }
+            h('button', { type: 'button', class: 'btn primary', text: d.repeat_months ? 'RENEWED' : 'DONE!', 'aria-label': d.repeat_months ? `${d.name} renewed, move it to the next date` : `Mark ${d.name} done`, onclick: async () => {
+              if (await act(() => api('POST', `/api/dates/${d.id}/done`))) { snd.ok(); toast(d.repeat_months ? `${d.name} MOVED ON ${plural(d.repeat_months, 'MONTH').toUpperCase()}` : `${d.name} DONE`); }
             } }),
             h('button', { type: 'button', class: 'btn', text: 'EDIT', 'aria-label': `Edit ${d.name}`, onclick: () => go('date-form', { date: d }) }),
           ),
@@ -98,7 +110,7 @@ window.GBExtras = (c) => {
         h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: '+ ADD DATE', onclick: () => go('date-form', {}) })),
       );
 
-      const specs = h('div', {}, h('h3', { text: 'SPEC SHEET' }),
+      const specs = h('div', { id: 'sec-specs' }, h('h3', { text: 'SPEC SHEET' }),
         v.specs.length ? null : h('p', { class: 'empty', text: 'PART NUMBERS, FLUIDS, SIZES AND TORQUES. LOOK THEM UP ONCE, KEEP THEM HERE.' }),
         h('div', {}, v.specs.map((s) => h('div', { class: 'spec' },
           h('span', { class: 'spec-label', text: s.label }),
@@ -121,7 +133,7 @@ window.GBExtras = (c) => {
           const out = await act(() => api('POST', `/api/vehicles/${v.id}/recalls/check`));
           if (out) { snd.ok(); toast(out.count ? `${plural(out.count, 'RECALL')} ON FILE`.toUpperCase() : 'NO RECALLS ON FILE'); }
         };
-        recalls = h('div', {}, h('h3', { text: 'RECALLS' }),
+        recalls = h('div', { id: 'sec-recalls' }, h('h3', { text: 'RECALLS' }),
           !r.checked
             ? h('p', { class: 'notes', text: `Check NHTSA for safety recalls on ${noun ? 'the ' + noun : 'this vehicle'}. Only the year, make and model are sent.` })
             : h('p', { class: 'card-meta', text: `LAST CHECKED ${fdate(r.checked)}. ${r.items.length ? `${r.open} OPEN OF ${r.items.length}.` : 'NONE ON FILE.'}` }),
@@ -152,15 +164,15 @@ window.GBExtras = (c) => {
         field('NOTES', h('textarea', { name: 'notes', rows: '2', maxlength: '500' }, d?.notes || '')),
         h('div', { class: 'form-actions' },
           h('button', { type: 'submit', class: 'btn primary', text: 'SAVE' }),
-          d ? dangerBtn('DELETE', async () => { S.view = 'glovebox'; if (!(await act(() => api('DELETE', `/api/dates/${d.id}`)))) S.view = 'date-form'; }) : null,
+          d ? dangerBtn('DELETE', async () => { S.view = 'glovebox'; S.at = 'sec-dates'; if (!(await act(() => api('DELETE', `/api/dates/${d.id}`)))) S.view = 'date-form'; }) : null,
         ),
       );
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        S.view = 'glovebox';
+        S.view = 'glovebox'; S.at = 'sec-dates'; // come back to the section, not the top of a long screen
         if (await act(() => api(d ? 'PUT' : 'POST', d ? `/api/dates/${d.id}` : `/api/vehicles/${v.id}/dates`, formData(form)))) snd.ok(); else S.view = 'date-form';
       });
-      return h('div', {}, head(d ? 'EDIT DATE' : 'NEW DATE', 'glovebox'), form);
+      return h('div', {}, head(d ? 'EDIT DATE' : 'NEW DATE', () => go('glovebox', { at: 'sec-dates' })), form);
     },
 
     'spec-form'() {
@@ -171,15 +183,15 @@ window.GBExtras = (c) => {
         field('VALUE', inp('value', s?.value, { maxlength: 120, placeholder: 'PART NUMBER, SIZE, AMOUNT...' })),
         h('div', { class: 'form-actions' },
           h('button', { type: 'submit', class: 'btn primary', text: 'SAVE' }),
-          s ? dangerBtn('DELETE', async () => { S.view = 'glovebox'; if (!(await act(() => api('DELETE', `/api/specs/${s.id}`)))) S.view = 'spec-form'; }) : null,
+          s ? dangerBtn('DELETE', async () => { S.view = 'glovebox'; S.at = 'sec-specs'; if (!(await act(() => api('DELETE', `/api/specs/${s.id}`)))) S.view = 'spec-form'; }) : null,
         ),
       );
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        S.view = 'glovebox';
+        S.view = 'glovebox'; S.at = 'sec-specs';
         if (await act(() => api(s ? 'PUT' : 'POST', s ? `/api/specs/${s.id}` : `/api/vehicles/${v.id}/specs`, formData(form)))) snd.ok(); else S.view = 'spec-form';
       });
-      return h('div', {}, head(s ? 'EDIT SPEC' : 'NEW SPEC', 'glovebox'), form);
+      return h('div', {}, head(s ? 'EDIT SPEC' : 'NEW SPEC', () => go('glovebox', { at: 'sec-specs' })), form);
     },
 
     trophies() {

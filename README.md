@@ -25,7 +25,7 @@ npm start
 ## What it does
 
 - **Quests**: every scheduled item with a status (OVERDUE, DUE SOON, OK, ???), by meter reading and by date, whichever comes first.
-- **Gus**: asks for a reading when the last one goes stale (with a guess based on how much you drive), asks whether overdue jobs got done, and asks about items he has no record of. "NO CLUE" starts the clock from today.
+- **Gus**: asks for a reading when the last one goes stale (with a guess based on how much you drive), asks whether overdue jobs got done, and asks about items he has no record of (on a new vehicle with several, he asks once for all of them). "NO CLUE" starts the clock from today. Before saving a meter reading, on its own or with a service record or fill-up, that does not fit the readings around it, he asks whether it is a typo.
 - **Service log**: one record per visit covering any number of schedule items, with cost, shop and notes. Editable, exportable as CSV, and past history can be imported from a spreadsheet (see below).
 - **Your mechanic**: the first time you open it you build a little sprite of yourself (skin, hair, shirt, glasses, cap and so on). It stands in the garage next to Gus, high-fives him when you log a job, and its face marks your records and the vehicles you share. Change it any time under OPTIONS.
 - **Schedule**: new vehicles start with a standard list of intervals. All of it is editable.
@@ -42,7 +42,7 @@ the owner's manual and edit them under SCHEDULE.**
 
 ## More than the service log
 
-- **FUEL.** Log fill-ups and get MPG (L/100 km for a vehicle in kilometres, gal/hr for one in hours), cost per gallon and total spend. Each fill-up doubles as a meter reading. Partial fills are folded into the next full tank.
+- **FUEL.** Log fill-ups and get MPG (L/100 km for a vehicle in kilometres, gal/hr for one in hours), cost per gallon and total spend. Each fill-up doubles as a meter reading, and EDIT fixes one typed wrong. Partial fills are folded into the next full tank.
 - **GLOVEBOX.**
   - *Renewals + dates*: tag, emissions, insurance, registration. Repeating ones roll forward when you mark them done, keeping their day of the month (the 31st stays the 31st where the month has one). Gus brings them up 30 days out.
   - *Spec sheet*: oil type, filter numbers, tire size, torque. "ADD COMMON ROWS" adds blank rows for the usual items; GarageBoy never fills in a value for you. Rows you fill in show up where they are needed: an oil change quest lists your oil type, capacity and filter number under YOU WILL NEED, and so does its calendar event.
@@ -168,7 +168,8 @@ found before anything is saved.
 - When a row's description is the name of a job on the schedule (or several joined with `+`), the record counts
   toward that job, so the schedule knows when it was last done.
 - Rows already in the history are left out, so importing the same file twice adds nothing. Rows with no readable
-  date or no odometer reading are left out and listed.
+  date or no odometer reading are left out and listed. Rows that look like a slipped digit (a reading far below the
+  ones before it, or a very high cost) are listed under CHECK THESE before you import.
 - A file exported with the CSV button imports cleanly into another vehicle. Attachments are not part of a CSV.
 
 Only the column names above are recognised; a file that uses other names needs its heading line edited first.
@@ -351,7 +352,7 @@ If you use the directory with a token that can only view users, its hourly read 
 
 Give GarageBoy an authentik API token and it reads the list of people from authentik itself, once an hour:
 
-- **Share with a tap.** EDIT / SHARE lists everyone who is allowed to sign in, including people who have never opened GarageBoy. Pick one and the vehicle is waiting for them at first sign-in.
+- **Share with a tap.** GARAGE > SHARE lists everyone who is allowed to sign in, including people who have never opened GarageBoy. Pick one and the vehicle is waiting for them at first sign-in.
 - **Access ends when the account does.** When someone is deactivated or deleted in authentik, or leaves the `OIDC_ALLOWED_GROUP` group, GarageBoy signs them out and revokes their dashboard token, dongle keys and calendar address at the next read. If the directory ever lists nobody at all in the allowed group (the group was renamed, or the list came back without its group data), nothing is revoked and the log says so. Without the directory a session lasts until it expires (`SESSION_DAYS`).
 
 Setup:
@@ -404,7 +405,7 @@ Releases cut themselves. Change `"version"` in `package.json`, merge to `main`, 
 
 ## Sharing a vehicle
 
-The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list, or enters their email address.
+The owner opens GARAGE > SHARE and picks a person from the directory list, or enters their email address. Nobody is sent a message: tell them to open the site and sign in.
 
 - If they have signed in before, they get the vehicle immediately. Otherwise it is waiting for them at first sign-in.
 - A person picked from the directory list is matched by their account, not just their address: another account in the directory cannot take the invite by reporting the same email. (This relies on authentik's default subject mode, where the token subject is the directory's user id; with another subject mode the address decides.) A typed email address is matched by the address your identity provider reports, so the provider is trusted to get that right: if people may change their own email there (authentik: "Allow users to change email", off by default), anyone can claim an invite typed for someone else's address.
@@ -417,10 +418,10 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
   | SCHEDULE | add, edit and delete schedule items |
   | GLOVEBOX | change specs and renewal dates, check and mark recalls |
   | EDIT | change the vehicle's details |
-  | SHARE | add and remove people and set their switches |
+  | RESHARE | add and remove people and set their switches |
 
 - New people join with a preset: MECHANIC (meter, log, schedule, glovebox; what every member had before 1.0.2), VIEW ONLY, DRIVER (meter) or MANAGER (everything). Change the switches afterwards at any time; they apply immediately, and to invites that have not been taken up yet.
-- Only the owner can delete the vehicle or hand it over. Someone with SHARE cannot give out, take away or remove a person holding a permission they do not have themselves.
+- Only the owner can delete the vehicle or hand it over. Someone with RESHARE cannot give out, take away or remove a person holding a permission they do not have themselves.
 - Screens a person cannot change are shown with the controls switched off, and Gus does not ask them for things they cannot do.
 - Upgrading: existing members and invites keep exactly what they could do before.
 - Members can leave a shared vehicle from GARAGE. History shows who logged each record.
@@ -456,7 +457,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure` and tells browsers to use HTTPS only). `compose.yaml` publishes the port on `127.0.0.1` only, so the proxy on the same machine is the one way in; if your proxy is on another machine, change that line and firewall the port.
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.3.1` (and `1.3`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose. Only move forward: `latest` can be ahead of the newest numbered release, and GarageBoy refuses to start on a database that a newer version has already upgraded (it names the snapshot to restore if you really want to go back).
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.4.0` (and `1.4`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose. Only move forward: `latest` can be ahead of the newest numbered release, and GarageBoy refuses to start on a database that a newer version has already upgraded (it names the snapshot to restore if you really want to go back).
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 

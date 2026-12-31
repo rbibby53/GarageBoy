@@ -36,7 +36,7 @@
   const ownerFirst = (x) => { const o = x.role !== 'owner' && x.members.find((m) => m.role === 'owner'); return o ? (o.first || o.name.split(' ')[0]).toUpperCase() : ''; };
   // What you may do on a vehicle shared with you. The owner can do all of it.
   const can = (v, perm) => !!v && (v.role === 'owner' || (v.perms || []).includes(perm));
-  const PERM_LABEL = { meter: 'METER', log: 'LOG', schedule: 'SCHEDULE', glovebox: 'GLOVEBOX', edit: 'EDIT', share: 'SHARE' };
+  const PERM_LABEL = { meter: 'METER', log: 'LOG', schedule: 'SCHEDULE', glovebox: 'GLOVEBOX', edit: 'EDIT', share: 'RESHARE' };
   const PERM_HELP = { meter: 'add readings and fuel', log: 'add and change service records', schedule: 'change the schedule', glovebox: 'change specs, dates and recalls', edit: 'edit the vehicle', share: 'manage who it is shared with' };
   const PRESETS = [['MECHANIC', ['meter', 'log', 'schedule', 'glovebox']], ['VIEW ONLY', []], ['DRIVER', ['meter']], ['MANAGER', ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share']]];
   const presetName = (perms) => (PRESETS.find(([, p]) => p.length === perms.length && p.every((k) => perms.includes(k))) || ['CUSTOM'])[0];
@@ -178,8 +178,24 @@
     F.announce();
   }
 
+  // While a save is on its way, a second tap on the same button (or a retry on a slow connection) must not send it
+  // again. Buttons and forms are switched off until the answer is back; < BACK and the menu still work.
+  const busy = (on) => {
+    S.busy = Math.max(0, (S.busy || 0) + (on ? 1 : -1));
+    document.body.classList.toggle('busy', S.busy > 0);
+    $('#view').setAttribute('aria-busy', String(S.busy > 0));
+  };
+  const whileBusy = (e) => {
+    if (!S.busy) return;
+    if (e.type === 'click' && !e.target.closest?.('#view button:not(.back):not(.menu-item), #dlg-choices button')) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  };
+  document.addEventListener('submit', whileBusy, true);
+  document.addEventListener('click', whileBusy, true);
+
   // Runs an action, reloads, re-renders. Shows a toast on failure.
   async function act(fn) {
+    busy(true);
     try {
       const out = await fn();
       if (S.queued) {
@@ -197,7 +213,7 @@
       snd.bad();
       toast(e.message);
       return false;
-    }
+    } finally { busy(false); }
   }
 
   let toastTimer;
@@ -222,14 +238,65 @@
     return ok;
   }
 
-  function go(view, arg = null) {
+  // What a form on screen holds, to tell whether anything was typed into it since it was drawn.
+  const formState = () => {
+    const f = $('#view form');
+    return f ? JSON.stringify([...new FormData(f).entries()].map(([k, val]) => [k, typeof val === 'string' ? val : val.name])) : null;
+  };
+  const dirty = () => S.formSnap != null && formState() != null && formState() !== S.formSnap;
+
+  function go(view, arg = null, sure = false) {
+    // Leaving a half-filled form (< BACK, Escape, the phone's back button) asks first.
+    if (!sure && dirty()) {
+      syncHistory();
+      gus.key = null;
+      say({
+        lock: true, face: 'think', text: 'Toss what you typed?',
+        choices: [{ label: 'KEEP WRITING', primary: true, fn: resume }, { label: 'TOSS IT', fn: () => go(view, arg, true) }],
+      });
+      return $('#dialog').scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
+    if (S.view === 'options' && view !== 'options') { S.token = null; S.dongleToken = null; S.calPath = null; } // one-time keys do not stay on screen
     S.view = view;
     S.arg = arg;
+    S.pages = {};
+    S.at = arg?.at || null; // a part of the screen to open at, instead of its top
     gus.lock = false;
     render();
     $('#view').querySelector('h2, button, input')?.focus({ preventScroll: true });
-    if (view !== 'home') $('#dialog').scrollIntoView({ block: 'start', behavior: 'instant' });
+    if (view !== 'home' && !arg?.at) $('#dialog').scrollIntoView({ block: 'start', behavior: 'instant' });
   }
+
+  // Long lists come a screenful at a time. Returns the list and, when there is more, a button for the rest.
+  function pager(key, items, row, size = 15) {
+    S.pages = S.pages || {};
+    const n = S.pages[key] || size;
+    const more = items.length - n;
+    return [
+      h('ul', { class: 'cards' }, items.slice(0, n).map(row)),
+      more > 0 ? h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn', text: `SHOW OLDER (${more} MORE)`, onclick: () => { S.pages[key] = n + size * 2; const y = window.scrollY; render(); window.scrollTo(0, y); } })) : null,
+    ];
+  }
+
+  // The browser's (or phone's) back button goes back one screen instead of leaving the app. One history entry
+  // stands for "somewhere below the main menu"; going back from it presses the screen's own < BACK.
+  let skipPop = false;
+  function syncHistory() {
+    if (skipPop || !$('#title').hidden) return;
+    const deep = S.view !== 'home', marked = !!history.state?.gb;
+    try {
+      if (deep && !marked) history.pushState({ gb: 1 }, '');
+      else if (!deep && marked) { skipPop = true; history.back(); }
+    } catch { /* history not available: the back button behaves as before */ }
+  }
+  try { if (history.state?.gb) history.replaceState(null, ''); } catch { /* ignore */ }
+  window.addEventListener('popstate', () => {
+    if (skipPop) { skipPop = false; return; }
+    if (history.state?.gb) { if (S.view === 'home') history.replaceState(null, ''); return; } // forward again: nothing to restore
+    if (!S.state || S.view === 'home') return;
+    const back = $('#view .back');
+    if (back) back.click(); else go('home');
+  });
 
   function selectVehicle(id) {
     S.vid = id;
@@ -244,6 +311,8 @@
   const gus = { key: null, lock: false, timer: null, talking: false, finish: null, face: 'idle', pokes: 0 };
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const unlock = () => { gus.lock = false; gus.key = null; render(); };
+  // Like unlock, but leaves the screen alone: for a question asked over a form that still holds what was typed.
+  const resume = () => { gus.lock = false; gus.key = null; gusBrain(); };
 
   /** say({ key, text, face, choices: [{label, fn, primary}], input: {placeholder, label, mode, button, fn}, lock }) */
   function say(o) {
@@ -257,17 +326,18 @@
     textEl.textContent = '';
     $('#dlg-live').textContent = o.text;
     let i = 0;
+    // The answers are there from the first letter: nobody should wait for the typing to finish before they can tap.
+    if (o.input) {
+      const inp = h('input', { type: 'text', inputmode: o.input.mode || 'numeric', placeholder: o.input.placeholder || '', 'aria-label': o.input.label, class: 'dlg-input' });
+      const submit = () => o.input.fn(inp.value);
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+      box.append(inp, h('button', { type: 'button', class: 'btn primary', text: o.input.button || 'OK', onclick: submit }));
+    }
+    for (const c of o.choices || []) box.append(h('button', { type: 'button', class: 'btn' + (c.primary ? ' primary' : ''), text: c.label, onclick: c.fn }));
     const finish = () => {
       clearInterval(gus.timer);
       gus.timer = null; gus.talking = false; gus.finish = null;
       textEl.textContent = o.text;
-      if (o.input) {
-        const inp = h('input', { type: 'text', inputmode: o.input.mode || 'numeric', placeholder: o.input.placeholder || '', 'aria-label': o.input.label, class: 'dlg-input' });
-        const submit = () => o.input.fn(inp.value);
-        inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-        box.append(inp, h('button', { type: 'button', class: 'btn primary', text: o.input.button || 'OK', onclick: submit }));
-      }
-      for (const c of o.choices || []) box.append(h('button', { type: 'button', class: 'btn' + (c.primary ? ' primary' : ''), text: c.label, onclick: c.fn }));
     };
     if (reduceMotion) return finish();
     gus.talking = true;
@@ -330,25 +400,31 @@
 
   const span = (days) => (days >= 90 ? plural(Math.round(days / 30.44), 'month') : plural(days, 'day'));
   const dueText = (s, u) => {
+    // Once either limit is passed, only what is past it is shown: "49 mi over / 5 months" read as two kinds of late.
+    const late = [];
+    if (s.miles_left != null && s.miles_left <= 0) late.push(`${mi(-s.miles_left)} ${u.u} over`);
+    if (s.days_left != null && s.days_left < 0) late.push(`${span(-s.days_left)} late`);
+    if (late.length) return late;
     const parts = [];
-    if (s.miles_left != null) parts.push(s.miles_left <= 0 ? `${mi(-s.miles_left)} ${u.u} over` : `${mi(s.miles_left)} ${u.u}`);
-    if (s.days_left != null) parts.push(s.days_left < 0 ? `${span(-s.days_left)} late` : span(s.days_left));
+    if (s.miles_left != null) parts.push(`${mi(s.miles_left)} ${u.u}`);
+    if (s.days_left != null) parts.push(span(s.days_left));
     return parts;
   };
 
   async function submitOdometer(raw, confirmed) {
+    if (S.busy) return;
     const v = vehicle(), u = unitOf(v);
     const n = Number(String(raw).replace(/[,\s]/g, ''));
     const valid = Number.isFinite(n) && n > 0 && (u.u === 'hr' ? Math.abs(n * 10 - Math.round(n * 10)) < 1e-6 : Number.isInteger(n));
     if (!valid) { snd.bad(); return toast(u.u === 'hr' ? 'Type the hours as a number, like 212.4.' : 'Type the mileage as a whole number.'); }
     if (n < v.odometer) {
       snd.bad();
-      return say({ text: G.line(G.BACKWARDS, n, { last: mi(v.odometer) }), face: 'think', lock: true, choices: [{ label: 'OK', fn: unlock }] });
+      return say({ text: G.line(G.BACKWARDS, n, { last: mi(v.odometer), screen: u.METER }), face: 'think', lock: true, choices: [{ label: 'OK', fn: resume }] });
     }
     if (!confirmed && v.odometer && n - v.odometer > u.jump) {
       return say({
         text: G.line(G.JUMP, n, { n: mi(n - v.odometer), word: u.word, now: mi(n) }), face: 'worried', lock: true,
-        choices: [{ label: 'YEP', primary: true, fn: () => submitOdometer(n, true) }, { label: 'OOPS', fn: unlock }],
+        choices: [{ label: 'YEP', primary: true, fn: () => submitOdometer(n, true) }, { label: 'OOPS', fn: resume }], // the number stays in the box to be fixed
       });
     }
     const before = v.odometer;
@@ -362,6 +438,31 @@
       const big = G.milestone(before, n, v, u, mi);
       if (big) { snd.fanfare(); remark(big); antics.odo = { value: n, start: frame }; }
     }
+  }
+
+  // The same sanity check for a mileage typed into a service record or a fill-up, which also become the vehicle's
+  // reading. Returns true when it is fine to save. Otherwise the mechanic asks, and `again` runs on a yes.
+  // An entry dated in the past is compared with the readings around its own date, so back-filling history is not nagged.
+  function meterOk(raw, date, again, o = {}) {
+    const v = vehicle(), u = unitOf(v);
+    const n = Number(String(raw).replace(/[,\s]/g, ''));
+    if (!Number.isFinite(n) || n <= 0) return true; // the server says what is wrong with it
+    const rs = v.readings.filter((r) => !(o.skip && o.skip(r)));
+    const before = rs.filter((r) => r.date <= date).map((r) => r.miles), after = rs.filter((r) => r.date > date).map((r) => r.miles);
+    const floor = before.length ? Math.max(...before) : 0, ceil = after.length ? Math.min(...after) : Infinity;
+    let text = null;
+    if (n < floor) text = `That is below the ${mi(floor)} ${u.u} I already have for then. Meters only go one way. Save ${mi(n)} anyway?`;
+    else if (n > ceil) text = `I have a later reading of only ${mi(ceil)} ${u.u}. Save ${mi(n)} for ${fdate(date)} anyway?`;
+    else if (floor && n - floor > u.jump) text = G.line(G.JUMP, n, { n: mi(n - floor), word: u.word, now: mi(n) });
+    if (!text) return true;
+    snd.bad();
+    gus.key = null;
+    say({
+      lock: true, face: 'worried', text,
+      choices: [{ label: 'FIX IT', primary: true, fn: () => { resume(); o.field?.focus(); } }, { label: 'SAVE IT ANYWAY', fn: () => { resume(); again(); } }],
+    });
+    $('#dialog').scrollIntoView({ block: 'start', behavior: 'instant' });
+    return false;
   }
 
   // How far past due an item is, as a fraction of its interval.
@@ -429,17 +530,19 @@
     if (S.view !== 'home') {
       const which = S.view === 'log' && S.arg?.log ? 'log-edit'
         : S.view === 'odometer' && u.u === 'hr' ? 'hours'
-        : S.view === 'vehicle-form' ? (!S.arg?.vehicle ? 'vehicle-new' : sso() ? 'vehicle-share' : 'vehicle-edit')
+        : S.view === 'vehicle-form' ? (!S.arg?.vehicle ? 'vehicle-new' : S.arg.share ? 'vehicle-share' : 'vehicle-edit')
         : S.view;
       const pool = G.VIEW[which];
       return say({
-        key: `view:${which}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}`,
+        key: `view:${which}:${S.arg?.log?.id || ''}:${S.arg?.vehicle?.id || ''}:${S.arg?.vehicle?.name || ''}`,
         text: pool ? G.line(pool, today + which + v.id, { name: v.name, ride: G.ride(v), word: u.word, econ: X.econLabel(v) }) : '...',
       });
     }
 
     // 0. the daily hello
-    if (LS.get('briefed', null) !== today) {
+    // (Not on a vehicle's first day: what to do next comes before the small talk.)
+    const brandNew = v.created_at === today && !v.logs.length && v.odometer_date == null;
+    if (LS.get('briefed', null) !== today && !brandNew) {
       const b = briefing(v, u, env);
       return say({ key: 'brief', text: b.text, face: b.face, choices: [{ label: "LET'S GO", primary: true, fn: () => { LS.set('briefed', today); LS.set('lastVisit', today); again(); } }] });
     }
@@ -449,7 +552,7 @@
       return say({
         key: `code:${v.id}:${code.code}`, face: 'worried',
         text: G.line(G.CODE, today + code.code, { name: v.name, code: code.code, text: code.text ? ` That's "${code.text}".` : '' }),
-        choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox') }, { label: 'LATER', fn: () => { snooze(`code:${v.id}:${code.code}`, 2); again(); } }],
+        choices: [{ label: 'SHOW ME', primary: true, fn: () => go('glovebox', { at: 'sec-obd' }) }, { label: 'LATER', fn: () => { snooze(`code:${v.id}:${code.code}`, 2); again(); } }],
       });
     }
     if (v.obd?.battery?.low && !snoozed(`battery:${v.id}`)) {
@@ -511,12 +614,23 @@
     const unknown = pick('unknown');
     if (unknown && can(v, 'schedule')) {
       const all = v.schedule.filter((s) => s.status === 'unknown');
+      // Several at once (a new vehicle has ten): one question for the lot, not one after another.
+      if (all.length >= 3) {
+        return say({
+          key: `unk-all:${v.id}:${all.length}`, face: 'think',
+          text: `I have no records for ${all.length} jobs on ${v.name}. Know when any of them were last done? If not, I'll start counting them all from today.`,
+          choices: [
+            { label: "I'LL TELL YOU", primary: true, fn: () => go('quests') },
+            { label: 'NO CLUE, START TODAY', fn: () => act(async () => { for (const s of all) await api('POST', `/api/schedule/${s.id}/baseline`); }) },
+            { label: 'LATER', fn: () => { for (const s of all) snooze(`item:${s.id}`, 1); again(); } },
+          ],
+        });
+      }
       const choices = [
         { label: 'LOG IT', primary: true, fn: () => go('log', { items: [unknown.id] }) },
         { label: 'NO CLUE', fn: () => act(() => api('POST', `/api/schedule/${unknown.id}/baseline`)) },
-        { label: 'ASK LATER', fn: () => { snooze(`item:${unknown.id}`, 1); again(); } },
+        { label: 'ASK LATER', fn: () => { for (const s of all) snooze(`item:${s.id}`, 1); again(); } },
       ];
-      if (all.length >= 3) choices.splice(2, 0, { label: `NO CLUE ON ALL ${all.length}`, fn: () => act(async () => { for (const s of all) await api('POST', `/api/schedule/${s.id}/baseline`); }) });
       return say({ key: `unk:${unknown.id}`, face: 'think', text: G.line(G.UNKNOWN, today + unknown.id, { item: unknown.name }), choices });
     }
     // 6. coming up
@@ -664,23 +778,35 @@
   setInterval(() => { frame++; tickAntics(); drawScene(); }, reduceMotion ? 1500 : 260);
 
   // ---------- views ----------
-  const backTo = (view) => h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => go(view) });
+  const backTo = (view) => h('button', { type: 'button', class: 'btn back', text: '< BACK', onclick: () => (typeof view === 'function' ? view() : go(view)) });
   const head = (title, back = 'home') => h('div', { class: 'view-head' }, h('h2', { tabindex: '-1', text: title }), backTo(back));
   const field = (label, input, hint) => h('label', { class: 'field' }, h('span', { class: 'field-label', text: label }), input, hint ? h('span', { class: 'hint', text: hint }) : null);
   const inp = (name, value, extra = {}) => h('input', { name, value: value ?? '', type: 'text', autocomplete: 'off', ...extra });
   const formData = (form) => Object.fromEntries(new FormData(form).entries());
 
+  // A key or private link that is shown once: the value, and a button that copies it.
+  function secret(value, label = 'COPY IT NOW. IT IS NOT SHOWN AGAIN.') {
+    const box = h('input', { type: 'text', readonly: true, class: 'token', value, 'aria-label': label, onfocus: (e) => e.target.select() });
+    const copy = async () => {
+      try { await navigator.clipboard.writeText(value); snd.ok(); toast('COPIED'); }
+      catch { box.focus(); box.select(); toast('SELECTED. COPY IT FROM THE MENU.'); }
+    };
+    return h('div', { class: 'field' }, h('span', { class: 'field-label', text: label }),
+      h('div', { class: 'share-row secret' }, box, h('button', { type: 'button', class: 'btn', text: 'COPY', onclick: copy })));
+  }
+
   // Two-step delete: first click arms, second click deletes.
   // `name` says what the button acts on, for a screen reader that hears only "X" or "DELETE" otherwise.
-  function dangerBtn(label, fn, name) {
+  // `sure` replaces SURE? where the second tap should say what goes with it; that longer question stays up longer.
+  function dangerBtn(label, fn, name, sure) {
     let armed = false, t;
     const b = h('button', { type: 'button', class: 'btn danger', text: label });
     const say = () => { if (name) b.setAttribute('aria-label', armed ? `Sure? ${name}` : name); };
     say();
     b.addEventListener('click', () => {
       if (!armed) {
-        armed = true; b.textContent = 'SURE?'; say();
-        t = setTimeout(() => { armed = false; b.textContent = label; say(); }, 3000);
+        armed = true; b.textContent = sure || 'SURE?'; say();
+        t = setTimeout(() => { armed = false; b.textContent = label; say(); }, sure ? 6000 : 3000);
       } else { clearTimeout(t); fn(); }
     });
     return b;
@@ -710,8 +836,9 @@
     if (!S.dir) { if (!S.dirBusy) loadDirectory(false); return h('p', { class: 'hint', text: 'LOADING PEOPLE...' }); }
     const people = S.dir.people.filter((p) => !x.members.some((m) => m.id === p.id) && !(p.email && x.invites.includes(p.email)));
     const add = async (p) => {
+      const as = S.shareAs ? S.shareAs() : '';
       const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { uid: p.uid, perms: S.sharePerms ? S.sharePerms() : undefined }));
-      if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${p.name.toUpperCase()}` : `${p.name.toUpperCase()} WILL GET IT WHEN THEY FIRST SIGN IN`); }
+      if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${p.name.toUpperCase()}${as && ': ' + as}` : `${p.name.toUpperCase()} WILL GET IT${as && ' AS ' + as} WHEN THEY FIRST SIGN IN`); }
     };
     const when = S.dir.synced_at ? new Date(S.dir.synced_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() : 'NEVER';
     return h('div', {},
@@ -800,17 +927,18 @@
         if (!others.length) return null;
         const sel = h('select', { 'aria-label': `New owner for ${x.name}` }, others.map((o) => h('option', { value: o.id, text: o.name.toUpperCase() })));
         return h('div', { class: 'give' }, h('span', { class: 'hint', text: 'GIVE TO' }), sel,
-          dangerBtn('GIVE', () => adminDo(() => api('POST', `/api/admin/vehicles/${x.id}/owner`, { user_id: Number(sel.value) }), `${x.name} NOW BELONGS TO ${sel.selectedOptions[0].text}`)));
+          dangerBtn('GIVE', () => adminDo(() => api('POST', `/api/admin/vehicles/${x.id}/owner`, { user_id: Number(sel.value) }), `${x.name} NOW BELONGS TO ${sel.selectedOptions[0].text}`), `Give ${p.name}'s ${x.name} to the person chosen`));
       };
       return h('div', {}, head('ADMIN: ALL GARAGES'),
         ...(!d ? [h('p', { class: 'hint', text: 'LOADING...' })] : [
-          d.error ? h('p', { class: 'notice', text: d.error.toUpperCase() }) : h('p', { class: 'hint', text: `${plural(d.people.length, 'PERSON').replace('PERSONs', 'PEOPLE')}, ${plural(cars, 'VEHICLE').replace('VEHICLEs', 'VEHICLES')}. YOU CAN LOOK AT ANY OF THEM AND CHANGE NONE.` }),
+          d.error ? h('p', { class: 'notice', text: d.error.toUpperCase() }) : h('p', { class: 'hint', text: `${plural(d.people.length, 'PERSON').replace('PERSONs', 'PEOPLE')}, ${plural(cars, 'VEHICLE').replace('VEHICLEs', 'VEHICLES')}. LOOK AT ANY OF THEM. DELETE, GIVE AND SIGN OUT ARE THE ONLY CHANGES FROM HERE, AND THEY ARE LOGGED.` }),
           ...d.people.map((p) => h('section', { class: 'admin-person' },
             h('h3', {}, faceOf(p.avatar, p.name), p.name.toUpperCase(), p.admin ? h('span', { class: 'badge', text: 'ADMIN' }) : null, p.locked ? h('span', { class: 'badge bad', text: 'LOCKED OUT' }) : null),
             h('div', { class: 'hint', text: [p.email, p.signed_in ? 'SIGNED IN' : 'NOT SIGNED IN', p.has_token ? 'HAS API TOKEN' : null].filter(Boolean).join(' / ') }),
             h('div', { class: 'card-actions' },
-              p.signed_in || p.has_token ? dangerBtn('SIGN OUT', () => adminDo(() => api('POST', `/api/admin/users/${p.id}/revoke`), `${p.name.toUpperCase()} SIGNED OUT EVERYWHERE`)) : null,
-              p.id === S.state.me.id ? null : dangerBtn('DELETE PERSON', () => adminDo(() => api('DELETE', `/api/admin/users/${p.id}`), `${p.name.toUpperCase()} DELETED`))),
+              p.signed_in || p.has_token ? dangerBtn('SIGN OUT', () => adminDo(() => api('POST', `/api/admin/users/${p.id}/revoke`), `${p.name.toUpperCase()} SIGNED OUT EVERYWHERE`), `Sign ${p.name} out everywhere`) : null,
+              p.id === S.state.me.id ? null : dangerBtn('DELETE PERSON', () => adminDo(() => api('DELETE', `/api/admin/users/${p.id}`), `${p.name.toUpperCase()} DELETED`), `Delete ${p.name} and their vehicles`,
+                p.vehicles.length ? `DELETE + THEIR ${plural(p.vehicles.length, 'VEHICLE')}?`.toUpperCase() : null)),
             p.vehicles.length
               ? h('ul', { class: 'cards' }, p.vehicles.map((x) => h('li', { class: 'card' },
                 h('div', { class: 'card-top' }, h('span', { class: 'card-title' }, thumb(x), ' ' + x.name),
@@ -818,7 +946,7 @@
                 h('div', { class: 'card-meta', text: [[x.year, x.make, x.model, x.trim].filter(Boolean).join(' ').toUpperCase(), x.odometer ? `${mi(x.odometer)} ${unitOf(x).U}` : null, `HP ${x.hp}`, x.last_log ? 'LAST JOB ' + fdate(x.last_log) : 'NO JOBS LOGGED'].filter(Boolean).join(' / ') }),
                 x.shared_with.length ? h('div', { class: 'card-meta', text: 'SHARED WITH ' + x.shared_with.join(', ').toUpperCase() }) : null,
                 h('div', { class: 'card-actions' }, h('button', { type: 'button', class: 'btn', text: 'LOOK', 'aria-label': `Look at ${p.name}'s ${x.name}`, onclick: () => open(x) }),
-                  dangerBtn('DELETE', () => adminDo(() => api('DELETE', `/api/admin/vehicles/${x.id}`), `${x.name} DELETED`))),
+                  dangerBtn('DELETE', () => adminDo(() => api('DELETE', `/api/admin/vehicles/${x.id}`), `${x.name} DELETED`), `Delete ${p.name}'s ${x.name} and its records`, 'DELETE IT + ITS RECORDS?')),
                 giveTo(p, x))))
               : h('p', { class: 'hint', text: 'NO VEHICLES OF THEIR OWN.' }))),
           h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: 'SYSTEM', onclick: () => go('admin-system') }), h('button', { type: 'button', class: 'btn', text: 'REFRESH', onclick: () => { S.adminData = null; render(); } })),
@@ -904,11 +1032,13 @@
         item('SCHEDULE', 'schedule'),
         item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open + O.alerts(v) || null),
         item('STATS', 'stats'),
-        item('TROPHIES', 'trophies'),
-        item('SHOP', 'shop'),
+        // Looking at someone else's vehicle as an admin: the screens that are about you are left off, because
+        // opening one ends the look without saying so.
+        S.inspect ? null : item('TROPHIES', 'trophies'),
+        S.inspect ? null : item('SHOP', 'shop'),
         F.grimy(v) ? item('WASH BAY', 'wash') : null,
-        item('GARAGE', 'garage'),
-        item('OPTIONS', 'options'),
+        S.inspect ? null : item('GARAGE', 'garage'),
+        S.inspect ? null : item('OPTIONS', 'options'),
         S.inspect ? null : admin, // while looking at someone's vehicle the way back is above
       );
     },
@@ -968,9 +1098,9 @@
         const on = new Set([...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value)));
         form.querySelector('#log-parts').textContent = M.partsLine(v.schedule.filter((s) => on.has(s.id)));
       });
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
+      const submit = async (sure) => {
         const d = formData(form);
+        if (!sure && !meterOk(d.odometer, d.date, () => submit(true), { field: form.querySelector('[name=odometer]'), skip: log ? (r) => r.log_id === log.id : null })) return;
         d.item_ids = [...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value));
         delete d.item;
         delete d.files;
@@ -999,19 +1129,34 @@
         if (lvUp) bits.push(`LEVEL ${S.state.level}: ${G.LEVEL_UP[Math.min(S.state.level, G.LEVEL_UP.length) - 1] || levelTitle(S.state.level) + '!'}`);
         say({ lock: true, face: 'happy', text: bits.join(' '), choices: [{ label: 'OK', primary: true, fn: unlock }] });
         window.scrollTo(0, 0);
-      });
+      };
+      form.addEventListener('submit', (e) => { e.preventDefault(); submit(false); });
       return h('div', {}, head(log ? 'EDIT RECORD' : 'LOG SERVICE', log ? 'history' : 'home'), form);
     },
 
     odometer() {
       const v = vehicle(), u = unitOf(v);
       const form = h('form', { class: 'form' },
-        field(`CURRENT ${u.METER}`, inp('miles', '', { inputmode: u.mode, required: true, placeholder: v.odometer ? mi(v.odometer) : u.METER }),
+        field(`CURRENT ${u.METER}`, inp('miles', '', { inputmode: u.mode, required: true, placeholder: v.odometer ? `LAST: ${mi(v.odometer)}` : u.METER }),
           v.odometer_date ? `Last reading: ${mi(v.odometer)} ${u.u} on ${fdate(v.odometer_date)}.` + (v.estimate ? ` You average about ${v.estimate.per_day} ${u.u} a day.` : '') : null),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: 'UPDATE' })),
       );
       form.addEventListener('submit', (e) => { e.preventDefault(); submitOdometer(formData(form).miles); });
-      return h('div', {}, head(u.METER), form);
+      // The readings on file, here where a wrong one is noticed. One that came with a service record or a fill-up
+      // is corrected there.
+      const fix = (r) => (r.log_id ? h('button', { type: 'button', class: 'btn mini', text: 'SERVICE', 'aria-label': `From a service record of ${fdate(r.date)}: open HISTORY`, onclick: () => go('history') })
+        : r.fuel_id ? h('button', { type: 'button', class: 'btn mini', text: 'FUEL', 'aria-label': `From the fill-up of ${fdate(r.date)}: open FUEL`, onclick: () => go('fuel') })
+        : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`)), `Delete the reading of ${fdate(r.date)}, ${mi(r.miles)}`));
+      const n = S.pages?.readings || 5;
+      return h('div', {}, head(u.METER), form,
+        v.readings.length ? h('div', {}, h('h3', { text: 'READINGS ON FILE' }),
+          h('p', { class: 'hint', text: 'Typed one wrong? Remove it with X. One that came with a service record or a fill-up is fixed there.' }),
+          h('ul', { class: 'rows' }, v.readings.slice(0, n).map((r) => h('li', {},
+            h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${u.U}` }),
+            r.source === 'obd' ? h('span', { class: 'hint', text: 'DONGLE' }) : null,
+            fix(r)))),
+          v.readings.length > n ? h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn', text: `SHOW OLDER (${v.readings.length - n} MORE)`, onclick: () => { S.pages.readings = n + 25; const y = window.scrollY; render(); window.scrollTo(0, y); } })) : null,
+        ) : null);
     },
 
     history() {
@@ -1024,7 +1169,7 @@
             can(v, 'log') ? h('button', { type: 'button', class: 'btn', text: 'IMPORT', onclick: () => go('import') }) : null,
             v.logs.length ? h('a', { class: 'btn', href: `/api/vehicles/${v.id}/logs.csv`, download: '', text: 'CSV' }) : null)),
         v.logs.length ? null : h('p', { class: 'empty', text: 'NOTHING LOGGED YET.' }),
-        h('ul', { class: 'cards' }, v.logs.map((l) => h('li', { class: 'card' },
+        ...pager('history', v.logs, (l) => h('li', { class: 'card' },
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: l.title }), l.cost_cents ? h('span', { class: 'cost', text: money(l.cost_cents) }) : null),
           h('div', { class: 'card-meta' }, `${fdate(l.date)} @ ${mi(l.odometer)} ${u.U}${l.shop ? ' / ' + l.shop.toUpperCase() : ''}${shared && l.by ? ' / BY ' + l.by.toUpperCase() + ' ' : ''}`,
             shared && l.by ? faceOf(v.members.find((m) => m.id === l.by_id)?.avatar, l.by) : null),
@@ -1049,7 +1194,7 @@
             } }),
             dangerBtn('DELETE', () => act(() => api('DELETE', `/api/logs/${l.id}`)), `Delete ${l.title}, ${fdate(l.date)}`),
           ),
-        ))),
+        )),
       );
     },
 
@@ -1108,19 +1253,12 @@
           sharing(x) ? h('div', { class: 'card-meta', text: sharing(x) }) : null,
           h('div', { class: 'card-actions' },
             x.id !== S.vid ? h('button', { type: 'button', class: 'btn primary', text: 'SELECT', onclick: () => selectVehicle(x.id) }) : null,
-            can(x, 'edit') || can(x, 'share')
-              ? h('button', { type: 'button', class: 'btn', text: !sso() ? 'EDIT' : can(x, 'edit') && can(x, 'share') ? 'EDIT / SHARE' : can(x, 'edit') ? 'EDIT' : 'SHARE', 'aria-label': `Edit ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x }) })
-              : null,
+            can(x, 'edit') ? h('button', { type: 'button', class: 'btn', text: 'EDIT', 'aria-label': `Edit ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x }) }) : null,
+            sso() && can(x, 'share') ? h('button', { type: 'button', class: 'btn', text: 'SHARE', 'aria-label': `Share ${x.name}`, onclick: () => go('vehicle-form', { vehicle: x, share: true }) }) : null,
             x.role !== 'owner' ? dangerBtn('LEAVE', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: me.id }))) : null,
           ),
         ))),
         h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: '+ ADD VEHICLE', onclick: () => go('vehicle-form', {}) })),
-        v && v.readings.length ? h('div', {}, h('h3', { text: `${unitOf(v).METER} LOG: ${v.name}` }),
-          h('ul', { class: 'rows' }, v.readings.slice(0, 30).map((r) => h('li', {},
-            h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${unitOf(v).U}` }),
-            r.source === 'obd' ? h('span', { class: 'hint', text: 'DONGLE' }) : null,
-            r.log_id || r.fuel_id ? h('span', { class: 'hint', text: r.log_id ? 'SERVICE' : 'FUEL' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`)), `Delete the reading of ${fdate(r.date)}, ${mi(r.miles)}`),
-          )))) : null,
       );
     },
 
@@ -1184,7 +1322,8 @@
         x ? null : h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'std', checked: true }), h('span', { text: 'START WITH THE STANDARD SCHEDULE' })),
         h('div', { class: 'form-actions' },
           h('button', { type: 'submit', class: 'btn primary', text: x ? 'SAVE' : 'ADD TO GARAGE' }),
-          x && x.role === 'owner' ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); }) : null,
+          x && x.role === 'owner' ? dangerBtn('DELETE', async () => { S.view = 'garage'; if (!(await act(() => api('DELETE', `/api/vehicles/${x.id}`)))) S.view = 'vehicle-form'; else if (!S.state.vehicles.length) go('home'); },
+            `Delete ${x.name} and everything recorded for it`, `DELETE IT + ${plural(x.logs.length + x.fuel.entries.length, 'RECORD')}?`.toUpperCase()) : null,
         ),
       );
       sync(true);
@@ -1217,9 +1356,13 @@
 
       // Sharing (needs sign-in). Each person gets their own set of permissions; only the owner can delete or hand the vehicle over.
       let share = null;
-      if (x && sso() && can(x, 'share')) {
-        const preset = h('select', { 'aria-label': 'What a new person may do' }, PRESETS.map(([name, p]) => h('option', { value: p.join(','), text: `${name}${p.length ? '' : ' (LOOK, NOT TOUCH)'}`, selected: presetName(S.state.instance.share_perms) === name })));
+      if (x && sso() && can(x, 'share') && (S.arg.share || !can(x, 'edit'))) {
+        // The level chosen here stays chosen while you add people: it used to fall back to the default after each one.
+        const level = S.shareLevel?.[x.id] ?? presetName(S.state.instance.share_perms);
+        const preset = h('select', { 'aria-label': 'What a new person may do', onchange: (e) => { S.shareLevel = { ...S.shareLevel, [x.id]: e.target.selectedOptions[0].dataset.name }; } },
+          PRESETS.map(([name, p]) => h('option', { value: p.join(','), 'data-name': name, text: `${name}${p.length ? '' : ' (LOOK, NOT TOUCH)'}`, selected: level === name })));
         S.sharePerms = () => preset.value.split(',').filter((p) => p && can(x, p));
+        S.shareAs = () => presetName(S.sharePerms());
         // One switch per permission. You cannot hand out, or take away, what you do not hold yourself.
         const chips = (perms, target, locked) => h('div', { class: 'perms', role: 'group', 'aria-label': 'Permissions' }, Object.keys(PERM_LABEL).map((p) => {
           const on = perms.includes(p);
@@ -1232,9 +1375,9 @@
         const email = h('input', { type: 'email', placeholder: 'THEIR EMAIL', 'aria-label': 'Email to share with', autocomplete: 'off' });
         const send = async () => {
           if (!email.value.trim()) return;
-          const who = email.value.trim();
+          const who = email.value.trim(), as = S.shareAs();
           const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { email: who, perms: S.sharePerms() }));
-          if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${who.toUpperCase()}` : `${who.toUpperCase()} WILL GET IT WHEN THEY FIRST SIGN IN`); }
+          if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${who.toUpperCase()}: ${as}` : `${who.toUpperCase()} WILL GET IT AS ${as} WHEN THEY FIRST SIGN IN`); }
         };
         email.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
         share = h('div', {}, h('h3', { text: 'SHARED WITH' }),
@@ -1253,13 +1396,14 @@
               dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em })), `Withdraw the invite for ${em}`),
               chips(x.invite_perms[em] || [], { email: em }, false))),
           ),
-          h('p', { class: 'hint', text: 'EVERYONE CAN LOOK. SWITCHES ADD: METER (READINGS, FUEL), LOG (SERVICE RECORDS), SCHEDULE, GLOVEBOX, EDIT (VEHICLE DETAILS), SHARE (THIS LIST).' }),
+          h('p', { class: 'hint', text: 'EVERYONE CAN LOOK. SWITCHES ADD: METER (READINGS, FUEL), LOG (SERVICE RECORDS), SCHEDULE, GLOVEBOX, EDIT (VEHICLE DETAILS), RESHARE (THIS LIST).' }),
           field('NEW PEOPLE JOIN AS', preset),
           directoryPicker(x),
           h('div', { class: 'share-row' }, email, h('button', { type: 'button', class: 'btn primary', text: 'SHARE', onclick: send })),
+          h('p', { class: 'hint', text: `Nobody is sent a message. Tell them to open ${location.host} and sign in.` }),
         );
       }
-      return h('div', {}, head(!x ? 'NEW VEHICLE' : can(x, 'edit') ? 'EDIT VEHICLE' : 'SHARE ' + x.name.toUpperCase(), S.state.vehicles.length ? 'garage' : 'home'), !x || can(x, 'edit') ? form : null, share);
+      return h('div', {}, head(!x ? 'NEW VEHICLE' : share ? 'SHARE ' + x.name.toUpperCase() : 'EDIT VEHICLE', S.state.vehicles.length ? 'garage' : 'home'), share || (!x || can(x, 'edit') ? form : null));
     },
 
     stats() {
@@ -1329,7 +1473,7 @@
         } else toast(`${p.name} SWITCHED OFF`);
       };
       const reminders = () => {
-        if (!st.features.reminders) return h('p', { class: 'hint', text: 'Not set up on this server. Set NTFY_URL to turn reminders on.' });
+        if (!st.features.reminders) return h('p', { class: 'hint', text: st.me.admin || !sso() ? 'Not set up on this server. Set NTFY_URL to turn reminders on.' : 'Push reminders are switched off here. Ask whoever runs this GarageBoy.' });
         const n = st.settings.notify;
         const topic = h('input', { type: 'text', value: n.topic, placeholder: 'TOPIC NAME', 'aria-label': 'ntfy topic', autocomplete: 'off', maxlength: 64 });
         const save = async (enabled) => {
@@ -1386,7 +1530,7 @@
         reminders(),
         h('h3', { text: 'DASHBOARD TOKEN' }),
         h('p', { class: 'hint', text: 'A read-only key for /api/summary, for Home Assistant and other dashboards.' }),
-        S.token ? field('COPY IT NOW. IT IS NOT SHOWN AGAIN.', h('input', { type: 'text', readonly: true, class: 'token', value: S.token, onfocus: (e) => e.target.select() })) : null,
+        S.token ? secret(S.token) : null,
         h('div', { class: 'form-actions' },
           h('button', { type: 'button', class: 'btn', text: st.features.api_token ? 'REPLACE TOKEN' : 'CREATE TOKEN', onclick: async () => {
             const out = await act(() => api('POST', '/api/me/token'));
@@ -1409,9 +1553,9 @@
     },
   };
 
-  const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load, render: () => render() });
-  const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
-  const M = window.GBMore({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, render: () => render() });
+  const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load, secret, render: () => render() });
+  const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G, meterOk, pager: (...a) => pager(...a) });
+  const M = window.GBMore({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, secret, render: () => render() });
   const F = window.GBFun({ h, api, act, go, S, vehicle, unitOf, mi, head, snd, toast, remark, G, LS, addDays, levelTitle, sceneOpts: () => sceneOpts() });
   Object.assign(views, X.views, O.views, M.views, F.views);
   X.music.station = LS.get('station', 0);
@@ -1455,6 +1599,7 @@
     if (needsVehicle && !vehicle()) S.view = 'home';
     renderHud();
     $('#view').replaceChildren((views[S.view] || views.home)());
+    syncHistory();
     // No signal, or entries still waiting to go: say so above whatever is on screen.
     const waiting = outbox.mine().length;
     if (S.offline || waiting) {
@@ -1468,6 +1613,8 @@
       for (const el of $('#view').querySelectorAll('button:not(.back), input, select, textarea')) el.disabled = true;
       $('#view').querySelector('.view-head')?.after(h('p', { class: 'notice', text: cur.role === 'admin' ? 'ADMIN VIEW: LOOK ONLY.' : `LOOK ONLY: ${(cur.members.find((m) => m.role === 'owner')?.name || 'THE OWNER').toUpperCase()} HAS NOT LET YOU ${PERM_HELP[need].toUpperCase()}.` }));
     }
+    if (S.at) { const el = document.getElementById(S.at); S.at = null; el?.scrollIntoView({ block: 'start', behavior: 'instant' }); }
+    S.formSnap = formState(); // after the look-only pass, so switched-off fields are not counted as changes
     gusBrain();
     drawScene();
   }
@@ -1506,7 +1653,11 @@
     const tag = document.activeElement?.tagName;
     const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
     if (!$('#title').hidden) return;
-    if (e.key === 'Escape' && S.view !== 'home') { e.preventDefault(); return go('home'); }
+    if (e.key === 'Escape' && S.view !== 'home') {
+      e.preventDefault();
+      const back = $('#view .back'); // the same place < BACK goes, one screen up
+      return back ? back.click() : go('home');
+    }
     if (typing || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
     const items = [...document.querySelectorAll('#dialog button, #stats button, #view button, #view a.btn')].filter((el) => el.offsetParent);
     if (!items.length) return;

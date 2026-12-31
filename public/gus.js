@@ -182,7 +182,9 @@ window.GusLines = (() => {
     garage: ['Your garage. Pick what we are talking about, or add another.', 'The whole fleet. Who are we working on?'],
     'vehicle-new': ['Tell me about your ride. Only the name is required.', 'New one! Got a VIN? Hit DECODE and I will fill in the rest.', 'Pick a body and a paint color. I want to recognize it when it pulls in.'],
     'vehicle-edit': ['Change the details here.', 'New paint? New plate? Update it here.'],
-    'vehicle-share': ['Change the details here. Share it with someone by their email and they can log work on it too.'],
+    'vehicle-share': ['Share {name} with someone by their email. Pick what they may do first. I don\'t send messages, so tell them yourself.'],
+    import: ['Got records from somewhere else? Hand me the file. I\'ll show you what I read before I keep any of it.', 'A spreadsheet of old jobs? Pick the file and check my reading of it before you say yes.'],
+    outbox: ['These are saved on this device and still waiting for a signal. I\'ll send them the moment I can.', 'Nothing here is lost. It goes out when the signal is back.'],
     stats: ['Here is the damage. Cheaper than a new engine, I promise.', 'The numbers. Maintenance always looks expensive until you price the alternative.', 'Every dollar accounted for. That is rarer than you would think.'],
     options: ['Settings, backups and DLC packs. Back up now and then: I have seen hard drives die younger than timing belts.', 'The back office. Themes, sound, reminders, backups.', 'Mind the wiring back here. And take a backup while you are at it.'],
     odometer: ['Read me the number on the dash.', 'What is the odometer showing?'],
@@ -297,7 +299,7 @@ window.GusLines = (() => {
     'You know I can feel that, right?', 'This hat is load-bearing. Careful.', 'If you are looking for a secret, the secret is regular maintenance.',
     'Okay, okay. One more and I am charging shop rate.', 'Did you need something, or are we just bonding?', '...', 'Fine. Here is a secret: I have never once found that 10mm socket.',
   ];
-  const BACKWARDS = ['Meters don\'t run backwards, friend. Last I saw was {last}. If that one was a typo, fix it under GARAGE.', 'That is lower than the {last} I have on file. Meters only go one way. Fix the old reading under GARAGE if it was wrong.'];
+  const BACKWARDS = ['Meters don\'t run backwards, friend. Last I saw was {last}. If that one was a typo, delete it on the {screen} screen.', 'That is lower than the {last} I have on file. Meters only go one way. If the old reading was wrong, delete it on the {screen} screen.'];
   const JUMP = ['Whoa, that\'s {n} {word} since last time. You sure about {now}?', '{n} {word} in one go? Just checking before I write down {now}.'];
 
   // ---- the crew. Gus is the voice everything above is written in. The other two bring their own hellos,
