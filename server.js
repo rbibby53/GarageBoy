@@ -20,9 +20,10 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 const VERSION = require('./package.json').version;
 const ADMIN_EDIT_PERMS = 'meter,log,schedule,glovebox'; // what an admin in edit mode may change on someone else's vehicle
+const ENTRY_ROUTE = /^\/api\/vehicles\/\d+\/(odometer|logs|fuel)$/; // what the page can save offline and send later
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
 
 const MIME = {
@@ -175,10 +176,11 @@ function createApp(dbPath, config = {}) {
 
   // ---- backups: whole-database snapshots next to the database ---------------
   const backupDir = dbPath === ':memory:' ? null : path.join(path.dirname(dbPath), 'backups');
-  function snapshot(label) {
+  function snapshot(label, { keepExisting = false } = {}) {
     if (!backupDir) return null;
     fs.mkdirSync(backupDir, { recursive: true });
     const file = path.join(backupDir, `garageboy-${label}.db`);
+    if (keepExisting && fs.existsSync(file)) return file; // an upgrade that failed half way must not replace the copy made before it
     fs.rmSync(file, { force: true });
     db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`); // a consistent copy, safe while the app is running
     return file;
@@ -199,8 +201,14 @@ function createApp(dbPath, config = {}) {
   // An existing database gets a snapshot before its schema is changed.
   const before = db.prepare('PRAGMA user_version').get().user_version;
   const existing = !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vehicles'").get();
+  if (before > SCHEMA_VERSION) {
+    // An older GarageBoy on a newer database would run without the tables and rules the newer one relies on.
+    db.close();
+    throw new Error(`this database was last opened by a newer GarageBoy (schema v${before}; this is ${VERSION}, schema v${SCHEMA_VERSION}). `
+      + `Run the newer version, or restore the snapshot it made before upgrading: ${backupDir ? path.join(backupDir, `garageboy-before-v${before}.db`) : 'backups/garageboy-before-v' + before + '.db'}`);
+  }
   if (existing && before < SCHEMA_VERSION) {
-    const file = snapshot(`before-v${SCHEMA_VERSION}`);
+    const file = snapshot(`before-v${SCHEMA_VERSION}`, { keepExisting: true });
     if (file) console.log(`Database upgrade v${before || 1} -> v${SCHEMA_VERSION}. Snapshot of the old one: ${file}`);
   }
   db.exec(SCHEMA);
@@ -269,6 +277,22 @@ function createApp(dbPath, config = {}) {
   if (db.prepare('PRAGMA user_version').get().user_version < 13) {
     db.exec('BEGIN');
     db.exec(MIGRATE_V13);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 14) {
+    db.exec('BEGIN');
+    // An invite made by picking someone from the directory is for that account, whatever email it reports later.
+    // A renewal remembers its day of the month, so one on the 31st does not settle on the 28th.
+    // Entries a browser saved without a signal carry an id, so one that is sent twice is kept once.
+    db.exec(`ALTER TABLE vehicle_invites ADD COLUMN dir_uid TEXT NOT NULL DEFAULT '';
+             ALTER TABLE vehicle_dates ADD COLUMN day INTEGER;
+             CREATE TABLE seen_entries (
+               user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+               entry_id TEXT NOT NULL,
+               at TEXT NOT NULL,
+               PRIMARY KEY (user_id, entry_id)
+             );
+             PRAGMA user_version = 14;`);
     db.exec('COMMIT');
   }
 
@@ -340,10 +364,15 @@ function createApp(dbPath, config = {}) {
         }
         u = { id };
       }
-      if (email) {
-        q("INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role, perms) SELECT vehicle_id, ?, 'member', perms FROM vehicle_invites WHERE email = ?").run(u.id, email);
-        q('DELETE FROM vehicle_invites WHERE email = ?').run(email);
-      }
+      // Invites waiting for this person. One made by typing an email address goes to whoever the identity provider
+      // says has that address. One made by picking a person from the directory is for that account: someone the
+      // directory knows as a different account does not get it by reporting the same address. (Where the token
+      // subject is not the directory's id, accounts cannot be told apart this way and the address decides, as before.)
+      const subject = String(claims.sub);
+      const known = q('SELECT 1 FROM directory_users WHERE uid = ?').get(subject) ? 1 : 0;
+      const mine = "dir_uid = ? OR (email != '' AND email = ? AND (dir_uid = '' OR ? = 0))";
+      q(`INSERT OR IGNORE INTO vehicle_members (vehicle_id, user_id, role, perms) SELECT vehicle_id, ?, 'member', perms FROM vehicle_invites WHERE ${mine}`).run(u.id, subject, email, known);
+      q(`DELETE FROM vehicle_invites WHERE ${mine}`).run(subject, email, known);
       return q('SELECT * FROM users WHERE id = ?').get(u.id);
     });
   }
@@ -682,6 +711,8 @@ function createApp(dbPath, config = {}) {
         if (b.notify.topic != null) {
           const topic = str(b.notify.topic, 'topic', { max: 64 });
           if (topic && !/^[A-Za-z0-9_-]+$/.test(topic)) throw bad('a topic is letters, digits, dashes and underscores');
+          const prefix = config.ntfy?.topicPrefix;
+          if (topic && prefix && !topic.startsWith(prefix)) throw bad(`on this server a topic has to start with "${prefix}"`);
           s.notify.topic = topic;
         }
         if (typeof b.notify.enabled === 'boolean') s.notify.enabled = b.notify.enabled;
@@ -752,6 +783,7 @@ function createApp(dbPath, config = {}) {
         return { status: 'added' };
       }
       q('INSERT OR IGNORE INTO vehicle_invites (vehicle_id, email, perms) VALUES (?, ?, ?)').run(m[1], email, perms);
+      if (picked?.uid) q('UPDATE vehicle_invites SET dir_uid = ? WHERE vehicle_id = ? AND email = ?').run(picked.uid, m[1], email);
       return { status: 'invited' }; // joins automatically the first time they sign in
     })],
     // Change what a member, or someone still invited, may do.
@@ -759,8 +791,13 @@ function createApp(dbPath, config = {}) {
       const v = vehicleFor(user, m[1], 'share');
       const perms = grantable(v, Array.isArray(b.perms) ? b.perms : [], '');
       if (b.email != null) {
-        const r = q('UPDATE vehicle_invites SET perms = ? WHERE vehicle_id = ? AND email = ?').run(perms, m[1], str(b.email, 'email').toLowerCase());
-        if (!r.changes) throw new HttpError(404, 'no such invite');
+        const email = str(b.email, 'email').toLowerCase();
+        const inv = q('SELECT perms FROM vehicle_invites WHERE vehicle_id = ? AND email = ?').get(m[1], email);
+        if (!inv) throw new HttpError(404, 'no such invite');
+        // The same rule as for a member: what you could not have given, you cannot take away.
+        const gone = permsOf(inv.perms).find((p) => !permsOf(perms).includes(p) && !can(v, p));
+        if (gone) throw new HttpError(403, `you cannot take away "${gone}" because you do not have it yourself`);
+        q('UPDATE vehicle_invites SET perms = ? WHERE vehicle_id = ? AND email = ?').run(perms, m[1], email);
         return { perms: permsOf(perms) };
       }
       const target = num(b.user_id, 'user', { required: true });
@@ -779,7 +816,10 @@ function createApp(dbPath, config = {}) {
       const v = vehicleFor(user, m[1]);
       if (b.email != null) {
         if (!can(v, 'share')) throw new HttpError(403, `you do not have permission to ${NEEDS.share} on ${v.name}`);
-        q('DELETE FROM vehicle_invites WHERE vehicle_id = ? AND email = ?').run(m[1], str(b.email, 'email').toLowerCase());
+        const email = str(b.email, 'email').toLowerCase();
+        const inv = q('SELECT perms FROM vehicle_invites WHERE vehicle_id = ? AND email = ?').get(m[1], email);
+        if (inv && permsOf(inv.perms).some((p) => !can(v, p))) throw new HttpError(403, 'you cannot remove an invite that has permissions you do not');
+        q('DELETE FROM vehicle_invites WHERE vehicle_id = ? AND email = ?').run(m[1], email);
         return { ok: true };
       }
       const target = num(b.user_id, 'user', { required: true });
@@ -798,6 +838,7 @@ function createApp(dbPath, config = {}) {
       const v = vehicleFor(user, m[1], 'meter');
       const miles = num(b.miles, v.unit === 'hr' ? 'hours' : 'odometer', { required: true, decimals: meterDecimals(v.unit) });
       const date = dateStr(b.date, 'date', due.today());
+      if (date > due.addDays(due.today(), 1)) throw bad('date is in the future');
       q('INSERT INTO odometer_readings (vehicle_id, date, miles, user_id) VALUES (?,?,?,?)').run(m[1], date, miles, user.id);
       return { ok: true };
     }],
@@ -1115,6 +1156,7 @@ function createApp(dbPath, config = {}) {
     } catch {
       rel = '/';
     }
+    if (rel.includes('\0')) return sendJson(res, 404, { error: 'not found' });
     if (rel.endsWith('/')) rel += 'index.html';
     const file = path.join(PUBLIC_DIR, path.normalize(rel));
     if (!file.startsWith(PUBLIC_DIR + path.sep)) return sendJson(res, 404, { error: 'not found' });
@@ -1146,19 +1188,20 @@ function createApp(dbPath, config = {}) {
   async function handleAuth(req, res, url) {
     if (!oidc) throw new HttpError(404, 'sign-in is not turned on');
     if (req.method === 'GET' && url.pathname === '/auth/login') {
-      const { url: to, state } = await oidc.begin();
-      return redirect(res, to, [cookie('gb_flow', state, 600)]);
+      const { url: to, flow } = await oidc.begin();
+      return redirect(res, to, [cookie('gb_flow', flow, 600)]);
     }
     if (req.method === 'GET' && url.pathname === '/auth/callback') {
       const state = url.searchParams.get('state') || '';
       const code = url.searchParams.get('code');
       // The state must come back to the same browser that started the login.
-      if (!code || !state || parseCookies(req).gb_flow !== state) {
+      const flow = parseCookies(req).gb_flow;
+      if (!code || !state || !oidc.readFlow(flow, state)) {
         throw new HttpError(400, url.searchParams.get('error_description') || url.searchParams.get('error') || 'sign-in did not complete');
       }
       let claims;
       try {
-        claims = await oidc.finish({ code, state });
+        claims = await oidc.finish({ code, state, flow });
       } catch (e) {
         console.error('sign-in failed:', e.message);
         throw new HttpError(400, 'sign-in failed: ' + e.message);
@@ -1210,6 +1253,7 @@ function createApp(dbPath, config = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    if (secureCookies) res.setHeader('Strict-Transport-Security', 'max-age=31536000'); // BASE_URL is https, so the browser should never try plain http
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'self'");
     const url = new URL(req.url, 'http://x');
     const { pathname } = url;
@@ -1257,7 +1301,15 @@ function createApp(dbPath, config = {}) {
           body = await readBody(req);
         }
         if (user.admin && req.headers['x-admin-edit'] === '1') user.adminEdit = true;
+        // A reading, record or fill-up a browser kept while it had no signal carries its own id. If the answer to the
+        // first attempt was lost, or two tabs send the same list, the second copy is recognised here and not saved.
+        const entry = ENTRY_ROUTE.test(pathname) && method === 'POST' && /^[\w-]{8,64}$/.test(req.headers['x-entry-id'] || '') ? req.headers['x-entry-id'] : null;
+        if (entry && q('SELECT 1 FROM seen_entries WHERE user_id = ? AND entry_id = ?').get(user.id, entry)) return sendJson(res, 200, { ok: true, duplicate: true });
         const out = await handler(m, body, user, req);
+        if (entry) {
+          q('INSERT OR IGNORE INTO seen_entries (user_id, entry_id, at) VALUES (?,?,?)').run(user.id, entry, new Date().toISOString());
+          q('DELETE FROM seen_entries WHERE at < ?').run(new Date(Date.now() - 90 * 864e5).toISOString());
+        }
         if (user.adminOn && user.adminEdit && method !== 'GET' && !pathname.startsWith('/api/admin/')) adminLog(user, `edit mode: ${method} ${pathname} on vehicle ${user.adminOn.id} (${user.adminOn.name})`);
         if (out && out.raw != null) {
           const safeName = out.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
@@ -1274,7 +1326,8 @@ function createApp(dbPath, config = {}) {
       throw new HttpError(404, 'not found');
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
-      if (status === 500) console.error(e);
+      // Anyone can reach the sign-in pages, so a provider that is down gets one line each time, not a stack trace.
+      if (status === 500) console.error(isAuth ? `sign-in failed: ${e.message}` : e);
       const message = status === 500 ? 'internal error' : e.message;
       if (isAuth && req.method === 'GET') {
         // Browser navigation: show a plain page instead of JSON.
@@ -1313,7 +1366,8 @@ function configFromEnv(env = process.env) {
   }
   if (env.NTFY_URL) {
     if (!/^https?:\/\//i.test(env.NTFY_URL)) throw new Error('NTFY_URL must start with http:// or https://');
-    config.ntfy = { url: env.NTFY_URL, token: env.NTFY_TOKEN || undefined };
+    if (env.NTFY_TOPIC_PREFIX && !/^[A-Za-z0-9_-]+$/.test(env.NTFY_TOPIC_PREFIX)) throw new Error('NTFY_TOPIC_PREFIX may hold letters, digits, dashes and underscores');
+    config.ntfy = { url: env.NTFY_URL, token: env.NTFY_TOKEN || undefined, topicPrefix: env.NTFY_TOPIC_PREFIX || undefined };
     const hour = Number(env.NOTIFY_HOUR ?? 8);
     config.notifyHour = Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 8;
   }

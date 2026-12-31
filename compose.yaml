@@ -3,11 +3,18 @@ services:
     build: .
     # Or use the image CI publishes instead of building: remove `build` and set
     # image: ghcr.io/rbibby53/garageboy:latest
+    # A numbered tag (:1.3.1) stays put. Never go back to an older number than the one that last ran:
+    # GarageBoy refuses to open a database made by a newer version.
     image: garageboy:latest
     container_name: garageboy
     restart: unless-stopped
     ports:
-      - "7284:7284"
+      # Only this machine can reach the port, so everything comes in through your HTTPS proxy.
+      # If the proxy runs on another machine, use "7284:7284" and firewall the port to that machine.
+      - "127.0.0.1:7284:7284"
+    # Secrets (OIDC_CLIENT_SECRET, AUTHENTIK_TOKEN, NTFY_TOKEN) are better kept out of this file: put them in a
+    # file called .env next to it (git ignores that name), one NAME=value per line, and uncomment:
+    # env_file: .env
     environment:
       TZ: America/New_York   # "today" and due dates follow this zone
       # Sign-in with Authentik (or any OIDC provider). Leave these out to run

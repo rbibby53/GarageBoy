@@ -69,7 +69,7 @@ window.GBExtras = (c) => {
             e.economy != null ? h('span', { class: 'badge ok', text: `${e.economy} ${econLabel(v)}` }) : null),
           h('div', { class: 'card-meta', text: [`${fdate(e.date)} @ ${mi(e.odometer)} ${u.U}`, e.cost_cents ? money(e.cost_cents) : null,
             e.cost_cents ? `$${(e.cost_cents / 100 / e.volume).toFixed(3)}/${vu}` : null].filter(Boolean).join(' / ') }),
-          h('div', { class: 'card-actions' }, dangerBtn('DELETE', () => act(() => api('DELETE', `/api/fuel/${e.id}`)))),
+          h('div', { class: 'card-actions' }, dangerBtn('DELETE', () => act(() => api('DELETE', `/api/fuel/${e.id}`)), `Delete the fill-up of ${fdate(e.date)}`)),
         ))),
       );
     },

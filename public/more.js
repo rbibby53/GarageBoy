@@ -2,7 +2,7 @@
 // More screens: GARAGE COSTS, IMPORT HISTORY, the WAITING list for entries made without a signal,
 // and the calendar link under OPTIONS. app.js hands in its helpers and merges the views it gets back.
 window.GBMore = (c) => {
-  const { h, api, act, go, S, vehicle, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush } = c;
   const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'stat-label', text: label }), h('span', { class: 'stat-value', text: value }));
 
   // "YOU WILL NEED" for a job, from the spec sheet rows the server matched to it.
@@ -84,7 +84,11 @@ window.GBMore = (c) => {
           p.services ? h('div', { class: 'card-meta', text: `${p.matched} OF ${p.services} MATCH A JOB ON THE SCHEDULE AND WILL COUNT TOWARD IT` }) : null,
           h('div', { class: 'card-meta', text: 'COLUMNS READ: ' + Object.entries(p.columns).map(([k, name]) => `${k.toUpperCase()} = "${name}"`).join(', ') }),
           p.day_first ? h('div', { class: 'card-meta', text: 'DATES READ AS DAY/MONTH/YEAR' }) : null,
+          p.decimal_comma ? h('div', { class: 'card-meta', text: 'NUMBERS READ WITH A DECIMAL COMMA (1.234,50)' }) : null,
         ),
+        // The first few rows as they will be saved, so a number read wrongly shows before it is imported.
+        p.sample?.length ? h('div', {}, h('h3', { text: 'FIRST ROWS AS READ' }),
+          h('ul', { class: 'rows log' }, p.sample.map((r) => h('li', { text: `${fdate(r.date)}  ${mi(r.odometer)} ${unitOf(v).U}  ${r.title ? r.title.toUpperCase() : `FILL-UP ${r.volume}`}${r.cost_cents ? '  ' + money(r.cost_cents) : ''}` })))) : null,
         p.skipped ? h('div', {}, h('h3', { text: `${plural(p.skipped, 'ROW')} LEFT OUT`.toUpperCase() }),
           h('ul', { class: 'rows log' }, p.skipped_rows.map((r) => h('li', { text: `LINE ${r.line}: ${r.reason}` }))),
           p.skipped > p.skipped_rows.length ? h('p', { class: 'hint', text: `...and ${p.skipped - p.skipped_rows.length} more.` }) : null) : null,

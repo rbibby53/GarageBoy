@@ -7,3 +7,5 @@ compose.yaml
 Dockerfile
 dev
 firmware
+.env
+.github

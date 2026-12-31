@@ -93,31 +93,39 @@
   const outbox = {
     all: () => LS.get('outbox', []),
     mine: () => outbox.all().filter((e) => e.uid === S.state?.me.id),
-    add(url, body) {
+    newId: () => `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+    add(url, body, id = outbox.newId()) {
       const [, vid, kind] = QUEUEABLE.exec(url);
       const name = S.state.vehicles.find((v) => v.id === Number(vid))?.name || 'VEHICLE';
       const what = kind === 'odometer' ? `${unitOf(vehicle()).METER} ${mi(Number(body.miles))}`
         : kind === 'fuel' ? `FILL-UP ${body.volume}`
         : `SERVICE: ${body.title || S.state.vehicles.find((v) => v.id === Number(vid))?.schedule.filter((s) => (body.item_ids || []).includes(s.id)).map((s) => s.name).join(' + ') || 'RECORD'}`;
       // The date is fixed now, so an entry sent tomorrow still says today.
-      LS.set('outbox', [...outbox.all(), { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, uid: S.state.me.id, url, body: { date: localToday(), ...body }, at: new Date().toISOString(), label: `${name}: ${what}`.toUpperCase() }]);
+      LS.set('outbox', [...outbox.all(), { id, uid: S.state.me.id, url, body: { date: localToday(), ...body }, at: new Date().toISOString(), label: `${name}: ${what}`.toUpperCase() }]);
     },
     remove(id) { LS.set('outbox', outbox.all().filter((e) => e.id !== id)); },
     fail(id, error) { LS.set('outbox', outbox.all().map((e) => (e.id === id ? { ...e, error } : e))); },
   };
+  // Each entry goes out under its own id. The server keeps the ids it has saved, so an entry whose answer was lost
+  // on the way back, or that a second tab also sends, is stored once.
+  const entryId = (e) => String(e.id).replace(/[^\w-]/g, '').padEnd(8, '0').slice(0, 64);
   async function flush(manual) {
     if (S.flushing || !S.state || !outbox.mine().length) return;
     S.flushing = true;
     let sent = 0, refused = 0;
-    try {
-      for (const e of outbox.mine()) {
+    const run = async () => {
+      for (const e of outbox.mine()) { // read again here: another tab may have sent some while this one waited its turn
         if (e.error && !manual) continue; // already refused once: wait to be asked
         let res;
-        try { res = await fetch(e.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(e.body) }); } catch { break; }
+        try { res = await fetch(e.url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Entry-Id': entryId(e) }, body: JSON.stringify(e.body) }); } catch { break; }
         if (res.ok) { outbox.remove(e.id); sent++; }
         else if (res.status === 401 || res.status >= 500) break; // signed out or the server is unwell: keep everything
         else { outbox.fail(e.id, (await res.json().catch(() => ({}))).error || `refused (${res.status})`); refused++; }
       }
+    };
+    try {
+      // One tab at a time, where the browser can arrange it.
+      if (navigator.locks?.request) await navigator.locks.request('garageboy-outbox', run); else await run();
     } finally { S.flushing = false; }
     if (sent) await load().catch(() => {});
     if (sent || refused || manual) render();
@@ -130,19 +138,22 @@
 
   async function api(method, url, body) {
     let res;
+    // An entry that may end up waiting to be sent gets its id now, so if this first try reaches the server and only
+    // the answer is lost, the copy sent later is recognised.
+    const entry = method === 'POST' && QUEUEABLE.test(url) && S.state && !S.inspect ? outbox.newId() : null;
     try {
       res = await fetch(url, {
         method,
-        headers: { ...(method === 'GET' || method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }), ...adminHeader() },
+        headers: { ...(method === 'GET' || method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }), ...(entry ? { 'X-Entry-Id': entry } : {}), ...adminHeader() },
         body: method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(body || {}),
       });
     } catch {
-      if (method === 'POST' && QUEUEABLE.test(url) && S.state && !S.inspect) { outbox.add(url, body || {}); S.queued = true; return { queued: true }; }
+      if (entry) { outbox.add(url, body || {}, entry); S.queued = true; return { queued: true }; }
       throw new Error('NO SIGNAL. TRY AGAIN WHEN YOU ARE BACK ONLINE.');
     }
     if (url === '/api/state') S.offline = res.headers.get('X-GarageBoy-Offline') === '1';
-    else if (res.status === 503 && method === 'POST' && QUEUEABLE.test(url) && S.state && !S.inspect && !(res.headers.get('content-type') || '').includes('json')) {
-      outbox.add(url, body || {}); S.queued = true; return { queued: true }; // a proxy answering for a server that is down
+    else if (res.status === 503 && entry && !(res.headers.get('content-type') || '').includes('json')) {
+      outbox.add(url, body || {}, entry); S.queued = true; return { queued: true }; // a proxy answering for a server that is down
     }
     const data = await res.json().catch(() => ({}));
     if (res.status === 401) { S.signedOut = true; forgetSaved(); titleScreen(); }
@@ -660,13 +671,16 @@
   const formData = (form) => Object.fromEntries(new FormData(form).entries());
 
   // Two-step delete: first click arms, second click deletes.
-  function dangerBtn(label, fn) {
+  // `name` says what the button acts on, for a screen reader that hears only "X" or "DELETE" otherwise.
+  function dangerBtn(label, fn, name) {
     let armed = false, t;
     const b = h('button', { type: 'button', class: 'btn danger', text: label });
+    const say = () => { if (name) b.setAttribute('aria-label', armed ? `Sure? ${name}` : name); };
+    say();
     b.addEventListener('click', () => {
       if (!armed) {
-        armed = true; b.textContent = 'SURE?';
-        t = setTimeout(() => { armed = false; b.textContent = label; }, 3000);
+        armed = true; b.textContent = 'SURE?'; say();
+        t = setTimeout(() => { armed = false; b.textContent = label; say(); }, 3000);
       } else { clearTimeout(t); fn(); }
     });
     return b;
@@ -1017,9 +1031,8 @@
           l.notes ? h('p', { class: 'notes', text: l.notes }) : null,
           l.attachments.length ? h('div', { class: 'thumbs' }, l.attachments.map((a) => {
             const url = `/api/attachments/${a.id}`;
-            const x = dangerBtn('X', () => act(() => api('DELETE', url)));
+            const x = dangerBtn('X', () => act(() => api('DELETE', url)), `Remove ${a.filename}`);
             x.classList.add('mini');
-            x.setAttribute('aria-label', `Remove ${a.filename}`);
             return h('span', { class: 'thumb' },
               /^image\/(jpeg|png|webp)$/.test(a.mime)
                 ? h('a', { href: url, target: '_blank', rel: 'noopener' }, h('img', { src: url, alt: a.filename, loading: 'lazy' }))
@@ -1027,14 +1040,14 @@
               x);
           })) : null,
           h('div', { class: 'card-actions' },
-            h('button', { type: 'button', class: 'btn', text: 'EDIT', onclick: () => go('log', { log: l }) }),
+            h('button', { type: 'button', class: 'btn', text: 'EDIT', 'aria-label': `Edit ${l.title}, ${fdate(l.date)}`, onclick: () => go('log', { log: l }) }),
             h('label', { class: 'btn', for: `file-${l.id}`, text: '+ FILE' }),
             h('input', { type: 'file', id: `file-${l.id}`, class: 'sr-only', multiple: true, accept: 'image/*,application/pdf', onchange: async (e) => {
               const n = await uploadFiles(l.id, [...e.target.files]);
               await load(); render();
               if (n) { snd.ok(); toast(`${plural(n, 'FILE')} ATTACHED`.toUpperCase()); }
             } }),
-            dangerBtn('DELETE', () => act(() => api('DELETE', `/api/logs/${l.id}`))),
+            dangerBtn('DELETE', () => act(() => api('DELETE', `/api/logs/${l.id}`)), `Delete ${l.title}, ${fdate(l.date)}`),
           ),
         ))),
       );
@@ -1106,7 +1119,7 @@
           h('ul', { class: 'rows' }, v.readings.slice(0, 30).map((r) => h('li', {},
             h('span', { text: `${fdate(r.date)}  ${mi(r.miles)} ${unitOf(v).U}` }),
             r.source === 'obd' ? h('span', { class: 'hint', text: 'DONGLE' }) : null,
-            r.log_id || r.fuel_id ? h('span', { class: 'hint', text: r.log_id ? 'SERVICE' : 'FUEL' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`))),
+            r.log_id || r.fuel_id ? h('span', { class: 'hint', text: r.log_id ? 'SERVICE' : 'FUEL' }) : dangerBtn('X', () => act(() => api('DELETE', `/api/readings/${r.id}`)), `Delete the reading of ${fdate(r.date)}, ${mi(r.miles)}`),
           )))) : null,
       );
     },
@@ -1233,11 +1246,11 @@
                   S.view = 'garage';
                   if (await act(() => api('POST', `/api/vehicles/${x.id}/transfer`, { user_id: m.id }))) { snd.ok(); toast(`${m.name.toUpperCase()} NOW OWNS ${x.name.toUpperCase()}`); } else S.view = 'vehicle-form';
                 }),
-                m.id === S.state.me.id ? null : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id }))),
+                m.id === S.state.me.id ? null : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id })), `Stop sharing with ${m.name}`),
                 chips(m.perms, { user_id: m.id }, m.id === S.state.me.id),
               ])),
             x.invites.map((em) => h('li', { class: 'person' }, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
-              dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em }))),
+              dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em })), `Withdraw the invite for ${em}`),
               chips(x.invite_perms[em] || [], { email: em }, false))),
           ),
           h('p', { class: 'hint', text: 'EVERYONE CAN LOOK. SWITCHES ADD: METER (READINGS, FUEL), LOG (SERVICE RECORDS), SCHEDULE, GLOVEBOX, EDIT (VEHICLE DETAILS), SHARE (THIS LIST).' }),
@@ -1398,7 +1411,7 @@
 
   const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load, render: () => render() });
   const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
-  const M = window.GBMore({ h, api, act, go, S, vehicle, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, render: () => render() });
+  const M = window.GBMore({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, render: () => render() });
   const F = window.GBFun({ h, api, act, go, S, vehicle, unitOf, mi, head, snd, toast, remark, G, LS, addDays, levelTitle, sceneOpts: () => sceneOpts() });
   Object.assign(views, X.views, O.views, M.views, F.views);
   X.music.station = LS.get('station', 0);
