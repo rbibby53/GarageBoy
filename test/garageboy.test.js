@@ -1763,3 +1763,26 @@ test('mechanic: unset until picked, then saved on the account; new body styles a
     assert.equal((await call('GET', '/api/state')).body.vehicles.find((v) => v.id === id).style, style);
   }
 });
+
+test('shop decor: bought with earned points, once each, and can be put away', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+
+  const shop = async () => (await call('GET', '/api/state')).body.shop;
+  assert.equal((await shop()).points, 0);
+  assert.equal((await call('PUT', '/api/me/settings', { decor_buy: 'plant' })).status, 400, 'nothing earned yet');
+  assert.equal((await call('PUT', '/api/me/settings', { decor_buy: 'hot-tub' })).status, 400);
+
+  const { id } = (await call('POST', '/api/vehicles', { name: 'RAV4' })).body;
+  for (let i = 1; i <= 12; i++) await call('POST', `/api/vehicles/${id}/odometer`, { miles: 1000 * i }); // 12 readings, 5 XP each
+  assert.equal((await shop()).points, 60);
+  assert.deepEqual((await call('PUT', '/api/me/settings', { decor_buy: 'plant' })).body.decor, { owned: ['plant'], on: ['plant'] });
+  const after = await call('GET', '/api/state');
+  assert.equal(after.body.shop.points, 0, 'points are XP minus what was spent');
+  assert.equal(after.body.xp, 60, 'spending does not take XP or levels away');
+  assert.equal((await call('PUT', '/api/me/settings', { decor_buy: 'plant' })).status, 400, 'only once');
+  assert.deepEqual((await call('PUT', '/api/me/settings', { decor_on: ['clock'] })).body.decor, { owned: ['plant'], on: [] }, 'only what you own can be shown');
+  assert.deepEqual((await call('PUT', '/api/me/settings', { decor_on: ['plant'] })).body.decor.on, ['plant']);
+});

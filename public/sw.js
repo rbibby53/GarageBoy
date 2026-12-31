@@ -1,9 +1,9 @@
 'use strict';
 // Keeps GarageBoy usable without a connection: the app's own files, and the garage as it was last seen.
 // Everything is fetched from the network first; the copies here are only used when that fails.
-const SHELL = 'garageboy-shell-v2';
+const SHELL = 'garageboy-shell-v3';
 const DATA = 'garageboy-data'; // also cleared by the page on sign-out
-const FILES = ['/', '/style.css', '/sprites.js', '/gus.js', '/extras.js', '/obd.js', '/more.js', '/advance.js', '/app.js',
+const FILES = ['/', '/style.css', '/sprites.js', '/gus.js', '/extras.js', '/obd.js', '/more.js', '/fun.js', '/advance.js', '/app.js',
   '/fonts/press-start-2p.woff2', '/icon.svg', '/icon-192.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {

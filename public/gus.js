@@ -380,6 +380,7 @@ window.GusLines = (() => {
     const make = MAKES[String(v.make || '').trim().toLowerCase()];
     if (make) out.push(...make);
     out.push(...(RIDE_LINES[v.style] || []));
+    if (v.plate && /[A-Z]/.test(v.plate) && !/\d{3}/.test(v.plate)) out.push(fmt(PLATE[hash(v.plate) % PLATE.length], { plate: v.plate })); // only a vanity plate gets a comment
     if ((v.type || 'car') === 'car') out.push(CAT[hash(env.month + ':' + v.id) % CAT.length]);
     out.push(...(TIPS[v.style] || []));
     out.push(...(SEASON_TIPS[env.season] || []));
@@ -426,7 +427,32 @@ window.GusLines = (() => {
     doneAnon: ['You\'re on the wall. Up top!', 'That\'s a good-looking mechanic. High five!'],
   };
 
+  // ---- 1.3: visitors, the radio, the wash bay, the shop counter and other fun
+  const VISITORS = {
+    driver: ['Parts delivery. Sign here. No, I did not order a left-handed wrench. Again.', 'That is the brake cleaner. Leave it by the bench, thanks.', 'Delivery! If it rattles, it was like that when it got here.'],
+    neighbor: ['The neighbor is returning my floor jack. Only three weeks late.', 'Next door borrowed the torque wrench. It came back clean, so I am suspicious.', 'Neighbor says hi, and asks what that noise in their car is. Everyone asks.'],
+    gus: ['Gus stopped by to check my clipboard. It passed. Barely, he says.', 'Gus says the coffee here is worse than his. He drank two cups.'],
+    rosie: ['Rosie timed my last oil change. I am not telling you the number.', 'Rosie dropped in. She re-sorted my sockets without asking. They are better now.'],
+    abayomi: ['Abayomi came by, listened to your engine for two seconds and nodded. That is good news.', 'Abayomi is here. He says something in the bay is humming. It is him.'],
+  };
+  const RADIO = [
+    ['Shop FM. The classics: this loop, and this loop again.', 'Back to the usual station. My wrench hand knows the tempo.'],
+    ['Low and slow. Good for detail work and long thoughts.', 'This one makes every job take ten percent longer. Worth it.'],
+    ['Rally stage! Careful, I torque things faster to this.', 'Fast station. Do not blame me if the tires get rotated twice.'],
+  ];
+  const STATIONS = ['SHOP FM', 'LOW AND SLOW', 'RALLY STAGE'];
+  const WASH_ASK = ['{name} is wearing half the county. Tap the car and grab a sponge.', 'I can write "WASH ME" in that dust, or you can tap the car and scrub.'];
+  const WASH_DONE = ['Look at that shine. It does nothing for the engine and everything for morale.', 'Clean! I can see my moustache in it. Or somebody\'s.', 'Spotless. It will rain tomorrow, that is the rule.'];
+  const KONAMI = ['Up, up, down, down... you know the code! Flames for {name}, on the house, for today.', 'Cheat code accepted. Flames add five horsepower. That is not true, but it feels true.'];
+  const SHOP_BUY = { plant: 'A plant! I will try not to water it with coolant.', clock: 'A clock. Now you can see exactly how long you have been putting things off.', poster: 'That poster makes the wall look ten miles an hour faster.',
+    checker: 'Chequered floor! Now every oil change is a pit stop.', dog: 'A shop dog. Lugnut the cat has been informed and is not speaking to me.', pump: 'A vintage pump. It does not work, which also makes it the cheapest fuel in town.', arcade: 'An arcade cabinet. Productivity in this shop is finished. High score is mine, by the way.' };
+  const SHOP_POOR = ['You are {n} points short. Points come from real work: log a service or a fill-up.', 'Not yet: {n} more points. The car knows a way you could earn them.'];
+  const PLATE = ['"{plate}". Did the plate office laugh, or just you?', 'I read "{plate}" out loud by accident. Good plate.', 'With a plate like "{plate}" you had better keep the rest of it clean.'];
+  const STICKER_NEW = ['New sticker for {name}: {sticker}. I put it on straight. Mostly.'];
+  const CARD = ['One share card, hot off the press. Brag responsibly.'];
+
   const api = {
+    VISITORS, RADIO, STATIONS, WASH_ASK, WASH_DONE, KONAMI, SHOP_BUY, SHOP_POOR, PLATE, STICKER_NEW, CARD,
     LOOK, JOKES, pick, line, fmt, ride, kindOf, milestone, tipsFor, TITLES, LEVEL_UP, TAGLINES,
     HELLO, HELLO_EVENT, HELLO_SEASON, HELLO_TYPE, AWAY, STATUS, WELCOME,
     ODO_FIRST, ODO_STALE, OVER_MILD, OVER_BAD, OVER_SEVERE, SOON, UNKNOWN, DATE_SOON, DATE_LATE, CODE, BATTERY, STRAY, RECALL_OPEN, RECALL_ASK, NUDGE,

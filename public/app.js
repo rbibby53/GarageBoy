@@ -164,6 +164,7 @@
     if (fresh.length) setTimeout(() => { snd.fanfare(); toast(`TROPHY UNLOCKED: ${fresh.map((t) => t.name).join(', ')}`); }, 1800);
     if (!vehicle()) S.vid = S.state.vehicles[0]?.id ?? null;
     LS.set('vid', S.vid);
+    F.announce();
   }
 
   // Runs an action, reloads, re-renders. Shows a toast on failure.
@@ -348,7 +349,7 @@
       toast(before ? `${u.METER} +${mi(n - before)} ${u.U}   +5 XP` : `${u.METER} SET   +5 XP`);
       if (S.view === 'odometer') go('home');
       const big = G.milestone(before, n, v, u, mi);
-      if (big) { snd.fanfare(); remark(big); }
+      if (big) { snd.fanfare(); remark(big); antics.odo = { value: n, start: frame }; }
     }
   }
 
@@ -391,6 +392,9 @@
     if (S.view === 'admin-system') return say({ key: 'view:admin-system', text: 'The back office. Backups, the directory, and the house rules for everyone.' });
     if (S.view === 'admin') return say({ key: 'view:admin', text: 'Every garage in the shop. Pick a ride to look it over. Looking only.' });
     if (S.view === 'crew') return say({ key: 'view:crew:' + G.who, face: 'happy', text: S.state.settings.mechanic ? 'Thinking of switching? No hard feelings. We all share the same clipboard.' : 'Three of us work this shop. Pick who keeps your books. You can switch any time under OPTIONS.' });
+    if (S.view === 'shop') return say({ key: 'view:shop', text: 'The shop counter. Points come from the work you have logged, and spending them never costs you a level.' });
+    if (S.view === 'wash') return say({ key: 'view:wash', text: 'Sponge is in the bucket. Scrub until it shines.' });
+    if (S.view === 'card') return say({ key: 'view:card', text: G.CARD[0] });
     if (S.view === 'look') {
       const text = S.lookLine || G.pick(S.state.me.avatar ? G.LOOK.again : G.LOOK.intro, S.state.today);
       return say({ key: 'look:' + text, text, face: 'happy' });
@@ -584,7 +588,7 @@
       S.inspect ? h('div', { class: 'hud-row admin-bar' + (S.adminEdit ? ' editing' : '') }, h('span', { text: S.adminEdit ? 'ADMIN EDIT MODE: LOGGED' : 'ADMIN VIEW: LOOK ONLY' }),
         S.adminEdit ? h('button', { type: 'button', class: 'btn mini', text: 'LOCK', onclick: () => setEdit(false) }) : dangerBtn('EDIT', () => setEdit(true)),
         h('button', { type: 'button', class: 'btn mini', text: 'EXIT', onclick: exitAdmin })) : null,
-      h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` }), meBtn),
+      h('div', { class: 'hud-row' }, h('span', { class: 'hud-name', text: v.name }), v.plate ? h('span', { class: 'plate', title: 'License plate', text: v.plate }) : null, switcher, h('span', { class: 'hud-lv', text: `LV${st.level} ${levelTitle(st.level)}` }), meBtn),
       sub && sub.toUpperCase() !== v.name.toUpperCase() || ownerFirst(v) ? h('div', { class: 'hud-sub', text: [ownerFirst(v) ? `${ownerFirst(v)}'S` : '', sub].filter(Boolean).join(' ') }) : null,
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'HP' }), bar(v.hp / 100, hpClass(v.hp)), h('span', { class: 'num', text: `${v.hp}/100` })),
       h('div', { class: 'hud-row' }, h('span', { class: 'lbl', text: 'XP' }), bar((st.xp - st.level_xp) / (st.next_level_xp - st.level_xp), 'xp'), h('span', { class: 'num', text: `${st.xp}/${st.next_level_xp}` })),
@@ -594,10 +598,10 @@
 
   let frame = 0;
   // Antics: now and then the mechanic gets up to something. Their own bits come up twice as often as the shared ones.
-  const antics = { act: null, next: 40, honk: 0 };
+  const antics = { act: null, next: 40, honk: 0, visitor: null, visit: 300 + Math.floor(Math.random() * 300), odo: null };
   function startAct() {
     const st = S.state;
-    if (!st || antics.act || S.cheer > frame || S.hood > frame) return;
+    if (!st || antics.act || antics.visitor || S.cheer > frame || S.hood > frame) return;
     const pool = Sprites.acts({ player: !!st.me.avatar }).flatMap((a) => (a.own ? [a, a] : [a]));
     const a = pool[Math.floor(Math.random() * pool.length)];
     if (a) antics.act = { id: a.id, len: a.len, start: frame };
@@ -605,19 +609,21 @@
   function tickAntics() {
     if (antics.act && frame - antics.act.start >= antics.act.len) { antics.act = null; antics.next = frame + 35 + Math.floor(Math.random() * 60); }
     if (!antics.act && !reduceMotion && frame >= antics.next && !document.hidden) startAct();
-  }
-  // Tap the car and it flashes its lights and honks. Tap anywhere else and the mechanic does a bit.
-  $('#scene').addEventListener('click', (e) => {
-    const box = e.currentTarget.getBoundingClientRect(), x = (e.clientX - box.left) / box.width;
-    if (S.state && vehicle() && x < 0.44) { antics.honk = frame + 3; snd.tone(392, 0.09); snd.tone(330, 0.14, 0.1); }
-    else { antics.act = null; startAct(); }
-    drawScene();
-  });
-  function drawScene() {
+    if (antics.odo && frame - antics.odo.start > 44) antics.odo = null;
+    // Now and then somebody walks in: a delivery, the neighbor, or one of the other mechanics.
+    if (antics.visitor && frame - antics.visitor.start >= Sprites.VISIT_LEN) { antics.visitor = null; antics.visit = frame + 700 + Math.floor(Math.random() * 700); }
     const v = S.state && vehicle();
+    if (!antics.visitor && !reduceMotion && frame >= antics.visit && !document.hidden && S.view === 'home' && !gus.lock && !S.inspect && (!v || v.type === 'car')) {
+      const pool = Sprites.visitors(), id = pool[Math.floor(Math.random() * pool.length)];
+      antics.visitor = { id, start: frame }; antics.act = null;
+      setTimeout(() => { if (antics.visitor && !gus.lock && S.view === 'home') remark(G.pick(G.VISITORS[id], id + frame)); }, 3600);
+    }
+  }
+  /** Everything the scene is drawn from. The share card uses the same picture. */
+  function sceneOpts() {
+    const v = S.state && vehicle(), st = S.state;
     const mood = !v ? 'ok' : v.schedule.some((s) => s.status === 'overdue') ? 'bad' : v.schedule.every((s) => s.status === 'ok') ? 'great' : 'ok';
-    const st = S.state;
-    Sprites.scene($('#scene').getContext('2d'), {
+    return {
       color: v?.color, type: v?.type, style: v?.style, frame, mood, showCar: !!v, hp: v?.hp,
       level: st?.level, trophies: st ? st.trophies.filter((t) => t.earned).length : 0,
       music: LS.get('music', false), cat: st ? G.pick([1, 0, 2, 0, 3, 4, 0], 'cat' + st.today) : 0,
@@ -625,7 +631,23 @@
       cel: !!v?.obd?.codes?.some((x) => x.state === 'stored'),
       player: S.view === 'look' && S.look ? S.look : st?.me.avatar, cheer: S.cheer > frame,
       act: antics.act && !(S.cheer > frame) ? { id: antics.act.id, t: frame - antics.act.start } : null, honk: antics.honk > frame,
-    });
+      decor: st?.settings.decor?.on || [], stickers: v ? F.stuck(v).map((s) => s.color) : [], plate: !!v?.plate,
+      washed: !!v && F.washed(v), flames: F.flames(),
+      visitor: antics.visitor ? { id: antics.visitor.id, t: frame - antics.visitor.start } : null,
+      odo: antics.odo ? { value: antics.odo.value, t: frame - antics.odo.start } : null,
+    };
+  }
+  // Tap the car and it flashes its lights and honks. Tap anywhere else and the mechanic does a bit.
+  $('#scene').addEventListener('click', (e) => {
+    const box = e.currentTarget.getBoundingClientRect(), x = (e.clientX - box.left) / box.width;
+    if (S.state && vehicle() && x < 0.44 && F.grimy(vehicle())) return go('wash'); // a dirty car gets a wash, a clean one honks
+    if (S.state && vehicle() && x < 0.44) { antics.honk = frame + 3; snd.tone(392, 0.09); snd.tone(330, 0.14, 0.1); }
+    else { antics.act = null; startAct(); }
+    drawScene();
+  });
+  function drawScene() {
+    const v = S.state && vehicle();
+    Sprites.scene($('#scene').getContext('2d'), sceneOpts());
     Sprites.face($('#portrait').getContext('2d'), gus.talking ? (frame % 2 ? 'talk' : 'idle') : frame % 12 === 11 ? 'blink' : 'idle', gus.face, { type: v?.type, showCar: !!v });
   }
   setInterval(() => { frame++; tickAntics(); drawScene(); }, reduceMotion ? 1500 : 260);
@@ -856,7 +878,7 @@
       const v = vehicle();
       const item = (label, view, badge) => h('button', { type: 'button', class: 'menu-item', onclick: () => go(view) }, h('span', { text: label }), badge ? h('span', { class: 'badge bad', text: badge }) : null);
       const admin = S.state.me.admin ? item('ADMIN', 'admin') : null;
-      if (!v) return h('nav', { class: 'menu', 'aria-label': 'Main menu' }, item('OPTIONS', 'options'), admin);
+      if (!v) return h('nav', { class: 'menu', 'aria-label': 'Main menu' }, item('SHOP', 'shop'), item('OPTIONS', 'options'), admin);
       const n = v.schedule.filter((s) => s.status === 'overdue' || s.status === 'soon').length;
       return h('nav', { class: 'menu', 'aria-label': 'Main menu' },
         item('QUESTS', 'quests', n || null),
@@ -869,6 +891,8 @@
         item('GLOVEBOX', 'glovebox', v.dates.filter((d) => d.status !== 'ok').length + v.recall.open + O.alerts(v) || null),
         item('STATS', 'stats'),
         item('TROPHIES', 'trophies'),
+        item('SHOP', 'shop'),
+        F.grimy(v) ? item('WASH BAY', 'wash') : null,
         item('GARAGE', 'garage'),
         item('OPTIONS', 'options'),
         S.inspect ? null : admin, // while looking at someone's vehicle the way back is above
@@ -1324,6 +1348,11 @@
             if (on) X.music.start(); else X.music.stop();
             render();
           } })),
+          field('RADIO STATION', h('select', { onchange: (e) => {
+            const i = Number(e.target.value);
+            LS.set('station', i); X.music.set(i);
+            remark(G.pick(G.RADIO[i], 'radio' + frame));
+          } }, G.STATIONS.map((name, i) => h('option', { value: i, selected: LS.get('station', 0) === i, text: name }))), LS.get('music', false) ? null : 'Turn MUSIC on to hear it.'),
           h('div', { class: 'opt-row' }, h('span', { text: 'BACKUP (JSON)' }), h('a', { class: 'btn', href: '/api/export', download: '', text: 'DOWNLOAD' })),
           h('div', { class: 'opt-row' }, h('span', { text: 'RESTORE BACKUP' }), file, h('label', { class: 'btn', for: 'import-file', text: 'CHOOSE FILE' })),
         ),
@@ -1370,7 +1399,30 @@
   const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, render: () => render() });
   const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G });
   const M = window.GBMore({ h, api, act, go, S, vehicle, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, render: () => render() });
-  Object.assign(views, X.views, O.views, M.views);
+  const F = window.GBFun({ h, api, act, go, S, vehicle, unitOf, mi, head, snd, toast, remark, G, LS, addDays, levelTitle, sceneOpts: () => sceneOpts() });
+  Object.assign(views, X.views, O.views, M.views, F.views);
+  X.music.station = LS.get('station', 0);
+  // The old cheat code: flames on every car until tomorrow. On a phone, tap the GARAGEBOY badge seven times.
+  const CODE = ['ArrowUp', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowLeft', 'ArrowRight', 'b', 'a'];
+  let codeAt = 0, taps = [];
+  const cheat = () => {
+    if (!S.state) return;
+    LS.set('flames', S.state.today);
+    snd.fanfare();
+    const v = vehicle();
+    remark(G.fmt(G.pick(G.KONAMI, 'code' + frame), { name: v ? v.name : 'the shop' }));
+    drawScene();
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.target.closest?.('input, textarea, select')) return;
+    codeAt = e.key.toLowerCase() === CODE[codeAt].toLowerCase() ? codeAt + 1 : e.key === CODE[0] ? 1 : 0;
+    if (codeAt === CODE.length) { codeAt = 0; cheat(); }
+  });
+  $('.brand').addEventListener('click', () => {
+    const now = Date.now();
+    taps = [...taps.filter((t) => now - t < 3000), now];
+    if (taps.length >= 7) { taps = []; cheat(); }
+  });
   // Browsers only allow audio after a click or key press, so the music waits for one.
   const startMusic = () => { if (LS.get('music', false)) X.music.start(); };
   document.addEventListener('pointerdown', startMusic, { once: true });
@@ -1378,8 +1430,8 @@
 
   function render() {
     if (!S.state) return;
-    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'crew', 'admin', 'admin-system', 'costs', 'outbox'].includes(S.view);
-    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look', 'crew', 'costs', 'outbox'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
+    const needsVehicle = !['home', 'vehicle-form', 'options', 'look', 'crew', 'shop', 'admin', 'admin-system', 'costs', 'outbox'].includes(S.view);
+    if (S.inspect && ['garage', 'options', 'trophies', 'vehicle-form', 'look', 'crew', 'shop', 'card', 'wash', 'costs', 'outbox'].includes(S.view)) { S.inspect = null; S.adminEdit = false; } // those screens are about you
     // A new player makes their sprite first (LATER puts it off until the next visit).
     let later = false;
     try { later = sessionStorage.getItem('gb.lookLater') === '1'; } catch { /* ignore */ }

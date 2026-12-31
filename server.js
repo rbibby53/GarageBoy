@@ -367,12 +367,22 @@ function createApp(dbPath, config = {}) {
   const CONSOLES = ['color', 'advance', 'classic'];
   // Who keeps your books. Empty until you have picked, so a new player is asked once.
   const MECHANICS = ['gus', 'rosie', 'abayomi'];
+  // Things for the shop, bought with XP you have earned. Spending does not lower your level: points are XP minus what you spent.
+  const DECOR = [
+    ['plant', 'POTTED PLANT', 60], ['clock', 'WALL CLOCK', 80], ['poster', 'RACE POSTER', 100], ['checker', 'CHEQUERED FLOOR', 200],
+    ['dog', 'SHOP DOG', 250], ['pump', 'VINTAGE GAS PUMP', 300], ['arcade', 'ARCADE CABINET', 400],
+  ];
+  const decorOf = (s) => {
+    const ids = DECOR.map((d) => d[0]);
+    const owned = Array.isArray(s.decor?.owned) ? ids.filter((id) => s.decor.owned.includes(id)) : [];
+    return { owned, on: Array.isArray(s.decor?.on) ? owned.filter((id) => s.decor.on.includes(id)) : [] };
+  };
   const settingsOf = (user) => {
     const packs = instance().packs;
     let s = {};
     try { s = JSON.parse(user.settings) || {}; } catch { /* keep defaults */ }
     const topic = typeof s.notify?.topic === 'string' ? s.notify.topic : '';
-    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', console: CONSOLES.includes(s.console) ? s.console : 'color', mechanic: MECHANICS.includes(s.mechanic) ? s.mechanic : '', dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
+    return { call_me: typeof s.call_me === 'string' ? s.call_me : '', console: CONSOLES.includes(s.console) ? s.console : 'color', mechanic: MECHANICS.includes(s.mechanic) ? s.mechanic : '', decor: decorOf(s), dlc: { boats: !!s.dlc?.boats && packs.boats, offroad: !!s.dlc?.offroad && packs.offroad }, notify: { topic, enabled: !!s.notify?.enabled && !!topic } };
   };
 
   // ---- access control -------------------------------------------------------
@@ -496,15 +506,21 @@ function createApp(dbPath, config = {}) {
       .all(user.id).map((v) => vehicleState(v, today));
   }
 
-  function buildState(user) {
-    const today = due.today();
-    const vehicles = vehiclesFor(user);
-    // XP is personal: you earn it for what you logged yourself.
+  // XP is personal: you earn it for what you logged yourself.
+  function xpOf(user) {
     const n = (sql) => q(sql).get(user.id).n;
-    const xp = n('SELECT COUNT(*) AS n FROM service_logs WHERE user_id = ?') * 40
+    return n('SELECT COUNT(*) AS n FROM service_logs WHERE user_id = ?') * 40
       + n('SELECT COUNT(*) AS n FROM service_log_items i JOIN service_logs l ON l.id = i.log_id WHERE l.user_id = ?') * 15
       + n('SELECT COUNT(*) AS n FROM odometer_readings WHERE user_id = ? AND log_id IS NULL AND fuel_id IS NULL') * 5
       + n('SELECT COUNT(*) AS n FROM fuel_logs WHERE user_id = ?') * 10;
+  }
+  const spentOn = (owned) => DECOR.reduce((t, [id, , price]) => t + (owned.includes(id) ? price : 0), 0);
+
+  function buildState(user) {
+    const today = due.today();
+    const vehicles = vehiclesFor(user);
+    const xp = xpOf(user);
+    const decor = settingsOf(user).decor;
     const level = due.levelFor(xp);
     return {
       today, vehicles, xp, level, level_xp: due.xpForLevel(level), next_level_xp: due.xpForLevel(level + 1),
@@ -514,6 +530,7 @@ function createApp(dbPath, config = {}) {
       settings: settingsOf(user),
       instance: instance(),
       trophies: extras.achievements(user, vehicles),
+      shop: { points: xp - spentOn(decor.owned), items: DECOR.map(([id, name, price]) => ({ id, name, price, owned: decor.owned.includes(id), on: decor.on.includes(id) })) },
       obd: obd.userObd(user),
       features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
@@ -635,6 +652,17 @@ function createApp(dbPath, config = {}) {
       if (b.mechanic != null) {
         if (!MECHANICS.includes(b.mechanic)) throw bad('mechanic is gus, rosie or abayomi');
         s.mechanic = b.mechanic;
+      }
+      if (b.decor_buy != null) {
+        const item = DECOR.find((d) => d[0] === b.decor_buy);
+        if (!item) throw bad('the shop does not stock that');
+        if (s.decor.owned.includes(item[0])) throw bad('you already own that');
+        if (xpOf(user) - spentOn(s.decor.owned) < item[2]) throw bad('not enough points yet: log some work first');
+        s.decor.owned.push(item[0]); s.decor.on.push(item[0]);
+      }
+      if (b.decor_on != null) {
+        if (!Array.isArray(b.decor_on)) throw bad('decor is a list');
+        s.decor.on = s.decor.owned.filter((id) => b.decor_on.includes(id));
       }
       if (b.console != null) {
         if (!CONSOLES.includes(b.console)) throw bad('console is color, advance or classic');
