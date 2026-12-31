@@ -94,9 +94,11 @@ void Store::drop(size_t i) {
 
 bool Store::put(const Record& r) {
   std::lock_guard<std::recursive_mutex> l(lock_);
-  // Full: the oldest recording goes first, being the biggest and least needed, then the oldest of anything.
+  // Full: the oldest recording goes first, being the biggest and least needed, then the oldest check or trip.
+  // The result of clearing the codes goes last of all: it is the only record of something done to the car.
   while (!entries_.empty() && (entries_.size() >= max_files_ || bytes_ + r.json.size() > max_bytes_)) {
-    const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.kind == 'e'; });
+    auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.kind == 'e'; });
+    if (it == entries_.end()) it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.kind != 'r'; });
     drop(it == entries_.end() ? 0 : static_cast<size_t>(it - entries_.begin()));
   }
   Entry e{next_++, r.kind, r.id, r.json.size()};

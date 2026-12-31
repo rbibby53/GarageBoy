@@ -40,6 +40,7 @@ Units are always metric. Use `null` for anything the car does not report.
 ```
 
 - `odometer_km` is PID `A6`, `since_clear_km` is PID `31`. Send both when you have both.
+- GarageBoy refuses the whole record for one value out of range, so send `null` (or leave an `extra` out) instead: `odometer_km` takes 0 to 5 000 000, `outside_c` -60 to 100. A sensor that is not fitted often reads all ones, `FF`.
 - `battery_rest_v` is measured by the dongle before the engine starts.
 - `monitors` lists only the ones the car has: `true` is finished.
 - `odometer_km` may also come from the maker's own reading, see below.
@@ -105,7 +106,7 @@ GarageBoy cannot reach the dongle, so the dongle fetches what is asked of it. `c
 { "commands": [ { "id": "12", "do": "read" }, { "id": "13", "do": "clear" } ] }
 ```
 
-A command stays in every answer until it is carried out, cancelled or too old. One that is no longer listed must not be carried out.
+A command stays in every answer until it is carried out, cancelled or too old. One that is no longer listed must not be carried out. The answer does not say how old a command is, so an answer is only good for a short while: see the rules for clearing.
 
 - **`read`**, open for 7 days: send a fresh `check`. No reference to the command is needed, since any check dated after the request answers it. Leave `battery_rest_v` out, or the same morning's voltage counts twice.
 - **`clear`**, open for an hour, owner only: erase the codes with service `04`. Send, in this order, a `check` from just before, the `result`, and a `check` from after.
@@ -119,8 +120,13 @@ A command stays in every answer until it is carried out, cancelled or too old. O
 Rules for clearing:
 
 1. Only with the ignition on, the engine off (rpm 0) and the car standing (speed 0), read right before. That is the state in which J1979 has every car accept it.
-2. Only after the codes and their freeze frame have been read and stored.
-3. If the car drives off first, drop the command.
+2. Rpm 0 and speed 0 are not proof of that state: a car with auto start-stop reports them in gear at a junction, and so does a hybrid that is ready to drive. Clear only after an ignition cycle: the car stopped answering (the firmware wants 10 seconds of silence), then answers again with rpm 0 and speed 0. If the dongle can measure the battery, it must also not be charging (the firmware: under 13.0 V).
+3. Only on a `clear` listed in an answer that is fresh. Ask again right before clearing, and go ahead only if the command is in an answer less than 30 seconds old. On no answer, drop the command: it may have been cancelled, or be over its hour.
+4. Only in the car the command is for, by the VIN the car reports at that moment. A car that reports no VIN is not cleared.
+5. Only after the codes and their freeze frame have been read and the `check` holding them has been stored where a power cut cannot reach it. If storing fails, do not clear. A car that answers that it holds no freeze frame (`42 02 00 00 00`) may be cleared; one that does not answer the freeze-frame request may not. The firmware asks for the freeze frame of stored codes only, not of pending ones.
+6. With no stored and no pending code, do not send `04`: it would only erase the finished self-tests. Send the `check` and no `result`; the command then runs out by itself.
+7. If the car drives off first, drop the command.
+8. Never drop a `result` to make room for other records.
 
 ## Health readings by the standard
 
@@ -132,7 +138,7 @@ Any car may be asked for these. Each is used only if the car answers.
 | Permanent codes | service `0A` | as `03` |
 | Distance with the light on | PID `21` | `d0 d1`, km |
 | Catalyst, bank 1 and 2 | PID `3C`, `3D` | `(d0 d1) / 10 - 40` C, the hotter one |
-| Outside air | PID `46` | `d0 - 40` C |
+| Outside air | PID `46` | `d0 - 40` C, left out beyond -60 to 100 |
 | Engine oil | PID `5C` | `d0 - 40` C, where the maker's own is not known |
 
 ## Readings beyond the standard

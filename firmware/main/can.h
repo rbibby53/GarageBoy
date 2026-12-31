@@ -10,7 +10,10 @@ class TwaiBus : public gb::CanBus {
   ~TwaiBus() override { close(); }
   // Listens first and only transmits once the speed is known to be right: a node talking at the wrong
   // speed disturbs the car's own traffic.
-  bool open();
+  // ask_unheard: if nothing at all is heard, take 500 kbit/s. For cars that keep the plug silent until
+  // asked, and only at the owner's word (`set gateway on`); otherwise a silent bus is left alone.
+  bool open(bool ask_unheard = false);
+  bool quiet() const { return quiet_; }  // open() failed because there was nothing to hear
   void close();
   uint32_t bitrate() const { return bitrate_; }
 
@@ -30,5 +33,6 @@ class TwaiBus : public gb::CanBus {
   QueueHandle_t rx_ = nullptr;
   uint32_t bitrate_ = 0;
   bool ext_ = false;
+  bool quiet_ = false;
   volatile bool sent_ = false;
 };

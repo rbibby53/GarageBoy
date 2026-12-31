@@ -54,7 +54,7 @@ void init() {
   ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 }
 
-bool join(const Settings& s, uint32_t timeout_ms, const std::atomic<bool>* go) {
+bool join(const Settings& s, uint32_t timeout_ms, const std::function<bool()>& go) {
   wifi_config_t w = {};
   memcpy(w.sta.ssid, s.ssid.data(), std::min(s.ssid.size(), sizeof w.sta.ssid));
   memcpy(w.sta.password, s.pass.data(), std::min(s.pass.size(), sizeof w.sta.password));
@@ -65,7 +65,7 @@ bool join(const Settings& s, uint32_t timeout_ms, const std::atomic<bool>* go) {
   wanted = true;
   if (esp_wifi_set_config(WIFI_IF_STA, &w) != ESP_OK || esp_wifi_start() != ESP_OK) return false;
   const int64_t until = esp_timer_get_time() + timeout_ms * 1000LL;
-  while (esp_timer_get_time() < until && (!go || *go)) {
+  while (esp_timer_get_time() < until && (!go || go())) {
     esp_task_wdt_reset();
     if (xEventGroupWaitBits(events, kUp, pdFALSE, pdTRUE, pdMS_TO_TICKS(1000)) & kUp) return true;
   }
@@ -140,6 +140,7 @@ static const char* explain(int status) {
 
 const char* upload(const Settings& s, gb::Store& store, const std::string& vin, std::vector<gb::Command>& commands) {
   const char* fw = esp_app_get_description()->version;
+  if (!url_allowed(s.url, s.plain)) return "the address is not https; `set plain on` allows http";
   std::string answer;
   // An empty report first: it proves the key and brings the right time, needed before dating anything.
   int status = post(s, std::string("{\"v\":1,\"fw\":\"") + fw + "\",\"vin\":\"" + vin + "\",\"records\":[]}", answer);

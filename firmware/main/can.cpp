@@ -90,7 +90,8 @@ TwaiBus::Heard TwaiBus::listen(uint32_t bitrate) {
   return frames >= 3 ? Heard::kFrames : r.bus_err_num ? Heard::kErrors : Heard::kNothing;
 }
 
-bool TwaiBus::open() {
+bool TwaiBus::open(bool ask_unheard) {
+  quiet_ = false;
   board::can_awake(true);
   uint32_t rate = 0;
   bool errors = false;
@@ -99,8 +100,17 @@ bool TwaiBus::open() {
     if (h == Heard::kFrames) { rate = r; break; }
     errors |= h == Heard::kErrors;
   }
-  // Cars with a gateway keep the diagnostic pins silent until asked. 500k is what nearly all of them use.
-  if (!rate && !errors) rate = 500000;
+  // Cars with a gateway keep the diagnostic pins silent until asked. 500k is what nearly all of them use,
+  // but it is a guess, and a wrong one puts error frames on a 250k bus: only if the owner has said so.
+  if (!rate && !errors) {
+    if (ask_unheard) {
+      rate = 500000;
+    } else {
+      quiet_ = true;
+      board::can_awake(false);
+      return false;
+    }
+  }
   if (!rate) {
     ESP_LOGW(TAG, "there is traffic, but not at 500 or 250 kbit/s; or the wiring is bad");
     board::can_awake(false);

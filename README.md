@@ -95,7 +95,7 @@ What it brings in:
 What you can ask of it, under GLOVEBOX:
 
 - **READ THE CAR NOW**: start the engine at home and leave the car standing. The dongle checks in over home Wi-Fi and sends fresh readings. It cannot be reached while the car is parked and off, because then both it and the car's computers sleep; the request waits up to 7 days, and any drive answers it too.
-- **CLEAR CODES** (owner only): turns the check engine light off. Ask, start the engine at home, and when the page says so turn the engine off and the ignition back on. The codes are saved first and stay under PAST CODES. It fixes nothing, and it restarts the emissions self-tests, so do not do it shortly before a test. An unused request is dropped after an hour. CANCEL works until the engine is off; after that the dongle no longer hears it.
+- **CLEAR CODES** (owner only): turns the check engine light off. Ask, start the engine at home, and when the page says so switch the car off completely, wait about 15 seconds, and switch the ignition back on without starting it. A stopped engine alone is not enough: the dongle wants to see the ignition go off and on, so a start-stop car at a junction is never cleared. It needs home Wi-Fi at that moment, because it asks GarageBoy once more right before clearing. The codes are saved first and stay under PAST CODES. It fixes nothing, and it restarts the emissions self-tests, so do not do it shortly before a test. An unused request is dropped after an hour. CANCEL works until that last check, seconds before the codes go. If the car has no stored or pending code, nothing is cleared and the request runs out.
 
 Setup:
 

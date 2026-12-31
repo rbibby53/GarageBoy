@@ -23,6 +23,8 @@ void Settings::load() {
   key = get(h, "key");
   vin = get(h, "vin");
   sense = get(h, "sense") == "on";
+  gateway = get(h, "gateway") == "on";
+  plain = get(h, "plain") == "on";
   const float r = strtof(get(h, "ratio").c_str(), nullptr);
   if (r > 1 && r < 50) ratio = r;
   nvs_close(h);
@@ -32,12 +34,12 @@ bool Settings::set(const std::string& name, const std::string& value) {
   std::string v = value;
   if (name == "url") {
     while (!v.empty() && v.back() == '/') v.pop_back();
-    if (v.rfind("http://", 0) != 0 && v.rfind("https://", 0) != 0) return false;
+    if (!url_allowed(v, plain)) return false;
   } else if (name == "key") {
     if (v.rfind("gbd_", 0) != 0) return false;
   } else if (name == "vin") {
     if (!v.empty() && !gb::valid_vin(v)) return false;
-  } else if (name == "sense") {
+  } else if (name == "sense" || name == "gateway" || name == "plain") {
     if (v != "on" && v != "off") return false;
   } else if (name == "ratio") {
     const float r = strtof(v.c_str(), nullptr);

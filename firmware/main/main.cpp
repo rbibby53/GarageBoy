@@ -2,12 +2,14 @@
 //
 // With the 12 V divider (`set sense on`): asleep, waking every 10 s for a look at the battery voltage.
 // Only when that says the engine is running does anything go out on the car's bus.
-// Without it (on the bench, on USB power): never sleeps, and asks the car every 10 s.
+// Without it (on the bench, on USB power): never sleeps, and tries the car every 10 s. A car that does not
+// answer is tried less and less often, unless a computer is attached.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <set>
 
@@ -29,6 +31,10 @@
 static const char* TAG = "dongle";
 static constexpr float kPeekS = 10;
 static constexpr uint32_t kFindHomeMs = 3 * 60 * 1000;
+static constexpr double kOrderFreshS = 30;  // how old GarageBoy's word on a request to clear may be when it is used
+#ifndef GB_QUEUE_DIR
+#define GB_QUEUE_DIR "/q"  // where the queue's partition is mounted; the test on a PC puts it elsewhere
+#endif
 
 // Survives deep sleep, not a power cut.
 RTC_DATA_ATTR static gb::RestVolts rest;
@@ -66,17 +72,18 @@ static std::string random_id() {
 // GarageBoy cannot call the dongle, so the dongle asks: while the car stands with its engine running and
 // home Wi-Fi is in reach, and after every drive.
 
-static std::mutex orders_lock;                 // for the three below
+static std::mutex orders_lock;                 // for the four below
 static std::string in_car;                     // VIN of the car it was last in
 static std::string clear_order;                // id of a request to clear the codes
+static double clear_seen;                      // when GarageBoy last listed it, in seconds()
 static std::string read_order;                 // same for a fresh reading
 
 static void take_orders(const std::vector<gb::Command>& commands) {
   std::lock_guard<std::mutex> l(orders_lock);
-  clear_order.clear();  // no longer in the answer: cancelled, or done
+  clear_order.clear();  // no longer in the answer: cancelled, too old, or done
   read_order.clear();
   for (const auto& c : commands) {
-    if (c.what == "clear") clear_order = c.id;
+    if (c.what == "clear") clear_order = c.id, clear_seen = seconds();
     if (c.what == "read") read_order = c.id;
   }
 }
@@ -87,6 +94,13 @@ static std::string order(const std::string& which) {
 static void forget(std::string& which) {
   std::lock_guard<std::mutex> l(orders_lock);
   which.clear();
+}
+// GarageBoy could not be asked. Whether the request to clear still stands is not known, so it does not.
+static void lost_touch() { forget(clear_order); }
+// The request to clear, if GarageBoy listed it moments ago. It may have been cancelled since an older answer.
+static std::string fresh_clear() {
+  std::lock_guard<std::mutex> l(orders_lock);
+  return !clear_order.empty() && seconds() - clear_seen <= kOrderFreshS ? clear_order : "";
 }
 
 // Talks to GarageBoy during a drive, in a task of its own so the car is still read every second.
@@ -119,12 +133,14 @@ class HomeLink {
       if (!standing_) { wait_ms(500); continue; }
       pause(5);  // not at every stop sign
       if (!standing_) continue;
-      if (!net::join(settings, 20000, &standing_)) { pause(60); continue; }
+      if (!net::join(settings, 20000, [this] { return standing_.load(); })) { pause(60); continue; }
       while (standing_) {
         std::vector<gb::Command> commands;
         const char* problem = net::upload(settings, *store, order(in_car), commands);
-        if (problem) ESP_LOGW(TAG, "not uploaded: %s", problem);
-        else take_orders(commands);
+        if (problem) {
+          ESP_LOGW(TAG, "not uploaded: %s", problem);
+          lost_touch();
+        } else take_orders(commands);
         pause(problem ? 30 : 5);
       }
       net::leave();
@@ -134,17 +150,22 @@ class HomeLink {
 };
 static HomeLink home;
 
-static const char* send_home(uint32_t timeout_ms) {
-  if (settings.ssid.empty() || settings.url.empty() || settings.key.empty()) return "set ssid, pass, url and key first";
-  const char* problem = "home Wi-Fi not found";
-  if (net::join(settings, timeout_ms)) {
-    std::vector<gb::Command> commands;
-    problem = net::upload(settings, *store, order(in_car), commands);
-    if (!problem) take_orders(commands);
-    net::leave();
+// go: asked about once a second while looking for the network; false gives up.
+static const char* send_home(uint32_t timeout_ms, const std::function<bool()>& go = nullptr) {
+  const char* problem = "set ssid, pass, url and key first";
+  if (!settings.ssid.empty() && !settings.url.empty() && !settings.key.empty()) {
+    problem = "home Wi-Fi not found";
+    if (net::join(settings, timeout_ms, go)) {
+      std::vector<gb::Command> commands;
+      problem = net::upload(settings, *store, order(in_car), commands);
+      if (!problem) take_orders(commands);
+      net::leave();
+    }
   }
-  if (problem) ESP_LOGW(TAG, "not uploaded: %s (%u waiting)", problem, static_cast<unsigned>(store->count()));
-  else ESP_LOGI(TAG, "GarageBoy is up to date");
+  if (problem) {
+    lost_touch();
+    ESP_LOGW(TAG, "not uploaded: %s (%u waiting)", problem, static_cast<unsigned>(store->count()));
+  } else ESP_LOGI(TAG, "GarageBoy is up to date");
   return problem;
 }
 
@@ -156,8 +177,14 @@ static gb::Env drive_env() {
   return env;
 }
 
-// Returns whether there was a drive worth the name.
-static bool drive(gb::ObdClient& car) {
+struct Driven {
+  bool counts = false;      // there is something to report
+  bool ran = false;         // the engine turned or the car moved
+  bool went_quiet = false;  // it ended with the car no longer answering: the ignition went off
+  bool unasked = false;     // nothing was heard on the bus, so nothing was sent
+};
+
+static Driven drive(gb::ObdClient& car) {
   gb::Drive d(car, drive_env(), rest.value(), settings.vin);
   gb::EndWatch end(rules());
   driving = true;
@@ -181,8 +208,7 @@ static bool drive(gb::ObdClient& car) {
     if (const std::string id = order(read_order); !id.empty() && answered && answered_orders.insert(id).second) {
       for (const auto& r : d.snapshot()) if (!store->put(r)) ESP_LOGE(TAG, "could not save a reading");
     }
-    // The engine is off, the ignition is not, and there are codes to clear: the drive ends here.
-    if (d.ran() && answered && d.rpm() == 0 && d.speed() == 0 && !order(clear_order).empty()) over = true;
+    // A request to clear the codes does not end the drive: rpm 0 is also a start-stop car at a light.
     if (t - saved >= 10 && (d.ran() || !settings.sense)) {  // power can go at any moment
       saved = t;
       if (!store->checkpoint(d.summary())) ESP_LOGW(TAG, "could not save the drive so far");
@@ -192,56 +218,117 @@ static bool drive(gb::ObdClient& car) {
   d.finish();
   { std::lock_guard<std::mutex> l(orders_lock); in_car = d.vin(); }
   // On the bench a car with only the ignition on is worth a report; in use it is not a drive.
-  const bool counts = d.ran() || !settings.sense;
-  if (counts) {
+  Driven out;
+  out.ran = d.ran();
+  out.counts = d.ran() || !settings.sense;
+  out.went_quiet = end.silent();
+  if (out.counts) {
     bool ok = true;
     for (const auto& r : d.summary()) ok &= store->put(r);
     if (ok) store->clear_checkpoint(); else ESP_LOGE(TAG, "could not save the drive");
   }
   driving = false;
   ESP_LOGI(TAG, "drive over after %.0f s, %u records waiting", d.seconds(), static_cast<unsigned>(store->count()));
-  return counts;
+  return out;
 }
 
-// Waits up to three minutes for the ignition to be on with the engine off, then clears the codes.
-static void clear_if_asked() {
-  const std::string id = order(clear_order), vin = order(in_car);
-  if (id.empty() || vin.empty()) return;
-  ESP_LOGI(TAG, "asked to clear the codes: ignition on, engine off");
-  for (const double until = seconds() + 180; seconds() < until;) {
-    std::vector<gb::Record> records;
-    bool running = false;
+// One attempt, with everything read again. True if it is settled: cleared, refused or nothing to clear.
+static bool clear_now(const std::string& vin, const std::string& id) {
+  bool settled = false;
+  TwaiBus bus;
+  gb::ObdClient car(bus);
+  if (bus.open(settings.gateway) && car.connect()) {
+    bool before = true;
+    const auto save = [&](const gb::Record& r) {
+      // The last word on the request, right before the codes go: is GarageBoy's answer still fresh?
+      if (before && fresh_clear() != id) return false;
+      before = false;
+      if (store->put(r)) return true;
+      ESP_LOGE(TAG, "could not save the %s", r.kind == 'r' ? "result" : "reading");
+      return false;
+    };
+    settled = !gb::clear_codes(car, drive_env(), vin, id, wait_ms, save).empty();
+  }
+  bus.close();
+  board::can_awake(false);
+  return settled;
+}
+
+// Clears the codes if that was asked for, and only once the ignition has been off and is on again with the
+// engine stopped. A stopped engine alone is not enough: a start-stop car in gear at a junction and a hybrid
+// that is switched on both report rpm 0. Waits up to three minutes for it.
+// went_quiet: the car has already stopped answering since it last ran.
+static void clear_if_asked(bool& went_quiet) {
+  const std::string vin = order(in_car);
+  if (order(clear_order).empty() || vin.empty()) return;
+  ESP_LOGI(TAG, "asked to clear the codes: ignition off, then on with the engine off");
+  double silent_since = -1;
+  for (const double until = seconds() + 180; seconds() < until && !order(clear_order).empty();) {
+    bool running = false, ready = false;
     {
       TwaiBus bus;
       gb::ObdClient car(bus);
-      if (bus.open() && car.connect()) {
-        running = car.value(0x0C) > 0 || car.value(0x0D) > 0;
-        if (!running) records = gb::clear_codes(car, drive_env(), vin, id, wait_ms);
+      const bool opened = bus.open(settings.gateway);
+      if (opened && car.connect()) {
+        silent_since = -1;
+        const float rpm = car.value(0x0C), speed = car.value(0x0D);
+        running = rpm > 0 || speed > 0;
+        // With the divider the battery has to agree: an engine that runs, or a hybrid that is ready, charges it.
+        ready = went_quiet && rpm == 0 && speed == 0 && (!settings.sense || volts() < rules().off_volts);
+      } else if (opened || bus.quiet()) {
+        // No answer for as long as ends a drive, not a single lost frame.
+        if (silent_since < 0) silent_since = seconds();
+        else if (seconds() - silent_since >= gb::EndWatch::kSilentS) went_quiet = true;
       }
       bus.close();
       board::can_awake(false);
     }
-    for (const auto& r : records) if (!store->put(r)) ESP_LOGE(TAG, "could not save the result");
-    if (!records.empty() || running) break;  // done, or off on another drive
+    if (running) break;  // off on another drive
+    if (ready) {
+      // Ask GarageBoy once more: the request may have been cancelled or run out since. If it cannot be
+      // reached, send_home drops the request.
+      send_home(20000);
+      const std::string id = fresh_clear();
+      if (id.empty() || clear_now(vin, id)) break;
+    }
     wait_ms(2000);
   }
   forget(clear_order);
 }
 
-static bool try_drive() {
+static Driven try_drive() {
   TwaiBus bus;
   gb::ObdClient car(bus);
-  const bool found = bus.open() && car.connect();
-  const bool drove = found && drive(car);
+  Driven d;
+  if (!bus.open(settings.gateway)) d.unasked = bus.quiet();
+  else if (car.connect()) d = drive(car);
   bus.close();
   board::can_awake(false);
-  return drove;
+  return d;
 }
+
+// While looking for home Wi-Fi after a drive: is the engine running again? A start-stop car at a long light,
+// or a short stop on the way. Only the battery voltage can say without talking to the car.
+struct EngineBack {
+  bool low = false, back = false;
+  bool look() {
+    if (!settings.sense || back) return back;
+    const float v = volts();
+    if (v < rules().off_volts) low = true;
+    else if (low && v >= rules().on_volts) back = true;
+    return back;
+  }
+};
 
 // What the car can tell us: the first thing to run on a new one.
 static void scan() {
   TwaiBus bus;
-  if (!bus.open()) { printf("Could not use the bus. Check CAN-H, CAN-L and ground.\n"); return; }
+  if (!bus.open(settings.gateway)) {
+    if (bus.quiet()) printf("Nothing heard on the bus, so nothing was sent. Is the ignition on? If it is, check CAN-H, CAN-L and ground.\n"
+                            "Some cars keep the plug silent until asked: `set gateway on` makes the dongle ask at 500 kbit/s anyway.\n");
+    else printf("Could not use the bus. Check CAN-H, CAN-L and ground.\n");
+    return;
+  }
   gb::ObdClient car(bus);
   if (!car.connect()) {
     printf("No answer at %lu kbit/s. Is the ignition on?\n", static_cast<unsigned long>(bus.bitrate() / 1000));
@@ -297,8 +384,8 @@ static void scan() {
 static void sweep() {
   TwaiBus bus;
   gb::ObdClient car(bus);
-  if (!bus.open() || !car.connect()) {
-    printf("No answer. Is the ignition on?\n");
+  if (!bus.open(settings.gateway) || !car.connect()) {
+    printf("No answer. Is the ignition on?%s\n", bus.quiet() ? " Nothing was heard on the bus; see `scan`." : "");
   } else {
     const std::string vin = car.vin();
     const auto* units = gb::sweep_for(vin.empty() ? settings.vin : vin);
@@ -324,7 +411,9 @@ static void sweep() {
 
 static int cmd_set(int argc, char** argv) {
   if (argc != 3 || !settings.set(argv[1], argv[2])) {
-    printf("set ssid|pass|url|key|vin|sense <value>   (quotes around spaces; sense is on or off)\n");
+    if (argc == 3 && !strcmp(argv[1], "url") && !strncmp(argv[2], "http://", 7) && !settings.plain)
+      printf("http:// lets anyone on the network read the key and send the dongle requests. `set plain on` first if you mean it.\n");
+    else printf("set ssid|pass|url|key|vin|sense|gateway|plain <value>   (quotes around spaces; the last three are on or off)\n");
     return 1;
   }
   printf("saved\n");
@@ -332,8 +421,9 @@ static int cmd_set(int argc, char** argv) {
 }
 static int cmd_status(int, char**) {
   printf("firmware %s, %s\n", esp_app_get_description()->version, driving ? "recording a drive" : "waiting for a drive");
-  printf("ssid %s, pass %s, url %s, key %s, vin %s, sense %s\n", settings.ssid.empty() ? "-" : settings.ssid.c_str(), settings.pass.empty() ? "-" : "set",
-         settings.url.empty() ? "-" : settings.url.c_str(), settings.key.empty() ? "-" : "set", settings.vin.empty() ? "from the car" : settings.vin.c_str(), settings.sense ? "on" : "off");
+  printf("ssid %s, pass %s, url %s, key %s, vin %s, sense %s, gateway %s, plain %s\n", settings.ssid.empty() ? "-" : settings.ssid.c_str(), settings.pass.empty() ? "-" : "set",
+         settings.url.empty() ? "-" : settings.url.c_str(), settings.key.empty() ? "-" : "set", settings.vin.empty() ? "from the car" : settings.vin.c_str(), settings.sense ? "on" : "off",
+         settings.gateway ? "on" : "off", settings.plain ? "on" : "off");
   printf("%u records waiting, %u bytes; clock %s\n", static_cast<unsigned>(store->count()), static_cast<unsigned>(store->bytes()), net::now() ? gb::iso_time(net::now()).c_str() : "not set");
   if (settings.sense) printf("battery %.2f V\n", board::volts(settings.ratio));
   return 0;
@@ -366,7 +456,7 @@ static void start_console() {
   ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&dev, &c, &repl));
   const struct { const char* name; const char* help; esp_console_cmd_func_t f; } list[] = {
       {"status", "Settings, queue and clock", cmd_status},
-      {"set", "set ssid|pass|url|key|vin|sense <value>", cmd_set},
+      {"set", "set ssid|pass|url|key|vin|sense|gateway|plain <value>", cmd_set},
       {"scan", "Ask the car what it supports (ignition on)", cmd_scan},
       {"sweep", "Print raw maker-specific answers, parked with the ignition on", cmd_sweep},
       {"upload", "Join Wi-Fi, check the key and send what is queued", cmd_upload},
@@ -390,7 +480,9 @@ static bool should_ask(float dt) {
   const float v = volts();
   if (settings.sense && !gb::may_ask(rules(), v)) {
     if (!std::isnan(v)) rest.add(v, dt);
-    backoff.reset();
+    // Only a battery that is clearly not being charged starts the count afresh. A charger floating right at
+    // the threshold dips under it every few readings, and must not have the car asked each time it comes back.
+    if (v < rules().off_volts) backoff.reset(); else backoff.ready(dt);
     return false;
   }
   return backoff.ready(dt);
@@ -416,32 +508,39 @@ extern "C" void app_main() {
 
   ESP_ERROR_CHECK(esp_task_wdt_add(nullptr));
   esp_vfs_littlefs_conf_t fs = {};
-  fs.base_path = "/q";
+  fs.base_path = GB_QUEUE_DIR;
   fs.partition_label = "queue";
   fs.format_if_mount_failed = true;
   ESP_ERROR_CHECK(esp_vfs_littlefs_register(&fs));
-  store = new gb::Store("/q");
+  store = new gb::Store(GB_QUEUE_DIR);
   if (const size_t n = store->recover()) ESP_LOGW(TAG, "power was lost during a drive; %u records saved from it", static_cast<unsigned>(n));
   net::init();
   start_console();
 
   for (double last = seconds();;) {
     if (ask) {
-      if (try_drive()) {
-        rest.reset();
-        backoff.reset();
-        clear_if_asked();
-        send_home(kFindHomeMs);
-        if (!order(clear_order).empty()) {  // asked for while driving home
-          clear_if_asked();
+      const Driven d = try_drive();
+      EngineBack engine;
+      if (d.counts) {
+        if (d.ran) {
+          rest.reset();
+          backoff.reset();
+        }
+        bool went_quiet = d.went_quiet;
+        const bool asked_before = !order(clear_order).empty();
+        clear_if_asked(went_quiet);
+        send_home(kFindHomeMs, [&] { return !engine.look(); });
+        if (!asked_before && !engine.back && !order(clear_order).empty()) {  // asked for while driving home
+          clear_if_asked(went_quiet);
           send_home(30000);
         }
-        backoff.failed();  // a pause before asking again, in case the engine is still on
-      } else {
-        backoff.failed();
       }
-      if (!settings.sense) backoff.reset();  // on the bench: simply every 10 s
+      // A pause before asking again, longer each time: the car did not answer, or was not running, or the
+      // engine may still be on. Nothing on the bus and nothing sent is a car asleep, as a low voltage would say.
+      if (d.unasked && !settings.sense) backoff.reset(); else backoff.failed();
+      if (!settings.sense && usb_host()) backoff.reset();  // on the bench, with a computer attached: simply every 10 s
       last = seconds();
+      if (engine.back) continue;  // it is running again: back to reading it, without sleeping first
     }
     // Awake while a computer is attached, and for two minutes after being plugged in.
     if (settings.sense && !usb_host() && (woke || seconds() > 120)) board::sleep(kPeekS);

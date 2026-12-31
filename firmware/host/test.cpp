@@ -78,6 +78,37 @@ static void transport() {
   CHECK(!r.obd.connect());
 }
 
+// A control unit that never finishes: "please wait" for ever, or one first frame after another.
+struct StuckBus : CanBus {
+  uint32_t now = 0;
+  int mode = 0, go_aheads = 0;
+  long frames = 0;
+  uint8_t asked = 0;
+  bool send(const Frame& f) override { if ((f.data[0] >> 4) == 3) go_aheads++; else asked = f.data[1]; now++; return true; }
+  bool recv(Frame& f, uint32_t timeout) override {
+    if (!timeout) return false;
+    if (++frames > 100000) { printf("FAILED: a request that never returns\n"); exit(1); }
+    f = {};
+    f.id = 0x7E8;
+    f.len = 8;
+    now += 20;
+    if (mode == 0) { f.data[0] = 3; f.data[1] = 0x7F; f.data[2] = asked; f.data[3] = 0x78; }
+    else { f.data[0] = 0x10; f.data[1] = 0x14; f.data[2] = 0x49; f.data[3] = 2; }
+    return true;
+  }
+  uint32_t now_ms() override { return now; }
+};
+static void stuck() {
+  for (int mode : {0, 1}) {
+    StuckBus b;
+    b.mode = mode;
+    ObdClient o(b);
+    CHECK(o.ask({0x01, 0x00}).empty());
+    CHECK(b.now <= 10100 && (mode || b.now >= 9000));  // ten seconds at most, well inside the watchdog's 60
+    CHECK(b.go_aheads == (mode ? 16 : 0));
+  }
+}
+
 // Whatever the code above asks for, nothing that could change the car goes out.
 static void read_only() {
   Rig r;
@@ -94,6 +125,7 @@ static void read_only() {
 
 static void clearing() {
   auto nothing = [](uint32_t) {};
+  auto keep = [](const Record&) { return true; };
   const std::string vin = "JTMS1M00000000001";
   Rig r;
   r.car.stored = {{0x03, 0x01}};
@@ -101,7 +133,7 @@ static void clearing() {
   r.obd.connect();
   // Not with the engine running, not while moving, not without knowing.
   r.car.second(0);
-  CHECK(r.obd.clear_codes() == Cleared::kNotNow && clear_codes(r.obd, r.env(), vin, "7", nothing).empty());
+  CHECK(r.obd.clear_codes() == Cleared::kNotNow && clear_codes(r.obd, r.env(), vin, "7", nothing, keep).empty());
   r.car.second(30);
   CHECK(r.obd.clear_codes() == Cleared::kNotNow);
   r.car.rpm = 0;
@@ -111,32 +143,78 @@ static void clearing() {
   CHECK(r.obd.clear_codes() == Cleared::kNotNow);
   r.bus.ecus[0].mute = false;
   // Not in another car, and not if the codes could not be read first.
-  CHECK(clear_codes(r.obd, r.env(), "JTMS1M00000000002", "7", nothing).empty());
+  CHECK(clear_codes(r.obd, r.env(), "JTMS1M00000000002", "7", nothing, keep).empty());
   std::vector<std::string> list;
   r.obd.codes(3, list);
   r.bus.ecus[1].mute = true;
-  CHECK(clear_codes(r.obd, r.env(), vin, "7", nothing).empty());
+  CHECK(clear_codes(r.obd, r.env(), vin, "7", nothing, keep).empty());
   r.bus.ecus[1].mute = false;
+  // Not if the engine computer does not answer for the freeze frame.
+  r.bus.on_request = [&] { r.car.refresh(); r.bus.ecus[0].answers.erase({2, 0x02, 0}); };
+  CHECK(clear_codes(r.obd, r.env(), vin, "7", nothing, keep).empty());
+  r.bus.on_request = [&] { r.car.refresh(); };
+  // Not if the check from before could not be saved, and not if GarageBoy's request has gone stale by then.
+  int asked_to_save = 0;
+  CHECK(clear_codes(r.obd, r.env(), vin, "7", nothing, [&](const Record&) { asked_to_save++; return false; }).empty() && asked_to_save == 1);
   CHECK(r.car.cleared == 0);
   for (const auto& f : r.bus.sent) CHECK(!(f.data[0] == 1 && f.data[1] == 4));
 
-  auto out = clear_codes(r.obd, r.env(), vin, "7", nothing);
-  CHECK(r.car.cleared == 1 && out.size() == 3);
+  // The check from before, with codes and freeze frame, is in safe hands before 04 goes out.
+  std::vector<Record> saved;
+  size_t saved_at_clear = 0;
+  bool freeze_at_clear = false;
+  r.bus.on_clear = [&] {
+    saved_at_clear = saved.size();
+    freeze_at_clear = !saved.empty() && has(saved[0].json, "P0301") && has(saved[0].json, "\"freeze\":{\"coolant_c\":90,\"rpm\":750}");
+    r.car.cleared++; r.car.stored.clear(); r.car.pending.clear(); r.car.gearbox_stored.clear(); r.car.since_clear_km = 0;
+  };
+  auto out = clear_codes(r.obd, r.env(), vin, "7", nothing, [&](const Record& x) { saved.push_back(x); return true; });
+  CHECK(r.car.cleared == 1 && out.size() == 3 && saved.size() == 3);
+  CHECK(saved_at_clear == 1 && freeze_at_clear);
+  CHECK(saved[0].id == out[0].id && saved[1].id == out[1].id && saved[2].id == out[2].id);
   CHECK(has(out[0].json, "P0301") && has(out[0].json, "P0700") && has(out[0].json, "\"since_clear_km\":4200,") && has(out[0].json, "\"battery_run_v\":null"));
   CHECK(out[1].kind == 'r' && has(out[1].json, "\"kind\":\"result\"") && has(out[1].json, "\"command\":\"7\",\"result\":\"cleared\",\"since_clear_km\":0}"));
   CHECK(has(out[2].json, "\"codes\":[]"));
+  // A power cut right after 04: the check from before has been saved all the same.
+  r.car.stored = {{0x03, 0x01}};
+  saved.clear();
+  bool cut = false;
+  try {
+    clear_codes(r.obd, r.env(), vin, "7", [](uint32_t) { throw 1; }, [&](const Record& x) { saved.push_back(x); return true; });
+  } catch (int) { cut = true; }
+  CHECK(cut && r.car.cleared == 2 && saved.size() == 1 && has(saved[0].json, "P0301"));
+
+  // Nothing stored and nothing pending: 04 would only wipe the finished self-tests, so it is not sent.
+  out = clear_codes(r.obd, r.env(), vin, "7", nothing, keep);
+  CHECK(r.car.cleared == 2 && out.size() == 1 && out[0].kind == 'c' && has(out[0].json, "\"codes\":[]"));
+  // A pending code alone is worth clearing.
+  r.car.pending = {{0x01, 0x71}};
+  out = clear_codes(r.obd, r.env(), vin, "7", nothing, keep);
+  CHECK(r.car.cleared == 3 && out.size() == 3 && has(out[0].json, "{\"code\":\"P0171\",\"state\":\"pending\"}"));
+  // A code in the gearbox only: the engine computer says it holds no freeze frame, and that is an answer.
+  r.car.gearbox_stored = {{0x07, 0x00}};
+  out = clear_codes(r.obd, r.env(), vin, "7", nothing, keep);
+  CHECK(r.car.cleared == 4 && out.size() == 3 && has(out[0].json, "P0700") && !has(out[0].json, "freeze"));
 
   r.car.stored = {{0x03, 0x01}};
   r.car.refuses_clearing = true;
-  out = clear_codes(r.obd, r.env(), vin, "8", nothing);
+  out = clear_codes(r.obd, r.env(), vin, "8", nothing, keep);
   CHECK(out.size() == 3 && has(out[1].json, "\"refused\"") && has(out[2].json, "P0301"));
 
   // One that clears without saying so: what counts is that the codes are gone.
   r.bus.on_clear = [&] { r.car.cleared++; r.car.stored.clear(); r.bus.ecus[0].mute = true; };
   r.car.refuses_clearing = false;
   r.car.stored = {{0x03, 0x01}};
-  out = clear_codes(r.obd, r.env(), vin, "9", [&](uint32_t) { r.bus.ecus[0].mute = false; });
+  out = clear_codes(r.obd, r.env(), vin, "9", [&](uint32_t) { r.bus.ecus[0].mute = false; }, keep);
   CHECK(out.size() == 3 && has(out[1].json, "\"cleared\""));
+
+  // A car that reports no VIN cannot be told from another one: never, whatever VIN the request is for.
+  Rig n;
+  n.car.vin = "";
+  n.car.stored = {{0x03, 0x01}};
+  n.obd.connect();
+  CHECK(clear_codes(n.obd, n.env(), vin, "7", nothing, keep).empty() && clear_codes(n.obd, n.env(), "", "7", nothing, keep).empty());
+  CHECK(n.car.cleared == 0);
 
   // A reading asked for during a drive is a check of its own, without the resting voltage.
   Rig q;
@@ -379,6 +457,51 @@ static void newer_standard() {
   CHECK(!has(e.summary()[0].json, "extra") && !has(e.summary()[1].json, "catalyst"));
 }
 
+// A sensor that is not there reads FF. GarageBoy refuses a whole check for one value out of range, so the
+// value is left out instead.
+static void out_of_range() {
+  for (bool modern : {false, true}) {  // the simulated car has its odometer or the newer PIDs, not both
+    Rig r;
+    r.car.modern = modern;
+    r.car.stored = {{0x03, 0x01}};
+    r.obd.connect();
+    CHECK(r.obd.supports(modern ? 0x46 : 0xA6));
+    bool broken = true;
+    r.bus.on_request = [&] {
+      r.car.refresh();
+      if (!broken) return;
+      r.bus.ecus[0].answers[{1, 0x46}] = {0x41, 0x46, 0xFF};
+      r.bus.ecus[0].answers[{1, 0xA6}] = {0x41, 0xA6, 0xFF, 0xFF, 0xFF, 0xFF};
+    };
+    Drive d(r.obd, r.env(), 12.5f);
+    r.drive(d, 5, 0);
+    std::string c = d.summary()[0].json;
+    CHECK(has(c, "\"odometer_km\":null") && !has(c, "outside_c") && has(c, "P0301") && has(c, "\"battery_rest_v\":12.5"));
+    broken = false;
+    r.drive(d, 60, 0);
+    c = d.summary()[0].json;
+    CHECK(modern ? has(c, "\"outside_c\":30") : has(c, "\"odometer_km\":93845.2"));
+  }
+  // The edges of what the server takes: 100 C and 5 000 000 km are in, the next step is out.
+  for (const auto& edge : std::vector<std::pair<Bytes, bool>>{{{0x41, 0xA6, 0x02, 0xFA, 0xF0, 0x80}, true}, {{0x41, 0xA6, 0x02, 0xFA, 0xF0, 0x81}, false}}) {
+    Rig e;
+    e.obd.connect();
+    e.bus.on_request = [&] { e.car.refresh(); e.bus.ecus[0].answers[{1, 0xA6}] = edge.first; };
+    Drive x(e.obd, e.env(), NAN);
+    e.drive(x, 2, 0);
+    CHECK(has(x.summary()[0].json, "\"odometer_km\":5000000,") == edge.second && has(x.summary()[0].json, "\"odometer_km\":null") != edge.second);
+  }
+  for (const auto& edge : std::vector<std::pair<uint8_t, bool>>{{140, true}, {141, false}}) {
+    Rig e;
+    e.car.modern = true;
+    e.obd.connect();
+    e.bus.on_request = [&] { e.car.refresh(); e.bus.ecus[0].answers[{1, 0x46}] = {0x41, 0x46, edge.first}; };
+    Drive x(e.obd, e.env(), NAN);
+    e.drive(x, 2, 0);
+    CHECK(has(x.summary()[0].json, "\"outside_c\":100") == edge.second && has(x.summary()[0].json, "outside_c") == edge.second);
+  }
+}
+
 static void no_clock_no_vin() {
   Rig r;
   r.clock = 0;
@@ -406,7 +529,17 @@ static void engine_rules() {
     return 0;
   };
   CHECK(run(r, false, NAN, NAN, 14.0f) == 10);  // silence
-  CHECK(run(r, true, 0, 0, 12.5f) == 30);       // key off, car still answering
+  CHECK(run(r, true, 0, 0, 12.5f) == 120);      // key off, car still answering; or a start-stop car at a long light
+  {
+    EndWatch w(r);
+    for (int i = 0; i < 45; i++) CHECK(!w.over(true, 0, 0, 12.4f, 1));  // a start-stop car at a red light
+    CHECK(!w.over(true, 800, 0, 14.1f, 1) && !w.silent());
+    for (int i = 0; i < 9; i++) CHECK(!w.over(false, NAN, NAN, 12.4f, 1));
+    CHECK(w.over(false, NAN, NAN, 12.4f, 1) && w.silent());                // only this says the ignition is off
+    EndWatch parked(r);
+    for (int i = 0; i < 300; i++) parked.over(true, 0, 0, 14.1f, 1);
+    CHECK(!parked.silent());
+  }
   CHECK(run(r, true, 0, 0, 14.1f) == 300);      // a hybrid at a light has five minutes; so has a charger
   CHECK(run(r, true, 0, 60, 12.9f) == 0);       // a hybrid on battery
   CHECK(run(r, true, 750, 0, 12.8f) == 0);      // idling with a lazy alternator
@@ -486,6 +619,19 @@ static void store() {
   f.put(rec("fourth-check"));
   f.batch("t", sent);
   CHECK(sent[0] == "second-check" && f.count() == 3);
+
+  // the result of clearing the codes outlasts everything else
+  const std::string tiny = temp_dir();
+  Store g(tiny, 3);
+  g.put(rec("the-result", 'r'));
+  for (const char* id : {"check-one", "check-two", "check-three", "check-four"}) g.put(rec(id));
+  g.put(rec("an-event", 'e', 100));
+  g.batch("t", sent);
+  CHECK((sent == std::vector<std::string>{"the-result", "check-four", "an-event"}));
+  Store only(temp_dir(), 2);
+  for (const char* id : {"result-one", "result-two", "result-three"}) only.put(rec(id, 'r'));
+  only.batch("t", sent);
+  CHECK((sent == std::vector<std::string>{"result-two", "result-three"}));  // still bounded
 }
 
 // For the end-to-end test: one drive with a fault, queued in `dir`.
@@ -532,7 +678,7 @@ int main(int argc, char** argv) {
     env.new_id = [] { char x[40]; snprintf(x, sizeof x, "%08lx%08lx%08lx", random(), random(), random()); return std::string(x); };
     Store s(argv[2]);
     for (const auto& c : parse_commands(answer))
-      if (c.what == "clear") for (const auto& x : clear_codes(r.obd, env, r.car.vin, c.id, [](uint32_t) {})) s.put(x);
+      if (c.what == "clear") clear_codes(r.obd, env, r.car.vin, c.id, [](uint32_t) {}, [&](const Record& x) { return s.put(x); });
     return 0;
   }
   if (cmd == "settle") {  // answer on stdin
@@ -547,6 +693,7 @@ int main(int argc, char** argv) {
   }
   decoding();
   transport();
+  stuck();
   read_only();
   clearing();
   codes();
@@ -555,6 +702,7 @@ int main(int argc, char** argv) {
   toyota();
   family();
   newer_standard();
+  out_of_range();
   no_clock_no_vin();
   engine_rules();
   store();

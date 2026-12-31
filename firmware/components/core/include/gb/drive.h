@@ -39,7 +39,9 @@ class Drive {
   float speed() const { return now_.v[kSpeed]; }
   const std::string& vin() const { return vin_; }
   bool codes_known() const { return stored_ok_ && pending_ok_; }
-  bool has_codes() const { return !stored_.empty(); }
+  bool has_codes() const { return !stored_.empty() || !pending_.empty(); }
+  // The engine computer answered for the freeze frame of its stored codes, if only to say it holds none.
+  bool freeze_known() const { return freeze_ok_; }
   float since_clear_km() const { return since_clear_km_; }
   float seconds() const { return duration_; }
   bool ran() const { return ran_; }  // the engine has turned or the car has moved
@@ -75,7 +77,7 @@ class Drive {
   double odometer_km_ = NAN;
   float since_clear_km_ = NAN;
   std::optional<Readiness> readiness_;
-  bool stored_ok_ = false, pending_ok_ = false, baseline_ = false;
+  bool stored_ok_ = false, pending_ok_ = false, baseline_ = false, freeze_ok_ = false;
   std::vector<std::string> stored_, pending_;
   std::set<std::string> known_;
   std::set<std::string> fired_;
@@ -91,10 +93,18 @@ class Drive {
   std::map<uint8_t, float> freeze_;
 };
 
-// Clears the codes for a request from GarageBoy. Reads and records the codes first, and does nothing if that
-// fails, so none is lost. Returns what to send home: a check from before, the result, a check from after.
-// Empty if this is not the moment (engine running, ignition off, another car): try again a little later.
-std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::string& vin, const std::string& command, const std::function<void(uint32_t)>& wait_ms);
+// Clears the codes for a request from GarageBoy. Reads the codes and their freeze frame first and hands
+// that check to `save`, which must put it where a power cut cannot reach it; only when save says yes does
+// service 04 go out. Returns what was saved: a check from before, the result, a check from after.
+// Just the check from before if the car has no stored or pending code: there is nothing to clear, and 04
+// would only wipe the finished self-tests.
+// Empty if this is not the moment: engine running, ignition off, codes or freeze frame not answered for,
+// the check could not be saved, or another car. The car must report the VIN itself; one that does not
+// cannot be told from another, so it is never cleared. Try again a little later.
+// The caller must have seen the ignition go off and on again since the engine ran: rpm 0 and speed 0 are
+// also what a start-stop car at a light and a hybrid that is switched on report.
+std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::string& vin, const std::string& command,
+                                const std::function<void(uint32_t)>& wait_ms, const std::function<bool(const Record&)>& save);
 
 std::string iso_time(int64_t unix_s);  // "2027-01-15T17:04:05Z"
 
@@ -112,6 +122,14 @@ class EndWatch {
  public:
   explicit EndWatch(EngineRules r) : r_(r) {}
   bool over(bool answered, float rpm, float speed, float volts, float dt_s);
+  // The car has stopped answering: the ignition is off. The other endings leave that open.
+  bool silent() const { return silent_ >= kSilentS; }
+
+  static constexpr float kSilentS = 10;
+  // Engine stopped, standing, battery not charging, yet the car still answers. A start-stop car at a long
+  // light looks the same, so this waits longer than most lights last.
+  static constexpr float kStillS = 120;
+  static constexpr float kParkedS = 300;
 
  private:
   EngineRules r_;
