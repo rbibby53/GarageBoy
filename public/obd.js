@@ -56,7 +56,7 @@ window.GBObd = (c) => {
     clear: {
       title: 'CLEAR CODES',
       waiting: ['soon', 'WAITING', `1. ${START} 2. Come back here for the next step. This is dropped after an hour.`],
-      taken: ['soon', 'YOUR TURN', 'Turn the engine off, then the ignition back on without starting it, within 3 minutes. Do not drive off first: that calls it off until the car stands at home again.'],
+      taken: ['soon', 'YOUR TURN', 'Switch the car off completely, wait 15 seconds, then switch the ignition back on without starting it, within 3 minutes. Stay in reach of home Wi-Fi. Do not drive off first: that calls it off until the car stands at home again.'],
       cleared: ['ok', 'CLEARED', 'If a code comes back, the fault is still there.'],
       refused: ['overdue', 'REFUSED', 'The car would not clear its codes. A scan tool may still manage it.'],
       expired: ['unknown', 'NOT CLEARED', 'An hour went by. Ask again when you are at the car.'],

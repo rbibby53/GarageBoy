@@ -28,7 +28,7 @@ A plain ESP32-S3 devkit with an SN65HVD230 breakout is cheaper and works on the 
 | 6, CAN high | CAN1 H |
 | 14, CAN low | CAN1 L |
 
-4. Flash and run `scan` with the ignition on: [firmware/README.md](../firmware/README.md).
+4. Flash and run `scan` with the ignition on: [firmware/README.md](../firmware/README.md). If it says nothing was heard on the bus, check the three wires first. Only then `set gateway on`: some cars keep the plug silent until asked, and the dongle does not transmit on a silent bus unless told to.
 
 ## Step 2: in the car, powered by the car
 

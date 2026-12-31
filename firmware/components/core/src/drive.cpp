@@ -12,6 +12,10 @@ constexpr float kOverheatC = 115, kLowRunningV = 11.8f;
 constexpr float kLowVoltsForS = 5;                  // starting a big load dips for a moment
 constexpr float kMafToLitres = 1.0f / (14.7f * 745.0f);  // grams of air to litres of petrol; a diesel runs on far more air, so not for those
 constexpr size_t kMaxRows = 280;                    // the server takes 300
+// What the server takes; it refuses the whole check for one value outside. A sensor that is not there
+// reads FF: 215 C outside, 429 million km on the odometer.
+constexpr float kOutsideMinC = -60, kOutsideMaxC = 100;
+constexpr double kOdometerMaxKm = 5e6;
 
 // Round to `decimals` and drop trailing zeros; null for what is not known.
 std::string num(double x, int decimals = 1) {
@@ -129,7 +133,7 @@ void Drive::slow_poll() {
   for (Extra e : {Extra::kTank, Extra::kTires, Extra::kMisfires, Extra::kOilReset, Extra::kTireTemps, Extra::kOutside, Extra::kCabin, Extra::kAcPressure}) maker_.read(obd_, e, extras_);
   if (ticks_ == 60 && !cylinders_) cylinders_ = obd_.misfire_cylinders();
   read_misfires();
-  if (const float c = obd_.value(0x46); !std::isnan(c)) extras_.outside_c = c;
+  if (const float c = obd_.value(0x46); c >= kOutsideMinC && c <= kOutsideMaxC) extras_.outside_c = c;
   if (const float km = obd_.value(0x21); !std::isnan(km)) light_km_ = km;
   read_meter();
   const Bytes ready = obd_.read(0x01);
@@ -142,12 +146,14 @@ void Drive::slow_poll() {
   if (!obd_.codes(0x03, list)) return;
   stored_ = list;
   stored_ok_ = true;
+  freeze_ok_ = true;
   if (!stored_.empty() && (freeze_code_.empty() || std::find(stored_.begin(), stored_.end(), freeze_code_) == stored_.end())) {
     std::vector<uint8_t> pids;
     for (const auto& p : kFreeze) pids.push_back(p.first);
     std::string code;
     std::map<uint8_t, float> values;
-    if (obd_.freeze(pids, code, values)) { freeze_code_ = code; freeze_ = values; }
+    freeze_ok_ = obd_.freeze(pids, code, values);
+    if (freeze_ok_) { freeze_code_ = code; freeze_ = values; }
   }
   for (const auto& c : stored_) {
     if (known_.insert(c).second && baseline_) trigger("code", c);  // codes from before this drive are not news
@@ -172,7 +178,8 @@ void Drive::read_misfires() {
 void Drive::read_meter() {
   if (obd_.supports(0xA6)) {
     const Bytes d = obd_.read(0xA6);
-    if (d.size() >= 4) odometer_km_ = ((static_cast<uint32_t>(d[0]) << 24) | (d[1] << 16) | (d[2] << 8) | d[3]) / 10.0;
+    const double km = d.size() >= 4 ? ((static_cast<uint32_t>(d[0]) << 24) | (d[1] << 16) | (d[2] << 8) | d[3]) / 10.0 : NAN;
+    if (km <= kOdometerMaxKm) odometer_km_ = km;
   } else if (maker_.read(obd_, Extra::kOdometer, extras_)) {
     odometer_km_ = extras_.odometer_km;
   }
@@ -295,21 +302,27 @@ std::vector<Record> Drive::summary() const {
   return out;
 }
 
-std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::string& vin, const std::string& command, const std::function<void(uint32_t)>& wait_ms) {
+std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::string& vin, const std::string& command,
+                                const std::function<void(uint32_t)>& wait_ms, const std::function<bool(const Record&)>& save) {
+  if (!valid_vin(vin)) return {};
   bool codes = false;
   auto look = [&](std::vector<Record>& out, float* since) {
     Env quiet = env;
     quiet.emit = [](Record) {};
-    Drive d(obd, quiet, NAN, vin);
+    Drive d(obd, quiet, NAN);  // no VIN to fall back on: it has to come from the car, now
     if (!d.tick(1, NAN) || d.vin() != vin || !d.codes_known() || d.rpm() != 0 || d.speed() != 0) return false;
+    // Before clearing, the freeze frame too; afterwards it is gone and some cars are slow to say so.
+    if (!since && !d.freeze_known()) return false;
     codes = d.has_codes();
     if (since) *since = d.since_clear_km();
     for (auto& r : d.summary()) out.push_back(std::move(r));
     return true;
   };
   std::vector<Record> out;
-  if (!look(out, nullptr)) return {};
-  const bool had = codes;
+  if (!look(out, nullptr) || out.empty()) return {};
+  // Stored for good before anything is erased: power may go at any moment.
+  for (const auto& r : out) if (!save(r)) return {};
+  if (!codes) return out;
   const Cleared done = obd.clear_codes();
   if (done == Cleared::kNotNow) return {};
   float since = NAN;
@@ -319,11 +332,15 @@ std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::strin
     look(after, &since);
   }
   // Some clear without answering in time.
-  const bool gone = done == Cleared::kYes || (had && !after.empty() && !codes);
+  const bool gone = done == Cleared::kYes || (!after.empty() && !codes);
   const std::string id = env.new_id();
   out.push_back({'r', id, head("result", id, vin, env.unix_time()) + ",\"command\":\"" + command + "\",\"result\":\"" +
                               (gone ? "cleared" : "refused") + "\",\"since_clear_km\":" + num(since, 0) + "}"});
-  for (auto& r : after) out.push_back(std::move(r));
+  save(out.back());
+  for (auto& r : after) {
+    save(r);
+    out.push_back(std::move(r));
+  }
   return out;
 }
 
@@ -337,13 +354,14 @@ float RestVolts::value() const {
 
 bool EndWatch::over(bool answered, float rpm, float speed, float volts, float dt_s) {
   silent_ = answered ? 0 : silent_ + dt_s;
-  // A hybrid at a light has no rpm and no speed, but its 12 V supply stays up.
+  // A hybrid at a light has no rpm and no speed, but its 12 V supply stays up. A start-stop car at a light
+  // has neither and its voltage drops, so that takes kStillS; only silence says for sure the ignition is off.
   const bool low = r_.has_sense && volts < r_.off_volts;
   const bool still = answered && !(rpm > 0) && !(speed > 0) && low;
   still_ = still ? still_ + dt_s : 0;
   // Five minutes of nothing at all: more likely a charger on a parked car than a hybrid at a light.
   parked_ = answered && !(rpm > 0) && !(speed > 0) ? parked_ + dt_s : 0;
-  return silent_ >= 10 || still_ >= 30 || parked_ >= 300;
+  return silent_ >= kSilentS || still_ >= kStillS || parked_ >= kParkedS;
 }
 
 }  // namespace gb

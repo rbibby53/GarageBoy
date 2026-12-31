@@ -11,6 +11,8 @@ constexpr uint32_t kFunctional11 = 0x7DF, kFunctional29 = 0x18DB33F1;
 constexpr uint32_t kFirstAnswerMs = 100;   // the standard allows a control unit 50 ms
 constexpr uint32_t kNextFrameMs = 250;     // between frames of a long answer
 constexpr uint32_t kPendingMs = 5000;      // after "please wait" (7F xx 78)
+constexpr uint32_t kTotalMs = 10000;       // for one question, whatever the control units say; the watchdog allows 60 s
+constexpr int kMaxFirstFrames = 16;        // long answers started per question; there are at most 8 control units
 constexpr size_t kMaxMessage = 512;
 
 // 01 to 0A are the standard ones (04 clears codes and 08 operates parts, so not those); 21 and 22 are "read data by identifier", which have no way to write.
@@ -110,6 +112,7 @@ std::vector<Reply> ObdClient::exchange(const Bytes& request, Unit unit) {
   std::map<uint32_t, Partial> parts;
   std::map<uint32_t, uint32_t> waiting;  // asked us to be patient, until when
   const uint32_t start = bus_.now_ms();
+  int first_frames = 0;
 
   auto finish = [&](uint32_t id, Bytes data) {
     if (data.size() >= 3 && data[0] == 0x7F && data[1] == mode) {
@@ -137,6 +140,8 @@ std::vector<Reply> ObdClient::exchange(const Bytes& request, Unit unit) {
       ++it;
     }
     for (const auto& w : waiting) left = std::max(left, static_cast<int32_t>(w.second - now));
+    // A control unit that keeps saying "please wait", or keeps starting over, does not hold us for ever.
+    left = std::min(left, static_cast<int32_t>(start + kTotalMs - now));
     if (left <= 0) break;
     if (!bus_.recv(f, static_cast<uint32_t>(left))) continue;
     if (to ? f.id != to || f.ext != ext_ : !is_reply(f)) continue;
@@ -151,7 +156,7 @@ std::vector<Reply> ObdClient::exchange(const Bytes& request, Unit unit) {
       if (n >= 1 && n < len) finish(f.id, Bytes(b + 1, b + 1 + n));
     } else if (kind == 1 && f.len == 8) {  // first of several
       const size_t n = (b[0] & 15) * 256u + b[1];
-      if (n < static_cast<size_t>(len) || n > kMaxMessage) continue;
+      if (n < static_cast<size_t>(len) || n > kMaxMessage || ++first_frames > kMaxFirstFrames) continue;
       parts[f.id] = {n, 1, Bytes(b + 2, b + len), bus_.now_ms() + kNextFrameMs};
       Frame go;  // "send the rest, no pauses"
       go.id = request_id(f.id, unit);
@@ -277,7 +282,9 @@ bool ObdClient::freeze(const std::vector<uint8_t>& pids, std::string& code, std:
   values.clear();
   if (!ecu_) return false;
   const auto r = ask({0x02, 0x02, 0x00}, Unit{ecu_});  // 42 02 00 hi lo
-  if (r.empty() || r[0].data.size() < 5 || !(r[0].data[3] || r[0].data[4])) return false;
+  if (r.empty() || r[0].data.size() < 5) return false;
+  code.clear();
+  if (!(r[0].data[3] || r[0].data[4])) return true;  // it answered: no frame is held
   code = decode_dtc(r[0].data[3], r[0].data[4]);
   for (uint8_t pid : pids) {
     const auto v = ask({0x02, pid, 0x00}, Unit{ecu_});

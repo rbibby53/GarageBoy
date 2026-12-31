@@ -1,14 +1,14 @@
 #pragma once
-#include <atomic>
 #include <cstdint>
+#include <functional>
 
 #include "gb/store.h"
 #include "settings.h"
 
 namespace net {
 void init();
-// Home Wi-Fi. Gives up early when *go turns false.
-bool join(const Settings& s, uint32_t timeout_ms, const std::atomic<bool>* go = nullptr);
+// Home Wi-Fi. Gives up early when go, asked about once a second, says false.
+bool join(const Settings& s, uint32_t timeout_ms, const std::function<bool()>& go = nullptr);
 void leave();
 // Checks the key, sets the clock from the server's answer, then sends everything queued.
 // Says in words what went wrong; nullptr if all is well.

@@ -837,14 +837,28 @@
     const people = S.dir.people.filter((p) => !x.members.some((m) => m.id === p.id) && !(p.email && x.invites.includes(p.email)));
     const add = async (p) => {
       const as = S.shareAs ? S.shareAs() : '';
+      S.dirFind = ''; // the search has done its job
       const r = await act(() => api('POST', `/api/vehicles/${x.id}/share`, { uid: p.uid, perms: S.sharePerms ? S.sharePerms() : undefined }));
       if (r) { snd.ok(); toast(r.status === 'added' ? `SHARED WITH ${p.name.toUpperCase()}${as && ': ' + as}` : `${p.name.toUpperCase()} WILL GET IT${as && ' AS ' + as} WHEN THEY FIRST SIGN IN`); }
     };
     const when = S.dir.synced_at ? new Date(S.dir.synced_at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).toUpperCase() : 'NEVER';
+    // Typing narrows the list in place, so the box keeps its cursor.
+    const find = h('input', { type: 'search', placeholder: 'SEARCH PEOPLE', 'aria-label': 'Search people', autocomplete: 'off', value: S.dirFind || '' });
+    const none = h('p', { class: 'hint', text: 'NOBODY BY THAT NAME. IF THEY ARE NEW, PRESS REFRESH.', hidden: true });
+    const narrow = () => {
+      S.dirFind = find.value;
+      const want = find.value.trim().toLowerCase();
+      let shown = 0;
+      for (const li of find.parentNode?.querySelectorAll('li[data-find]') || []) { li.hidden = !!want && !li.dataset.find.includes(want); if (!li.hidden) shown++; }
+      none.hidden = !want || shown > 0;
+    };
+    find.addEventListener('input', narrow);
+    setTimeout(narrow, 0);
     return h('div', {},
       h('h3', { text: 'ADD SOMEONE' }),
+      people.length > 5 ? find : null,
       people.length
-        ? h('ul', { class: 'rows' }, people.map((p) => h('li', {},
+        ? h('ul', { class: 'rows' }, people.map((p) => h('li', { 'data-find': `${p.name} ${p.email || ''}`.toLowerCase() },
           h('span', {}, faceOf(p.avatar, p.name), p.name.toUpperCase()),
           h('span', { class: 'hint', text: p.joined ? '' : 'NOT SIGNED IN YET' }),
           h('button', { type: 'button', class: 'btn mini', text: 'ADD', 'aria-label': `Share with ${p.name}`, onclick: () => add(p) }))))
@@ -852,7 +866,7 @@
       S.dir.error ? h('p', { class: 'hint', text: 'DIRECTORY PROBLEM: ' + S.dir.error.toUpperCase() }) : null,
       h('div', { class: 'opt-row' }, h('span', { class: 'hint', text: `FROM YOUR SIGN-IN DIRECTORY. LAST READ ${when}` }),
         h('button', { type: 'button', class: 'btn mini', text: S.dirBusy ? '...' : 'REFRESH', disabled: S.dirBusy, onclick: () => { loadDirectory(true); render(); } })),
-      h('p', { class: 'hint', text: 'OR BY EMAIL:' }),
+      none,
     );
   }
 
@@ -1392,14 +1406,15 @@
                 m.id === S.state.me.id ? null : dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { user_id: m.id })), `Stop sharing with ${m.name}`),
                 chips(m.perms, { user_id: m.id }, m.id === S.state.me.id),
               ])),
-            x.invites.map((em) => h('li', { class: 'person' }, h('span', { text: em }), h('span', { class: 'hint', text: 'INVITED' }),
+            x.invites.map((em) => h('li', { class: 'person' }, h('span', { text: em }), h('span', { class: 'hint', text: (x.invites_by_email || []).includes(em) && S.state.features.directory ? 'INVITED BY EMAIL: NOT IN THE DIRECTORY' : 'INVITED' }),
               dangerBtn('X', () => act(() => api('POST', `/api/vehicles/${x.id}/unshare`, { email: em })), `Withdraw the invite for ${em}`),
               chips(x.invite_perms[em] || [], { email: em }, false))),
           ),
           h('p', { class: 'hint', text: 'EVERYONE CAN LOOK. SWITCHES ADD: METER (READINGS, FUEL), LOG (SERVICE RECORDS), SCHEDULE, GLOVEBOX, EDIT (VEHICLE DETAILS), RESHARE (THIS LIST).' }),
           field('NEW PEOPLE JOIN AS', preset),
           directoryPicker(x),
-          h('div', { class: 'share-row' }, email, h('button', { type: 'button', class: 'btn primary', text: 'SHARE', onclick: send })),
+          // With the directory connected people are picked from it; an address is typed only where there is no list.
+          S.state.features.directory ? null : h('div', { class: 'share-row' }, email, h('button', { type: 'button', class: 'btn primary', text: 'SHARE', onclick: send })),
           h('p', { class: 'hint', text: `Nobody is sent a message. Tell them to open ${location.host} and sign in.` }),
         );
       }

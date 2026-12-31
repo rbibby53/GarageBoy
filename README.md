@@ -95,7 +95,7 @@ What it brings in:
 What you can ask of it, under GLOVEBOX:
 
 - **READ THE CAR NOW**: start the engine at home and leave the car standing. The dongle checks in over home Wi-Fi and sends fresh readings. It cannot be reached while the car is parked and off, because then both it and the car's computers sleep; the request waits up to 7 days, and any drive answers it too.
-- **CLEAR CODES** (owner only): turns the check engine light off. Ask, start the engine at home, and when the page says so turn the engine off and the ignition back on. The codes are saved first and stay under PAST CODES. It fixes nothing, and it restarts the emissions self-tests, so do not do it shortly before a test. An unused request is dropped after an hour. CANCEL works until the engine is off; after that the dongle no longer hears it.
+- **CLEAR CODES** (owner only): turns the check engine light off. Ask, start the engine at home, and when the page says so switch the car off completely, wait about 15 seconds, and switch the ignition back on without starting it. A stopped engine alone is not enough: the dongle wants to see the ignition go off and on, so a start-stop car at a junction is never cleared. It needs home Wi-Fi at that moment, because it asks GarageBoy once more right before clearing. The codes are saved first and stay under PAST CODES. It fixes nothing, and it restarts the emissions self-tests, so do not do it shortly before a test. An unused request is dropped after an hour. CANCEL works until that last check, seconds before the codes go. If the car has no stored or pending code, nothing is cleared and the request runs out.
 
 Setup:
 
@@ -405,10 +405,10 @@ Releases cut themselves. Change `"version"` in `package.json`, merge to `main`, 
 
 ## Sharing a vehicle
 
-The owner opens GARAGE > SHARE and picks a person from the directory list, or enters their email address. Nobody is sent a message: tell them to open the site and sign in.
+The owner opens GARAGE > SHARE and picks a person from the directory list (with more than a few people, a search box narrows it). Without the directory (`AUTHENTIK_TOKEN` not set) there is no list, and they enter the person's email address instead. With the directory, an address cannot be typed: every invite is for one account. Nobody is sent a message: tell them to open the site and sign in.
 
 - If they have signed in before, they get the vehicle immediately. Otherwise it is waiting for them at first sign-in.
-- A person picked from the directory list is matched by their account, not just their address: another account in the directory cannot take the invite by reporting the same email. (This relies on authentik's default subject mode, where the token subject is the directory's user id; with another subject mode the address decides.) A typed email address is matched by the address your identity provider reports, so the provider is trusted to get that right: if people may change their own email there (authentik: "Allow users to change email", off by default), anyone can claim an invite typed for someone else's address.
+- A person picked from the directory list is matched by their account, not just their address: another account in the directory cannot take the invite by reporting the same email. (This relies on authentik's default subject mode, where the token subject is the directory's user id; with another subject mode the address decides.) A typed email address (only possible without the directory) is matched by the address your identity provider reports, so the provider is trusted to get that right: if people may change their own email there (authentik: "Allow users to change email", off by default), anyone can claim an invite typed for someone else's address. When the directory is connected later, such invites are tied to the one person in it who has that address; any that match nobody stay listed as INVITED BY EMAIL until you withdraw them.
 - Everyone a vehicle is shared with can see all of it. What they can change is set per person with six switches:
 
   | Switch | Lets them |

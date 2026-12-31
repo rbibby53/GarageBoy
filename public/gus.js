@@ -182,7 +182,7 @@ window.GusLines = (() => {
     garage: ['Your garage. Pick what we are talking about, or add another.', 'The whole fleet. Who are we working on?'],
     'vehicle-new': ['Tell me about your ride. Only the name is required.', 'New one! Got a VIN? Hit DECODE and I will fill in the rest.', 'Pick a body and a paint color. I want to recognize it when it pulls in.'],
     'vehicle-edit': ['Change the details here.', 'New paint? New plate? Update it here.'],
-    'vehicle-share': ['Share {name} with someone by their email. Pick what they may do first. I don\'t send messages, so tell them yourself.'],
+    'vehicle-share': ['Share {name} with someone. Pick what they may do first, then pick them. I don\'t send messages, so tell them yourself.'],
     import: ['Got records from somewhere else? Hand me the file. I\'ll show you what I read before I keep any of it.', 'A spreadsheet of old jobs? Pick the file and check my reading of it before you say yes.'],
     outbox: ['These are saved on this device and still waiting for a signal. I\'ll send them the moment I can.', 'Nothing here is lost. It goes out when the signal is back.'],
     stats: ['Here is the damage. Cheaper than a new engine, I promise.', 'The numbers. Maintenance always looks expensive until you price the alternative.', 'Every dollar accounted for. That is rarer than you would think.'],

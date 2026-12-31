@@ -76,7 +76,8 @@ class ObdClient {
   // AD). How many cylinders it reports, 0 if it does not; then the counts of one, from 1.
   int misfire_cylinders();
   bool misfires(int cylinder, int& this_drive, int& ten_drives);
-  // Freeze frame 0: the code it belongs to and the raw values of the given PIDs.
+  // Freeze frame 0: the code it belongs to and the raw values of the given PIDs. False when the engine
+  // computer did not answer; true with an empty code when it answered that it holds no frame.
   bool freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values);
 
   // One request. Without a unit it asks every control unit and collects all answers.
@@ -86,6 +87,8 @@ class ObdClient {
   // The one thing that changes the car: service 04 erases the codes, the freeze frame and the finished
   // self-tests. Sent only when the engine computer has just said that the car stands still with the engine
   // off, the one state in which the standard has every car accept it. kNotNow: it was not sent.
+  // A stopped engine is not proof of that by itself (auto start-stop, a hybrid that is switched on): the
+  // caller must also have seen the ignition go off and on again. See clear_codes() in drive.h.
   Cleared clear_codes();
 
  private:
