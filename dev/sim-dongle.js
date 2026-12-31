@@ -33,7 +33,7 @@ class SimCar {
     Object.assign(this, { vin, odometerKm, sinceClearKm, hasOdometer, restVolts, rav4, lowTire });
     this.running = false;
     this.speed = 0; this.rpm = 0; this.coolant = 15; this.volts = restVolts; this.fuel = 70;
-    this.stored = []; this.pending = []; this.freeze = null;
+    this.stored = []; this.pending = []; this.permanent = []; this.freeze = null; this.misfires = 0;
     this.incomplete = 0b00000100; // EVAP still running, as is common
   }
 
@@ -55,6 +55,8 @@ class SimCar {
   setCode(code) {
     if (this.stored.includes(code)) return;
     this.stored.push(code);
+    this.permanent.push(code); // outlives clearing
+    if (code === 'P0301') this.misfires = 240;
     this.freeze = { code, pids: Object.fromEntries([0x04, 0x05, 0x0c, 0x0d].map((p) => [p, this.live(p)])) };
   }
   clearCodes() { this.stored = []; this.pending = []; this.freeze = null; this.sinceClearKm = 0; this.incomplete = 0b11100101; }
@@ -72,6 +74,8 @@ class SimCar {
       case 0x0f: return [25 + 40];
       case 0x10: return u16((this.speed ? 4 + this.speed * 0.13 : 2.5) * 100);
       case 0x11: return [Math.round(((this.speed ? 22 : 14) * 255) / 100)];
+      case 0x21: return u16(this.stored.length ? 64 : 0);
+      case 0x3c: return u16((this.speed ? 620 : 450) * 10 + 400);
       case 0x2f: return [Math.round((this.fuel * 255) / 100)];
       case 0x31: return u16(Math.min(65535, Math.floor(this.sinceClearKm)));
       case 0xa6: { const b = Buffer.alloc(4); b.writeUInt32BE(Math.floor(this.odometerKm * 10)); return this.hasOdometer ? [...b] : null; }
@@ -100,6 +104,7 @@ class SimCar {
       0x29: [Math.round(this.fuel * 1.2)],
       0x30: [0xad, 0xab, 0xa9, this.lowTire ? 0x80 : 0xaf, 0],
       0x45: [1, 0, 0, this.stored.includes('P0301') ? 23 : 0, 0, 0, 0, 0, 0, 0, 0x76],
+      0x21: [0x74], 0x22: [0x5b], 0x53: [0x43], // cabin, outside, refrigerant
       0x51: [0, 0, 0, 0, 0, 0, 0, 0, 0, clamp(Math.round(this.coolant) + 37, 0, 255)],
       0x82: u16((this.coolant - 8 + 40) * 256),
     }[id];
@@ -121,6 +126,11 @@ class SimCar {
       return data ? [0x42, pid, 0x00, ...data] : null;
     }
     if (mode === 0x03) return [0x43, this.stored.length, ...this.stored.flatMap(dtc)];
+    if (mode === 0x0a) return [0x4a, this.permanent.length, ...this.permanent.flatMap(dtc)];
+    if (mode === 0x06 && pid >= 0xa2 && pid <= 0xa5) {
+      const n = pid === 0xa2 ? this.misfires : 0;
+      return [0x46, pid, 0x0b, 0x24, ...u16(n / 10), 0, 0, 0xff, 0xff, pid, 0x0c, 0x24, ...u16(n), 0, 0, 0xff, 0xff];
+    }
     if (mode === 0x07) return [0x47, this.pending.length, ...this.pending.flatMap(dtc)];
     if (mode === 0x04) { if (this.rpm) return [0x7f, 0x04, 0x22]; this.clearCodes(); return [0x44]; } // not with the engine running
     if (mode === 0x09 && pid === 0x02) return [0x49, 0x02, 0x01, ...Buffer.from(this.vin, 'ascii')];
@@ -241,6 +251,8 @@ class SimDongle {
       trip.max = Math.max(trip.max, s.speed_kmh || 0);
       trip.fuel += (s.maf || 0) * MAF_TO_LPS;
       if (s.coolant_c != null) trip.coolant = Math.max(trip.coolant ?? -40, s.coolant_c);
+      const cat = this.read(0x3c);
+      if (cat) trip.catalyst = Math.max(trip.catalyst ?? -40, (cat[0] * 256 + cat[1]) / 10 - 40);
       const atf = car.request(0x21, 0x82), oil = car.request(0x21, 0x51);
       if (atf) trip.gearbox = Math.max(trip.gearbox ?? -40, Math.round(atf[2] + atf[3] / 256 - 40));
       if (oil) trip.oil = Math.max(trip.oil ?? -40, oil[11] - 40);
@@ -251,10 +263,21 @@ class SimDongle {
     const tank = this.check(rest, run);
     this.add('trip', {
       duration_s: trip.duration, distance_km: Math.round(trip.distance * 100) / 100, idle_s: trip.idle, max_kmh: trip.max,
-      fuel_l: this.pids.has(0x10) ? Math.round(trip.fuel * 100) / 100 : null, coolant_max_c: trip.coolant,
+      fuel_l: this.pids.has(0x10) ? Math.round(trip.fuel * 100) / 100 : null, coolant_max_c: trip.coolant, catalyst_max_c: trip.catalyst ?? null,
       ...(tank ? { gearbox_max_c: trip.gearbox, oil_max_c: trip.oil } : {}),
     });
     car.stop();
+  }
+
+  /** What newer cars offer by the standard: misfire counts, permanent codes, distance with the light on. */
+  standardExtra() {
+    const out = {}, light = this.read(0x21), permanent = this.car.request(0x0a);
+    const tests = [0xa2, 0xa3, 0xa4, 0xa5].map((m) => this.car.request(0x06, m));
+    const count = (r, tid) => { for (let i = 1; i + 9 <= r.length; i += 9) if (r[i + 1] === tid && r[i + 2] === 0x24) return r[i + 3] * 256 + r[i + 4]; return null; };
+    if (tests.every(Boolean)) { out.misfires = tests.map((r) => count(r, 0x0c)); out.misfires_ten = tests.map((r) => count(r, 0x0b)); }
+    if (light) out.light_km = light[0] * 256 + light[1];
+    if (permanent) out.permanent = Array.from({ length: permanent[1] }, (x, i) => decodeDtc(permanent[2 + i * 2], permanent[3 + i * 2]));
+    return out;
   }
 
   /** Reads the state of the car into a record. */
@@ -262,7 +285,7 @@ class SimDongle {
     const { car } = this;
     const odo = this.read(0xa6), since = this.read(0x31), ready = this.read(0x01);
     const own = (id) => car.request(0x21, id)?.slice(2);
-    const km = own(0x28), tank = own(0x29), tires = own(0x30), misses = own(0x45);
+    const km = own(0x28), tank = own(0x29), tires = own(0x30);
     const freeze = this.readFreeze();
     const stored = this.readCodes(0x03), pending = this.readCodes(0x07).filter((c) => !stored.includes(c));
     this.add('check', {
@@ -274,7 +297,10 @@ class SimDongle {
         ...stored.map((code) => ({ code, state: 'stored', freeze: freeze?.code === code ? freeze.values : null })),
         ...pending.map((code) => ({ code, state: 'pending' })),
       ],
-      ...(tank ? { extra: { tank_l: tank[0] / 2, tires_bar: tires.slice(0, 4).map((b) => Math.round((b / 58 - 0.5) * 100) / 100), misfires: misses.slice(3, 7) } } : {}),
+      extra: {
+        ...this.standardExtra(),
+        ...(tank ? { tank_l: tank[0] / 2, tires_bar: tires.slice(0, 4).map((b) => Math.round((b / 58 - 0.5) * 100) / 100), outside_c: r1(own(0x22)[0] * 0.35 - 23.3), cabin_c: own(0x21)[0] * 0.25 - 6.5, ac_kpa: Math.round(own(0x53)[0] * 14.71 - 456.68) } : {}),
+      },
     });
     return tank;
   }

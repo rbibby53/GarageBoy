@@ -69,9 +69,13 @@ class ObdClient {
   Bytes read(uint8_t pid);
   float value(uint8_t pid);
   std::string vin();
-  // Mode 03 (stored) or 07 (pending), from every control unit. False when the list may be
+  // Mode 03 (stored), 07 (pending) or 0A (permanent, cars from about 2010), from every control unit. False when the list may be
   // incomplete: a missing code would be taken for a repaired one.
   bool codes(uint8_t mode, std::vector<std::string>& out);
+  // Misfires counted by the engine computer itself, from the standard's test results (mode 06, monitors A2 to
+  // AD). How many cylinders it reports, 0 if it does not; then the counts of one, from 1.
+  int misfire_cylinders();
+  bool misfires(int cylinder, int& this_drive, int& ten_drives);
   // Freeze frame 0: the code it belongs to and the raw values of the given PIDs.
   bool freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values);
 

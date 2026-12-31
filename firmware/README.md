@@ -46,7 +46,7 @@ upload
 | Command | |
 |---|---|
 | `status` | Settings (never the password or key), records waiting, clock, battery |
-| `scan` | What the car supports, its VIN and codes |
+| `scan` | What the car supports, its VIN, codes, misfire counts and permanent codes |
 | `sweep` | For the cars below: print the raw answer to every known maker-specific request |
 | `upload` | Join Wi-Fi, check the key, send what is waiting |
 | `set vin <vin>` | For a car that does not report its VIN |

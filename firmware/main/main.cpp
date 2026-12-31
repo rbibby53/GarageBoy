@@ -251,7 +251,13 @@ static void scan() {
     printf("VIN: %s\nPIDs:", vin.empty() ? "not reported" : vin.c_str());
     for (uint8_t p : car.pids()) printf(" %02X", p);
     printf("\nOdometer (A6): %s\nDistance since codes were cleared (31): %s\n", car.supports(0xA6) ? "yes" : "no", car.supports(0x31) ? "yes" : "no");
-    for (uint8_t p : {0x05, 0x0C, 0x0D, 0x0F, 0x10, 0x2F, 0x31}) if (car.supports(p)) printf("  %02X = %.1f\n", p, car.value(p));
+    printf("Misfire counts (06): %d cylinders\n", car.misfire_cylinders());
+    std::vector<std::string> permanent;
+    const bool known = car.codes(0x0A, permanent);
+    printf("Permanent codes (0A): %s", !known ? "not reported" : permanent.empty() ? "none" : "");
+    for (const auto& c : permanent) printf(" %s", c.c_str());
+    printf("\n");
+    for (uint8_t p : {0x05, 0x0C, 0x0D, 0x0F, 0x10, 0x21, 0x2F, 0x31, 0x3C, 0x3D, 0x46, 0x5C}) if (car.supports(p)) printf("  %02X = %.1f\n", p, car.value(p));
     std::vector<std::string> codes;
     for (uint8_t mode : {0x03, 0x07}) {
       const bool ok = car.codes(mode, codes);
@@ -275,6 +281,11 @@ static void scan() {
       if (maker.has(gb::Extra::kGearboxTemp)) printf("Transmission fluid %.0f C\n", x.gearbox_c);
       if (maker.has(gb::Extra::kOilTemp)) printf("Engine oil %.0f C\n", x.oil_c);
       for (float b : x.tires_bar) printf("Tire %.2f bar = %.0f psi (nan until the car has been driven)\n", b, b * 14.50377f);
+      for (float t : x.tires_c) printf("Tire %.0f C\n", t);
+      if (maker.has(gb::Extra::kGear)) printf("Gear %.0f\n", x.gear);
+      if (maker.has(gb::Extra::kOutside)) printf("Outside %.0f C\n", x.outside_c);
+      if (maker.has(gb::Extra::kCabin)) printf("Cabin %.0f C\n", x.cabin_c);
+      if (maker.has(gb::Extra::kAcPressure)) printf("A/C refrigerant %.0f kPa\n", x.ac_kpa);
       if (maker.has(gb::Extra::kOilReset)) printf("Since oil reset: %.0f km\n", x.since_oil_reset_km);
     }
   }

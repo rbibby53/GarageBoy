@@ -13,8 +13,8 @@ constexpr uint32_t kNextFrameMs = 250;     // between frames of a long answer
 constexpr uint32_t kPendingMs = 5000;      // after "please wait" (7F xx 78)
 constexpr size_t kMaxMessage = 512;
 
-// 01 to 09 are the standard ones; 21 and 22 are "read data by identifier", which have no way to write.
-bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x07 || mode == 0x09 || mode == 0x21 || mode == 0x22; }
+// 01 to 0A are the standard ones (04 clears codes and 08 operates parts, so not those); 21 and 22 are "read data by identifier", which have no way to write.
+bool read_only(uint8_t mode) { return mode == 0x01 || mode == 0x02 || mode == 0x03 || mode == 0x06 || mode == 0x07 || mode == 0x09 || mode == 0x0A || mode == 0x21 || mode == 0x22; }
 }  // namespace
 
 // ---- decoding ----------------------------------------------------------------
@@ -23,12 +23,13 @@ float decode_pid(uint8_t pid, const uint8_t* d, size_t n) {
   auto u16 = [&] { return static_cast<float>(d[0] * 256 + d[1]); };
   switch (pid) {
     case 0x04: case 0x11: case 0x2F: return n >= 1 ? d[0] * 100.0f / 255.0f : NAN;  // load, throttle, fuel level: %
-    case 0x05: case 0x0F: return n >= 1 ? d[0] - 40.0f : NAN;                       // coolant, intake air: C
+    case 0x05: case 0x0F: case 0x46: case 0x5C: return n >= 1 ? d[0] - 40.0f : NAN;                       // coolant, intake air, outside air, engine oil: C
     case 0x06: case 0x07: return n >= 1 ? (d[0] - 128) * 100.0f / 128.0f : NAN;     // fuel trims: %
     case 0x0C: return n >= 2 ? u16() / 4.0f : NAN;                                  // rpm
     case 0x0D: return n >= 1 ? static_cast<float>(d[0]) : NAN;                      // km/h
     case 0x10: return n >= 2 ? u16() / 100.0f : NAN;                                // airflow: g/s
-    case 0x31: return n >= 2 ? u16() : NAN;                                         // km since codes were cleared
+    case 0x21: case 0x31: return n >= 2 ? u16() : NAN;                              // km with the light on, km since codes were cleared
+    case 0x3C: case 0x3D: return n >= 2 ? u16() / 10.0f - 40.0f : NAN;              // catalyst, bank 1 and 2: C
     case 0x51: return n >= 1 ? static_cast<float>(d[0]) : NAN;                      // kind of fuel; 4 is diesel
     default: return NAN;
   }
@@ -244,6 +245,32 @@ bool ObdClient::codes(uint8_t mode, std::vector<std::string>& out) {
   const bool complete = answered.count(ecu_) && std::includes(answered.begin(), answered.end(), known.begin(), known.end());
   known.insert(answered.begin(), answered.end());
   return complete;
+}
+
+int ObdClient::misfire_cylinders() {
+  if (!ecu_) return 0;
+  const auto r = ask({0x06, 0xA0}, Unit{ecu_});  // which of A1 to C0 there are; A1 is the engine as a whole
+  if (r.empty() || r[0].data.size() < 6) return 0;
+  int n = 0;
+  while (n < 12 && r[0].data[2 + static_cast<size_t>((n + 1) / 8)] & (0x80 >> ((n + 1) % 8))) n++;
+  return n;
+}
+
+bool ObdClient::misfires(int cylinder, int& this_drive, int& ten_drives) {
+  if (!ecu_ || cylinder < 1 || cylinder > 12) return false;
+  const uint8_t monitor = static_cast<uint8_t>(0xA1 + cylinder);
+  const auto r = ask({0x06, monitor}, Unit{ecu_});
+  if (r.empty()) return false;
+  bool found = false;
+  // 46, then for each test: monitor, test, unit, value, lowest, highest; the last three in two bytes.
+  const Bytes& d = r[0].data;
+  for (size_t i = 1; i + 9 <= d.size(); i += 9) {
+    if (d[i] != monitor || d[i + 2] != 0x24) continue;  // 24: plain counts
+    const int count = d[i + 3] * 256 + d[i + 4];
+    if (d[i + 1] == 0x0C) this_drive = count, found = true;
+    if (d[i + 1] == 0x0B) ten_drives = count;
+  }
+  return found;
 }
 
 bool ObdClient::freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values) {

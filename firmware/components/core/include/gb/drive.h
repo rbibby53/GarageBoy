@@ -45,7 +45,7 @@ class Drive {
   bool ran() const { return ran_; }  // the engine has turned or the car has moved
 
  private:
-  enum Field { kSpeed, kRpm, kLoad, kThrottle, kMaf, kCoolant, kIntake, kStft, kLtft, kVolts, kFuel, kGearbox, kOil, kFields };
+  enum Field { kSpeed, kRpm, kLoad, kThrottle, kMaf, kCoolant, kIntake, kStft, kLtft, kVolts, kFuel, kGearbox, kOil, kCatalyst, kGear, kFields };
   struct Row { float t; float v[kFields]; };
   struct Recording { const char* reason; std::string detail; float zero; int64_t at; std::vector<Row> rows; };
 
@@ -53,6 +53,7 @@ class Drive {
   void slow_poll();
   std::string check(const std::string& id, float rest_volts) const;
   void read_meter();
+  void read_misfires();
   void trigger(const char* reason, const std::string& detail);
   void end_recording();
   static const char* const kNames[kFields];
@@ -81,7 +82,11 @@ class Drive {
   Maker maker_;
   bool diesel_ = false;
   Extras extras_;
-  float gearbox_max_ = NAN, oil_max_ = NAN;
+  float gearbox_max_ = NAN, oil_max_ = NAN, catalyst_max_ = NAN;
+  int cylinders_ = 0;                  // that the standard misfire counts cover
+  std::vector<int> misfires_ten_;      // average of the last ten drives, per cylinder
+  float light_km_ = NAN;               // driven with the check engine light on
+  std::optional<std::vector<std::string>> permanent_;
   std::string freeze_code_;
   std::map<uint8_t, float> freeze_;
 };

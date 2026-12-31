@@ -661,7 +661,7 @@ test('daily backups, pruning, and a snapshot before a schema upgrade', async (t)
   raw.close();
   server = createApp(dbFile, { backupKeep: 0 });
   const base2 = await listen(server);
-  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v12.db')), true);
+  assert.equal(fs.existsSync(path.join(backups, 'garageboy-before-v13.db')), true);
   assert.equal((await client(base2).call('GET', '/api/state')).body.vehicles[0].name, 'KEEPER');
   assert.equal(server.backup(), null); // turned off
   await close(server);
@@ -1051,6 +1051,8 @@ test('OBD on a RAV4: Toyota readings, a low tire, and nonsense refused', async (
   assert.ok(v.obd.extra.tank.amount > 10);
   assert.deepEqual(v.obd.extra.misfires.counts, [0, 0, 0, 0]);
   assert.ok(v.obd.trips[0].gearbox_max > 150 && v.obd.trips[0].oil_max > 150);
+  assert.equal(v.obd.trips[0].catalyst_max, 1148);
+  assert.deepEqual([v.obd.extra.climate.outside, v.obd.extra.climate.cabin, v.obd.extra.climate.ac], [47, 73, 77]);
 
   // one losing air is reported; a check without tires leaves the last reading standing
   await post([check({ extra: { tires_bar: [2.4, 2.4, null, 1.9] } })]);
@@ -1061,7 +1063,7 @@ test('OBD on a RAV4: Toyota readings, a low tire, and nonsense refused', async (
   // all four down together: nothing to compare with, so an absolute limit
   await post([check({ extra: { tires_bar: [1.7, 1.7, 1.7, 1.7] } })]);
   assert.equal((await veh()).obd.extra.tires.low, true);
-  for (const extra of [[], 'x', { tires_bar: 'x' }, { tires_bar: [99] }, { misfires: Array(13).fill(0) }, { tank_l: '5' }]) {
+  for (const extra of [[], 'x', { tires_bar: 'x' }, { tires_bar: [99] }, { misfires: Array(13).fill(0) }, { permanent: ['nope'] }, { permanent: 'P0301' }, { light_km: -1 }, { tires_c: [999] }, { tank_l: '5' }]) {
     assert.equal((await post([check({ extra })])).body.results[0].status, 'rejected');
   }
 });
@@ -1118,6 +1120,9 @@ test('OBD requests: read now and clear codes, fetched by the dongle', async (t) 
   assert.equal(v.obd.requests.read.status, 'done');
   assert.equal(v.obd.codes.length, 1);
 
+  assert.deepEqual([v.obd.extra.misfires.counts, v.obd.extra.misfires.ten], [[240, 0, 0, 0], [24, 0, 0, 0]]);
+  assert.equal(v.obd.extra.light_on.distance, 40);
+
   // clearing: cancelled, then for real
   await call('POST', url, { do: 'clear' });
   assert.equal((await call('DELETE', `${url}/clear`)).status, 200);
@@ -1133,6 +1138,8 @@ test('OBD requests: read now and clear codes, fetched by the dongle', async (t) 
   assert.equal(v.obd.requests.clear.status, 'cleared');
   assert.equal(v.obd.codes.length, 0);
   assert.equal(v.obd.cleared[0].code, 'P0301');
+  assert.deepEqual(v.obd.extra.permanent.codes, [{ code: 'P0301', text: 'Cylinder 1 misfire' }]); // that one stays
+  assert.equal(v.obd.extra.light_on, undefined);
   assert.ok(v.obd.cleared[0].freeze.rpm > 700);
   assert.equal(v.obd.emissions.status, 'not_ready');
   assert.equal((await call('POST', url, { do: 'clear' })).status, 400); // nothing left

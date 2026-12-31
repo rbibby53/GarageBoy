@@ -126,6 +126,9 @@ struct SimCar {
   std::vector<gb::Bytes> gearbox_stored;
   bool refuses_clearing = false;
   int cleared = 0;
+  bool modern = false;                     // answers the newer parts of the standard too
+  std::vector<gb::Bytes> permanent;
+  int misfires = 0;                        // of cylinder 3
 
   explicit SimCar(SimBus& b, bool ext = false) : bus(b) {
     b.ext = ext;
@@ -146,12 +149,17 @@ struct SimCar {
     engine[{0x21, 0x28}] = {0x61, 0x28, 0x02, 0x57, 0xFF};
     engine[{0x21, 0x82}] = {0x61, 0x82, 0x75, 0x80};
     engine[{0x21, 0x51}] = {0x61, 0x51, 0, 0, 0, 0, 0, 0x29, 0xB7, 0x80, 0x3C, 0x7F, 0x7F, 0x36, 0x30, 0, 0, 0xF1, 0x9E, 0x60, 0x3D, 0x40, 0, 0x80, 0xCD, 0x89, 0xC5, 0x80, 0, 0x80, 0, 0x80, 0};
+    engine[{0x21, 0x85}] = {0x61, 0x85, 0x05, 0xA0, 0x18};
     engine[{0x21, 0x45}] = {0x61, 0x45, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x76, 0, 0x80};
     bus.ecus[2].reply_id = 0x7C8;
     bus.ecus[2].answers[{0x21, 0x29}] = {0x61, 0x29, 0x6B};
     bus.ecus[3].reply_id = 0x758;
     bus.ecus[3].address = 0x2A;
     bus.ecus[3].answers[{0x21, 0x30}] = {0x61, 0x30, 0xAD, 0xAB, 0xA9, 0xAF, 0};
+    auto& climate = add(0x7CC).answers;
+    climate[{0x21, 0x21}] = {0x61, 0x21, 0x74};
+    climate[{0x21, 0x22}] = {0x61, 0x22, 0x5B};
+    climate[{0x21, 0x53}] = {0x61, 0x53, 0x43};
     refresh();
   }
 
@@ -229,6 +237,20 @@ struct SimCar {
     set({1, 0x2F}, {180});
     set({1, 0x31}, u16(since_clear_km));
     set({9, 0x02}, [&] { Bytes b{1}; b.insert(b.end(), vin.begin(), vin.end()); return b; }());
+    if (modern) {
+      set({1, 0x20}, bitmap({1, 0x0F, 0x11, 0x1C, 0x1D, 32}));
+      set({1, 0x40}, bitmap({6, 0x1C}));
+      set({1, 0x21}, u16(stored.empty() ? 0 : 120));
+      set({1, 0x3C}, u16((600 + 40) * 10));
+      set({1, 0x3D}, u16((640 + 40) * 10));
+      set({1, 0x46}, {70});
+      set({1, 0x5C}, {135});
+      set({6, 0xA0}, {0xFE, 0, 0, 0});  // the engine and six cylinders
+      for (uint8_t c = 0; c < 6; c++) {
+        const uint8_t m = static_cast<uint8_t>(0xA2 + c), n = c == 2 ? static_cast<uint8_t>(misfires) : 0;
+        a[{6, m}] = {0x46, m, 0x0B, 0x24, 0, static_cast<uint8_t>(n / 2), 0, 0, 0xFF, 0xFF, m, 0x0C, 0x24, 0, n, 0, 0, 0xFF, 0xFF};
+      }
+    }
     auto codes = [](uint8_t mode, const std::vector<Bytes>& list) {
       Bytes m{mode, static_cast<uint8_t>(list.size())};
       for (const auto& c : list) m.insert(m.end(), c.begin(), c.end());
@@ -238,6 +260,7 @@ struct SimCar {
     if (!refuses_clearing) a[{4}] = {0x44};
     a[{3}] = codes(0x43, stored);
     a[{7}] = codes(0x47, pending);
+    if (modern) a[{0x0A}] = codes(0x4A, permanent);
     bus.ecus[1].answers[{3}] = codes(0x43, gearbox_stored);
     bus.ecus[1].answers[{7}] = codes(0x47, {});
     bus.ecus[1].answers[{1, 0x00}] = Bytes{0x41, 0x00, 0x80, 0, 0, 0};

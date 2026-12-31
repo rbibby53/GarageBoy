@@ -14,7 +14,7 @@ window.GBObd = (c) => {
   const speed = (v) => (v.unit === 'km' ? 'KM/H' : 'MPH');
   const dist = (v) => (v.unit === 'km' ? 'KM' : 'MI');
 
-  const FREEZE = { speed_kmh: ['SPEED', 'KM/H'], rpm: ['RPM', ''], load: ['LOAD', '%'], throttle: ['THROTTLE', '%'], maf: ['AIRFLOW', 'G/S'], coolant_c: ['COOLANT', 'C'], intake_c: ['INTAKE', 'C'], stft: ['SHORT FUEL TRIM', '%'], ltft: ['LONG FUEL TRIM', '%'], volts: ['VOLTS', ''], fuel_level: ['FUEL', '%'], gearbox_c: ['TRANSMISSION', 'C'], oil_c: ['ENGINE OIL', 'C'] };
+  const FREEZE = { speed_kmh: ['SPEED', 'KM/H'], rpm: ['RPM', ''], load: ['LOAD', '%'], throttle: ['THROTTLE', '%'], maf: ['AIRFLOW', 'G/S'], coolant_c: ['COOLANT', 'C'], intake_c: ['INTAKE', 'C'], stft: ['SHORT FUEL TRIM', '%'], ltft: ['LONG FUEL TRIM', '%'], volts: ['VOLTS', ''], fuel_level: ['FUEL', '%'], gearbox_c: ['TRANSMISSION', 'C'], oil_c: ['ENGINE OIL', 'C'], catalyst_c: ['CATALYST', 'C'], gear: ['GEAR', ''] };
   function freezeText(f, v) {
     return Object.entries(f).map(([k, x]) => {
       let [label, unit] = FREEZE[k] || [words(k), ''];
@@ -111,17 +111,24 @@ window.GBObd = (c) => {
         h('div', { class: 'card-meta', text: `SINCE ${when(x.first_at)}` }),
         x.freeze ? h('details', {}, h('summary', { text: 'WHEN IT HAPPENED' }), h('p', { text: freezeText(x.freeze, v) })) : null));
     }
+    const { tires, tank, misfires, since_oil_reset: oil, climate, permanent, light_on: light } = o.extra || {};
+    if (permanent?.codes.length) {
+      cards.push(h('li', { class: 'card q-soon' },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'PERMANENT CODES' }), h('span', { class: 'badge soon', text: 'NOT PROVEN' })),
+        permanent.codes.map((x) => h('div', { class: 'card-detail', text: x.code + (x.text ? `: ${x.text}` : '') })),
+        h('div', { class: 'card-meta', text: 'NO TOOL CAN CLEAR THESE. THE CAR DROPS THEM ITSELF ONCE ITS OWN TEST SAYS THE FAULT IS FIXED.' })));
+    }
     if (o.battery) {
       const volts = [o.battery.rest != null ? `${o.battery.rest} V AT REST` : null, o.battery.running != null ? `${o.battery.running} V RUNNING` : null].filter(Boolean).join(' / ');
       cards.push(h('li', { class: 'card' + (o.battery.low ? ' q-soon' : '') },
         h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'BATTERY' }), h('span', { class: 'badge ' + (o.battery.low ? 'soon' : 'ok'), text: o.battery.low ? 'WEAK' : 'OK' })),
         h('div', { class: 'card-detail', text: volts })));
     }
-    const { tires, tank, misfires, since_oil_reset: oil } = o.extra || {};
     if (tires) {
       cards.push(h('li', { class: 'card' + (tires.low ? ' q-soon' : '') },
         h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'TIRES' }), h('span', { class: 'badge ' + (tires.low ? 'soon' : 'ok'), text: tires.low ? 'LOW' : 'OK' })),
         h('div', { class: 'card-detail', text: `${tires.list.map((x) => (x ? x.pressure + (x.low ? ' (LOW)' : '') : '?')).join(' / ')} ${tires.unit}` }),
+        tires.temps ? h('div', { class: 'card-detail', text: `${tires.temps.map((x) => x ?? '?').join(' / ')} ${v.unit === 'km' ? 'C' : 'F'}` }) : null,
         h('div', { class: 'card-meta', text: `${when(tires.at)}. NOT IN WHEEL ORDER.` })));
     }
     if (tank || oil) {
@@ -130,10 +137,19 @@ window.GBObd = (c) => {
         tank ? h('div', { class: 'card-detail', text: `${tank.amount} ${v.unit === 'km' ? 'L' : 'GAL'} IN THE TANK, ${when(tank.at)}` }) : null,
         oil ? h('div', { class: 'card-detail', text: `ABOUT ${mi(oil.distance)} ${dist(v)} SINCE THE OIL REMINDER WAS RESET` }) : null));
     }
-    if (misfires?.counts.some((n) => n > 0)) {
+    if (climate) {
+      const deg = v.unit === 'km' ? 'C' : 'F';
+      cards.push(h('li', { class: 'card' },
+        h('div', { class: 'card-title', text: 'CLIMATE' }),
+        h('div', { class: 'card-detail', text: [climate.outside != null ? `OUTSIDE ${climate.outside} ${deg}` : null, climate.cabin != null ? `CABIN ${climate.cabin} ${deg}` : null,
+          climate.ac != null ? `A/C PRESSURE ${climate.ac} ${v.unit === 'km' ? 'KPA' : 'PSI'}` : null].filter(Boolean).join(' / ') }),
+        h('div', { class: 'card-meta', text: when(climate.at) })));
+    }
+    if (misfires?.counts.some((n) => n > 0) || misfires?.ten?.some((n) => n > 0)) {
       cards.push(h('li', { class: 'card' },
         h('div', { class: 'card-title', text: 'MISFIRES COUNTED' }),
         h('div', { class: 'card-detail', text: misfires.counts.map((n, i) => `CYL ${i + 1}: ${n ?? '?'}`).join(' / ') }),
+        misfires.ten ? h('div', { class: 'card-detail', text: `TEN-DRIVE AVERAGE: ${misfires.ten.map((n) => n ?? '?').join(' / ')}` }) : null,
         h('div', { class: 'card-meta', text: `${when(misfires.at)}. A FEW ARE NORMAL. ONE CYLINDER FAR AHEAD IS NOT.` })));
     }
     if (o.emissions) {
@@ -156,7 +172,7 @@ window.GBObd = (c) => {
     }
 
     return box(
-      h('p', { class: 'card-meta', text: `LAST SYNC ${when(o.last_sync)}. ${o.codes.length ? '' : 'NO TROUBLE CODES.'}` }),
+      h('p', { class: 'card-meta', text: `LAST SYNC ${when(o.last_sync)}. ${o.codes.length ? '' : 'NO TROUBLE CODES.'}${light ? ` DRIVEN ${mi(light.distance)} ${dist(v)} WITH THE CHECK ENGINE LIGHT ON.` : ''}` }),
       h('ul', { class: 'cards' }, cards), start, requests(v),
       o.events.length ? h('div', {}, h('h3', { text: 'RECORDINGS' }), h('p', { class: 'hint', text: 'Second-by-second readings from around a fault, for you or a mechanic.' }),
         h('ul', { class: 'cards' }, o.events.map((e) => h('li', { class: 'card' },
@@ -185,7 +201,7 @@ window.GBObd = (c) => {
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: `${mi(t.distance)} ${dist(v)}` }), h('span', { text: mins(t.duration_s) })),
           h('div', { class: 'card-meta', text: `${about(t, t.start_at)} TO ${clock(new Date(t.end_at))}` }),
           h('div', { class: 'card-detail', text: [`AVG ${t.avg_speed} ${speed(v)}`, `TOP ${t.max_speed}`, t.idle_s >= 60 ? `IDLE ${mins(t.idle_s)}` : null, t.fuel != null ? `~${t.fuel} ${v.unit === 'km' ? 'L' : 'GAL'}` : null,
-            t.gearbox_max != null ? `TRANSMISSION ${t.gearbox_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.oil_max != null ? `OIL ${t.oil_max} ${v.unit === 'km' ? 'C' : 'F'}` : null].filter(Boolean).join(' / ') })))),
+            t.gearbox_max != null ? `TRANSMISSION ${t.gearbox_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.oil_max != null ? `OIL ${t.oil_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.catalyst_max != null ? `CATALYST ${mi(t.catalyst_max)} ${v.unit === 'km' ? 'C' : 'F'}` : null].filter(Boolean).join(' / ') })))),
         o?.trip_count > trips.length ? h('p', { class: 'hint', text: `Showing the latest ${trips.length} of ${o.trip_count}.` }) : null,
         owner && trips.length ? h('div', { class: 'form-actions' }, dangerBtn('DELETE ALL TRIPS', () => act(() => api('DELETE', `/api/vehicles/${v.id}/trips`)))) : null,
       );
