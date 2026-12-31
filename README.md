@@ -404,10 +404,10 @@ Releases cut themselves. Change `"version"` in `package.json`, merge to `main`, 
 
 ## Sharing a vehicle
 
-The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list, or enters their email address.
+The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list (with more than a few people, a search box narrows it). Without the directory (`AUTHENTIK_TOKEN` not set) there is no list, and they enter the person's email address instead. With the directory, an address cannot be typed: every invite is for one account.
 
 - If they have signed in before, they get the vehicle immediately. Otherwise it is waiting for them at first sign-in.
-- A person picked from the directory list is matched by their account, not just their address: another account in the directory cannot take the invite by reporting the same email. (This relies on authentik's default subject mode, where the token subject is the directory's user id; with another subject mode the address decides.) A typed email address is matched by the address your identity provider reports, so the provider is trusted to get that right: if people may change their own email there (authentik: "Allow users to change email", off by default), anyone can claim an invite typed for someone else's address.
+- A person picked from the directory list is matched by their account, not just their address: another account in the directory cannot take the invite by reporting the same email. (This relies on authentik's default subject mode, where the token subject is the directory's user id; with another subject mode the address decides.) A typed email address (only possible without the directory) is matched by the address your identity provider reports, so the provider is trusted to get that right: if people may change their own email there (authentik: "Allow users to change email", off by default), anyone can claim an invite typed for someone else's address. When the directory is connected later, such invites are tied to the one person in it who has that address; any that match nobody stay listed as INVITED BY EMAIL until you withdraw them.
 - Everyone a vehicle is shared with can see all of it. What they can change is set per person with six switches:
 
   | Switch | Lets them |

@@ -516,7 +516,7 @@ function createApp(dbPath, config = {}) {
     const members = q(`SELECT u.id, u.name, u.first_name AS first, u.email, u.avatar, m.role, m.perms FROM vehicle_members m JOIN users u ON u.id = m.user_id
                        WHERE m.vehicle_id = ? ORDER BY m.role = 'owner' DESC, u.name`).all(v.id)
       .map((m) => ({ ...m, avatar: avatarOf(m), perms: m.role === 'owner' ? PERMS : permsOf(m.perms) }));
-    const invites = can(v, 'share') ? q('SELECT email, perms FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id) : [];
+    const invites = can(v, 'share') ? q('SELECT email, perms, dir_uid FROM vehicle_invites WHERE vehicle_id = ? ORDER BY email').all(v.id) : [];
     const extra = extras.vehicleExtra(v, logs, today);
     for (const s of schedule) s.parts = partsFor(s.name, extra.specs); // spec sheet rows this job calls for
     return {
@@ -533,6 +533,7 @@ function createApp(dbPath, config = {}) {
       perms: v.role === 'owner' ? PERMS : permsOf(v.perms), // what you may do here
       invites: invites.map((r) => r.email),
       invite_perms: Object.fromEntries(invites.map((r) => [r.email, permsOf(r.perms)])),
+      invites_by_email: invites.filter((r) => !r.dir_uid).map((r) => r.email), // not tied to an account: whoever reports the address gets it
       ...extra,
       obd: obd.vehicleObd(v),
       recalls: undefined, recalls_done: undefined, // raw columns; see `recall`
@@ -773,7 +774,9 @@ function createApp(dbPath, config = {}) {
       if (!oidc) throw bad('sharing needs sign-in (SSO) to be turned on');
       const v = vehicleFor(user, m[1], 'share');
       const perms = grantable(v, b.perms, instance().share_perms.join(','));
-      // Either someone picked from the directory (uid) or a typed email address.
+      // With the directory connected, people are picked from it (uid) and an address cannot be typed: an invite
+      // then belongs to one account, not to whoever reports an address. Without it, a typed address is the only way.
+      if (directory.enabled && b.uid == null) throw bad('pick the person from the list; with the directory connected, sharing is not done by email address');
       const picked = b.uid != null ? directory.resolve(b.uid) : null;
       const email = picked ? picked.email : str(b.email, 'email', { max: 200, required: true }).toLowerCase();
       if (!picked && !/^[^\s@]+@[^\s@]+$/.test(email)) throw bad('that does not look like an email address');
