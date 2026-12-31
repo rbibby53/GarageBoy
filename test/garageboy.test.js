@@ -1753,7 +1753,7 @@ test('mechanic: unset until picked, then saved on the account; new body styles a
   assert.equal((await call('GET', '/api/state')).body.settings.mechanic, 'abayomi');
   assert.equal((await call('PUT', '/api/me/settings', { mechanic: 'rosie' })).body.mechanic, 'rosie');
 
-  for (const style of ['convertible', 'sportbike', 'scooter', 'trailer']) {
+  for (const style of ['convertible', 'sportbike', 'scooter', 'trailer', 'impala67', 'delorean', 'transam', 'beetle', 'db5', 'caddy59']) {
     const { id } = (await call('POST', '/api/vehicles', { name: style.toUpperCase(), style })).body;
     assert.equal((await call('GET', '/api/state')).body.vehicles.find((v) => v.id === id).style, style);
   }

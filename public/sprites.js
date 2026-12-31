@@ -357,6 +357,65 @@ window.Sprites = (() => {
         }
       } },
 
+    // ---- famous cars. Real models, drawn plain: no liveries, logos or numbers.
+    // 1967 Chevrolet Impala four-door hardtop: long, low and flat, chrome at both ends and along the sill, dog-dish hubcaps.
+    impala67: { rows: [null, null, null, [15, 31], [14, 33], [13, 34], [12, 35], [11, 36]], glassFrom: 4, pillars: [24], handles: [20, 21, 28, 29], lamps: false, wheels: ['#e0e4ec', '#3c4250'],
+      body: [[1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [3, 49]],
+      extra(c, n, body, shade) { fill(c, 3, 48, n + 4, n + 4, shade); fill(c, 13, 35, n - 1, n - 1, CHROME); },
+      after(c, n) {
+        fill(c, 47, 50, n + 2, n + 3, SHINE); fill(c, 1, 3, n + 2, n + 2, TAIL); c[n + 3][1] = c[n + 3][3] = TAIL; // quad lamps, triple tails
+        fill(c, 49, 51, n + 5, n + 7, CHROME); fill(c, 0, 2, n + 5, n + 7, CHROME); trim(c, 3, 48, n + 8, CHROME); // bumpers and rocker trim
+      } },
+    // DeLorean DMC-12: a brushed wedge with a black belt line, louvres over the engine and a gullwing seam.
+    delorean: { rows: [null, null, null, null, [19, 30], [16, 33], [13, 36], [9, 39]], glassFrom: 5, pillars: [26], handles: [23, 24], lamps: false, wheels: ['#808898', '#c8d0d8'],
+      body: [[2, 47], [1, 50], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [3, 49]],
+      extra(c, n, body, shade) {
+        for (const i of [10, 12, 14]) { c[n - 1][i] = DARK; c[n - 2][i + 4] = DARK; } // engine louvres
+        fill(c, 1, 50, n + 5, n + 5, BLACK); fill(c, 27, 27, n + 1, n + 4, shade); fill(c, 19, 27, n, n, shade); // belt line, door seams
+      },
+      after(c, n) { fill(c, 48, 50, n + 2, n + 3, SHINE); fill(c, 1, 2, n + 2, n + 3, TAIL); c[n + 3][3] = LAMP; fill(c, 48, 51, n + 7, n + 8, BLACK); fill(c, 0, 2, n + 7, n + 8, BLACK); } },
+    // 1977 Pontiac Trans Am: shaker scoop, T-top bar, ducktail spoiler, gold pinstripe and gold snowflake wheels.
+    transam: { rows: [null, null, null, [18, 29], [16, 31], [14, 33], [13, 34], [12, 35]], glassFrom: 4, pillars: [23, 24], handles: [26, 27], lamps: false, wheels: ['#e0b030', '#a07818'],
+      body: [[1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [3, 49]],
+      extra(c, n, body, shade) {
+        fill(c, 0, 5, n - 3, n - 1, body); // ducktail
+        fill(c, 40, 43, n - 2, n - 1, body); // shaker
+        fill(c, 3, 48, n + 4, n + 4, '#e0b030'); fill(c, 45, 47, n + 1, n + 1, '#e0b030'); // pinstripe, and a hint of the bird
+      },
+      after(c, n) { fill(c, 48, 50, n + 2, n + 2, SHINE); fill(c, 1, 4, n + 2, n + 2, TAIL); fill(c, 48, 51, n + 7, n + 9, BLACK); fill(c, 50, 51, n + 4, n + 5, DARK); } },
+    // Classic Volkswagen Beetle: one curve from bumper to bumper, running boards, chrome hubcaps and blade bumpers.
+    beetle: { rows: [[20, 30], [17, 33], [15, 35], [13, 37], [12, 38], [11, 39], [10, 40], [9, 41]], glassFrom: 2, pillars: [25, 26], handles: [28, 29], lamps: false, wheels: ['#e0e4ec', '#f0f0e8'],
+      body: [[5, 46], [3, 48], [2, 50], [1, 50], [1, 50], [1, 50], [2, 49], [2, 49], [4, 47], [6, 45]],
+      extra(c, n, body, shade) {
+        for (let j = 2; j <= 6; j++) trim(c, 9, 17, j, body); // the back is all roof
+        fill(c, 5, 45, n + 4, n + 4, shade);
+      },
+      after(c, n) {
+        fill(c, 46, 48, n + 1, n + 2, SHINE); c[n + 2][3] = c[n + 3][3] = TAIL;
+        trim(c, 17, 34, n + 8, CHROME); fill(c, 48, 51, n + 6, n + 7, CHROME); fill(c, 0, 3, n + 6, n + 7, CHROME);
+      } },
+    // Aston Martin DB5: fastback grand tourer, covered lamps, side strake, wire wheels, slim chrome bumpers.
+    db5: { rows: [null, null, null, [19, 29], [15, 31], [12, 33], [9, 35], [7, 36]], glassFrom: 4, pillars: [24], handles: [26, 27], lamps: false, wheels: ['#f0f4f8', '#c0c8d4'],
+      body: [[1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [2, 50], [3, 49]],
+      extra(c, n, body, shade) { fill(c, 4, 47, n + 4, n + 4, shade); fill(c, 41, 42, n + 2, n + 3, DARK); },
+      after(c, n) {
+        fill(c, 47, 50, n + 1, n + 2, SHINE); fill(c, 1, 2, n + 1, n + 3, TAIL);
+        fill(c, 49, 51, n + 5, n + 6, CHROME); fill(c, 0, 2, n + 5, n + 6, CHROME); trim(c, 9, 43, n + 8, CHROME);
+        for (const cx of [11, 40]) for (const [dx, dy] of [[0, -2], [2, 0], [0, 2], [-2, 0]]) c[n + 9 + dy][cx + dx] = '#8890a0'; // wire spokes
+      } },
+    // 1959 Cadillac ambulance: a long tall wagon with tail fins, a red flash and a beacon on the roof.
+    caddy59: { rows: [null, null, [9, 37], [8, 38], [7, 39], [7, 40], [6, 41], [5, 42]], glassFrom: 4, pillars: [15, 16, 25, 26, 33, 34], handles: [29, 30, 37, 38], lamps: false, wheels: ['#e0e4ec', '#f0f0e8'],
+      body: [[1, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [0, 51], [1, 51], [1, 50], [3, 49]],
+      extra(c, n, body, shade) {
+        fill(c, 0, 5, n - 4, n - 1, body); fill(c, 1, 4, n - 3, n - 1, '#d83838'); // fins
+        fill(c, 27, 33, 0, 1, '#d83838'); fill(c, 28, 32, 1, 1, '#f86868'); // roof beacon
+        fill(c, 3, 48, n + 5, n + 6, '#d83838'); // red flash down the side
+      },
+      after(c, n) {
+        fill(c, 47, 50, n + 2, n + 3, SHINE); c[n - 2][1] = c[n - 2][2] = TAIL;
+        fill(c, 49, 51, n + 5, n + 7, CHROME); fill(c, 0, 2, n + 6, n + 7, CHROME); trim(c, 3, 48, n + 8, CHROME);
+      } },
+
     // Soft top down: just a windscreen, two headrests and the folded roof behind them.
     convertible: { rows: [null, null, null, null, null, [31, 35], [30, 37], [8, 41]], glassFrom: 5, pillars: [], handles: [24, 25],
       extra(c, n, body, shade) {
@@ -645,7 +704,8 @@ window.Sprites = (() => {
       ['truck', 'PICKUP'], ['jeep', '4X4'], ['rv', 'RV / CAMPER'], ['moto', 'MOTORCYCLE'],
       ['convertible', 'CONVERTIBLE'], ['sportbike', 'SPORT BIKE'], ['scooter', 'SCOOTER'], ['trailer', 'TRAVEL TRAILER'],
       ['rav4', "TOYOTA RAV4 ('13)"], ['qx60', 'INFINITI QX60'], ['enclave', 'BUICK ENCLAVE'], ['mustang68', "'68 MUSTANG FASTBACK"], ['silverado', 'SILVERADO HD CREW CAB'], ['sonata', 'HYUNDAI SONATA'], ['wrx', "SUBARU WRX STI ('19)"],
-      ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER']],
+      ['ram', "RAM 2500 REG CAB ('05)"], ['k5', 'K5 BLAZER'],
+      ['impala67', "'67 CHEVY IMPALA"], ['delorean', 'DELOREAN DMC-12'], ['transam', "'77 TRANS AM"], ['beetle', 'VW BEETLE (CLASSIC)'], ['db5', 'ASTON MARTIN DB5'], ['caddy59', "'59 CADILLAC AMBULANCE"]],
     boat: [['runabout', 'RUNABOUT'], ['pontoon', 'PONTOON'], ['sail', 'SAILBOAT'], ['jetski', 'JET SKI'], ['fishing', 'FISHING BOAT'], ['bowrider', 'BOWRIDER (WHITE, STRIPED)']],
     offroad: [['atv', 'ATV / QUAD'], ['utv', 'UTV / SIDE-BY-SIDE'], ['dirtbike', 'DIRT BIKE'], ['snowmobile', 'SNOWMOBILE']],
   };

@@ -211,6 +211,9 @@ your account.
 - **Weather in the window.** About one day in five is rainy. It is worked out from the date, so nothing is looked up.
 - **More bodies:** convertible, sport bike, scooter, travel trailer, fishing boat and snowmobile.
 - The mechanic has something to say about the family cars, the WRX included.
+- **Famous cars.** Six sprites for cars you know from the screen: the '67 Chevy Impala, DeLorean DMC-12, '77 Trans Am,
+  classic VW Beetle, Aston Martin DB5 and a '59 Cadillac ambulance. They are drawn as the plain cars (no liveries or
+  logos), take any paint, and the mechanic has a line or two about each.
 - **Antics.** Between jobs the mechanic gets up to something: Gus sips coffee, ticks his clipboard or finds the 10mm
   socket; Rosie spins a wrench, times herself or rolls a tire past; Abayomi listens for a rattle, polishes his glasses
   or hums. Anyone might juggle lug nuts, sweep up, or get a visit from Lugnut. Tap the car to honk it, or tap the
@@ -423,7 +426,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.2.1` (and `1.2`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.2.2` (and `1.2`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 

@@ -126,7 +126,7 @@ PRAGMA user_version = 2;
 const COLORS = ['red', 'blue', 'green', 'silver', 'white', 'black', 'gold', 'charcoal', 'iceblue', 'burgundy', 'wrblue'];
 // Which sprite a vehicle is drawn with. The first of each list is the default.
 const STYLES = {
-  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto', 'convertible', 'sportbike', 'scooter', 'trailer', 'rav4', 'qx60', 'enclave', 'mustang68', 'silverado', 'sonata', 'ram', 'k5', 'wrx'],
+  car: ['suv', 'sedan', 'hatch', 'coupe', 'wagon', 'van', 'truck', 'jeep', 'rv', 'moto', 'convertible', 'sportbike', 'scooter', 'trailer', 'rav4', 'qx60', 'enclave', 'mustang68', 'silverado', 'sonata', 'ram', 'k5', 'wrx', 'impala67', 'delorean', 'transam', 'beetle', 'db5', 'caddy59'],
   boat: ['runabout', 'pontoon', 'sail', 'jetski', 'fishing', 'bowrider'],
   offroad: ['atv', 'utv', 'dirtbike', 'snowmobile'],
 };
