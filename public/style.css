@@ -208,7 +208,8 @@ fieldset { border: 2px solid var(--ink); margin: 0; padding: 8px; min-width: 0; 
 #title .sub { margin: 0; color: var(--mid); }
 #start { font: inherit; font-size: 1.2rem; background: none; border: 0; color: var(--ink); cursor: pointer; padding: 12px; margin-top: 12px; }
 .blink { animation: blink 1s steps(2, start) infinite; }
-@keyframes blink { to { visibility: hidden; } }
+/* Only the letters flash. With visibility the whole button was gone, and unclickable, for half of every second. */
+@keyframes blink { to { color: transparent; } }
 
 #toast {
   /* at the top, so it never covers the buttons at the bottom of a form */
