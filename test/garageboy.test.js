@@ -1532,7 +1532,7 @@ test('admin tools: reassign, sign out, delete, server defaults, edit mode, syste
   assert.equal(sys.people, 2);
   assert.equal(sys.admin_group, 'garage-admins');
   const log = sys.log.map((l) => l.action).reverse();
-  assert.match(log[0], /^edit mode: POST \/api\/vehicles\/\d+\/odometer on vehicle \d+ \(CIVIC\)$/);
+  assert.match(log[0], /^added a reading on CIVIC \(vehicle \d+, edit mode\)$/);
   assert.equal(log.some((a) => /^gave vehicle \d+ \(CIVIC\) to pat@example.com, from sam@example.com$/.test(a)), true);
   assert.equal(log.some((a) => a === 'signed out pat@example.com (1 sessions, 1 API tokens)'), true);
   assert.equal(log.some((a) => a === 'deleted pat@example.com'), true);
@@ -2046,6 +2046,44 @@ test('import: a semicolon sheet with decimal commas is read as written, and the 
   const us = ['Date,Odometer,Service,Cost', '3/14/2019,"120,500",Oil,"1,204.10"'].join('\n');
   const c = (await call('POST', url, { csv: us })).body;
   assert.deepEqual([c.sample[0].odometer, c.sample[0].cost_cents], [120500, 120410]);
+});
+
+test('import: mixed number styles in one sheet, and rows worth a second look', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: made } = await call('POST', '/api/vehicles', { name: 'Mix', odometer: 90000 });
+  const url = `/api/vehicles/${made.id}/import-csv`;
+  // a decimal-comma sheet where one cost was typed with a point and the odometer uses a comma between thousands
+  const mixed = ['Date;Odometer;Service;Cost', '14.03.2019;47,500;Oil;45,50', '02.11.2020;61,200;Tires;89.99'].join('\n');
+  const a = (await call('POST', url, { csv: mixed })).body;
+  assert.deepEqual(a.sample.map((r) => [r.odometer, r.cost_cents]), [[47500, 4550], [61200, 8999]]);
+  assert.deepEqual(a.check, []);
+  // a slipped digit and an unlikely cost are pointed out, by line, before anything is saved
+  const odd = ['Date,Odometer,Service,Cost', '2019-03-14,47500,Oil,45.50', '2020-11-02,6120,Tires,400', '2021-05-01,70000,Brakes,9000'].join('\n');
+  const b = (await call('POST', url, { csv: odd })).body;
+  assert.deepEqual(b.check.map((c) => c.line), [3, 4]);
+  assert.match(b.check[0].reason, /far below/);
+  assert.match(b.check[1].reason, /looks high/);
+});
+
+test('a fill-up can be corrected, and its meter reading moves with it', async (t) => {
+  const server = createApp(':memory:');
+  const base = await listen(server);
+  t.after(() => server.close());
+  const { call } = client(base);
+  const { body: made } = await call('POST', '/api/vehicles', { name: 'Typo', odometer: 53000 });
+  const f = (await call('POST', `/api/vehicles/${made.id}/fuel`, { odometer: 535005, volume: 12, cost: 40 })).body;
+  let v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(v.odometer, 535005);
+  assert.equal((await call('PUT', `/api/fuel/${f.id}`, { date: v.fuel.entries[0].date, odometer: 53505, volume: 12.5, cost: 41, full: false })).status, 200);
+  v = (await call('GET', '/api/state')).body.vehicles[0];
+  assert.equal(v.odometer, 53505);
+  assert.deepEqual([v.fuel.entries[0].odometer, v.fuel.entries[0].volume, v.fuel.entries[0].cost_cents, !!v.fuel.entries[0].full], [53505, 12.5, 4100, false]);
+  assert.equal(v.readings.filter((r) => r.fuel_id === f.id)[0].miles, 53505);
+  assert.equal((await call('PUT', `/api/fuel/${f.id}`, { odometer: 53505, volume: 0 })).status, 400);
+  assert.equal((await call('PUT', '/api/fuel/9999', { odometer: 1, volume: 1 })).status, 404);
 });
 
 test('invites typed before the directory was connected are tied to the one person who has that address', async (t) => {

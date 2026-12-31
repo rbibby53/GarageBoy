@@ -2,7 +2,7 @@
 // More screens: GARAGE COSTS, IMPORT HISTORY, the WAITING list for entries made without a signal,
 // and the calendar link under OPTIONS. app.js hands in its helpers and merges the views it gets back.
 window.GBMore = (c) => {
-  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, secret } = c;
   const stat = (label, value) => h('div', { class: 'stat' }, h('span', { class: 'stat-label', text: label }), h('span', { class: 'stat-value', text: value }));
 
   // "YOU WILL NEED" for a job, from the spec sheet rows the server matched to it.
@@ -50,14 +50,17 @@ window.GBMore = (c) => {
     import() {
       const v = vehicle(), p = S.arg?.preview, csv = S.arg?.csv;
       const send = async (text, commit) => {
-        try {
-          const out = await api('POST', `/api/vehicles/${v.id}/import-csv`, { csv: text, commit });
-          if (!commit) return go('import', { preview: out, csv: text, name: S.arg?.name });
-          snd.fanfare();
-          S.view = 'history'; S.arg = null;
-          await act(() => {});
-          toast(`IMPORTED ${plural(out.services, 'RECORD')}${out.fuel ? ` AND ${plural(out.fuel, 'FILL-UP')}` : ''}`.toUpperCase());
-        } catch (e) { snd.bad(); toast(e.message); }
+        if (!commit) {
+          // A file that cannot be read replaces what was on screen: the last file's preview and its IMPORT button
+          // must not be left standing under the error.
+          try { return go('import', { preview: await api('POST', `/api/vehicles/${v.id}/import-csv`, { csv: text }), csv: text, name: S.arg?.name }); }
+          catch (e) { snd.bad(); return go('import', { error: e.message, name: S.arg?.name }); }
+        }
+        const out = await act(() => api('POST', `/api/vehicles/${v.id}/import-csv`, { csv: text, commit }));
+        if (!out) return;
+        snd.fanfare();
+        go('history');
+        toast(`IMPORTED ${plural(out.services, 'RECORD')}${out.fuel ? ` AND ${plural(out.fuel, 'FILL-UP')}` : ''}`.toUpperCase());
       };
       const file = h('input', { type: 'file', accept: '.csv,text/csv,text/plain', class: 'sr-only', id: 'csv-file' });
       file.addEventListener('change', async () => {
@@ -70,6 +73,7 @@ window.GBMore = (c) => {
       const pick = h('div', { class: 'form-actions' }, file, h('label', { class: 'btn' + (p ? '' : ' primary'), for: 'csv-file', text: p ? 'CHOOSE ANOTHER FILE' : 'CHOOSE CSV FILE' }));
       if (!p) {
         return h('div', {}, head('IMPORT HISTORY', 'history'),
+          S.arg?.error ? h('p', { class: 'notice', role: 'alert', text: `${(S.arg.name || 'THAT FILE').toUpperCase()} COULD NOT BE READ: ${S.arg.error}` }) : null,
           h('p', { class: 'notes', text: `Bring in ${v.name}'s past service from a spreadsheet or another tracker. Save it as a CSV file with a heading line.` }),
           h('p', { class: 'hint', text: 'It needs a date, an odometer (or mileage, or hours) and a column saying what was done (service or description). Cost, shop and notes are read if they are there. Rows with gallons or liters and no description become fill-ups.' }),
           h('p', { class: 'hint', text: 'You see what was found before anything is saved.' }),
@@ -89,6 +93,9 @@ window.GBMore = (c) => {
         // The first few rows as they will be saved, so a number read wrongly shows before it is imported.
         p.sample?.length ? h('div', {}, h('h3', { text: 'FIRST ROWS AS READ' }),
           h('ul', { class: 'rows log' }, p.sample.map((r) => h('li', { text: `${fdate(r.date)}  ${mi(r.odometer)} ${unitOf(v).U}  ${r.title ? r.title.toUpperCase() : `FILL-UP ${r.volume}`}${r.cost_cents ? '  ' + money(r.cost_cents) : ''}` })))) : null,
+        p.check?.length ? h('div', {}, h('h3', { text: 'CHECK THESE BEFORE YOU IMPORT' }),
+          h('ul', { class: 'rows log' }, p.check.map((r) => h('li', { text: `LINE ${r.line}: ${r.reason}` }))),
+          h('p', { class: 'hint', text: 'They will be imported as read. If a number is wrong, fix it in the file and choose it again.' })) : null,
         p.skipped ? h('div', {}, h('h3', { text: `${plural(p.skipped, 'ROW')} LEFT OUT`.toUpperCase() }),
           h('ul', { class: 'rows log' }, p.skipped_rows.map((r) => h('li', { text: `LINE ${r.line}: ${r.reason}` }))),
           p.skipped > p.skipped_rows.length ? h('p', { class: 'hint', text: `...and ${p.skipped - p.skipped_rows.length} more.` }) : null) : null,
@@ -123,8 +130,7 @@ window.GBMore = (c) => {
     return [
       h('h3', { text: 'CALENDAR' }),
       h('p', { class: 'hint', text: 'A private address your calendar app can subscribe to. Upcoming services and renewals show up as all-day events, and move as you drive and log.' }),
-      url ? h('label', { class: 'field' }, h('span', { class: 'field-label', text: 'COPY IT NOW. IT IS NOT SHOWN AGAIN.' }),
-        h('input', { type: 'text', readonly: true, class: 'token', value: url, onfocus: (e) => e.target.select() })) : null,
+      url ? secret(url) : null,
       url ? h('p', { class: 'hint', text: 'Anyone with this address can see what is due on your vehicles, so treat it like a password.' }) : null,
       h('div', { class: 'form-actions' },
         url ? h('a', { class: 'btn primary', href: url.replace(/^https?:/, 'webcal:'), text: 'ADD TO CALENDAR' }) : null,

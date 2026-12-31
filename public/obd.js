@@ -2,7 +2,7 @@
 // OBD dongle screens: the glovebox section, TRIPS, and the dongle list under OPTIONS.
 // app.js hands in its helpers and merges the view it gets back.
 window.GBObd = (c) => {
-  const { h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load, secret } = c;
 
   const pad = (n) => String(n).padStart(2, '0');
   const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -64,7 +64,10 @@ window.GBObd = (c) => {
   };
   function requests(v) {
     const o = v.obd, owner = v.role === 'owner', url = `/api/vehicles/${v.id}/obd/requests`, out = [];
-    const ask = (what) => act(() => api('POST', url, { do: what }));
+    const ask = async (what) => {
+      // Nothing visible happens until the car is next running, so say so.
+      if (await act(() => api('POST', url, { do: what })) && what === 'read') toast('ASKED THE DONGLE. IT ANSWERS NEXT TIME THE CAR IS ON.');
+    };
     for (const what of ['read', 'clear']) {
       const r = o.requests[what], text = r && REQUESTS[what][r.status];
       const busy = r?.status === 'waiting' || r?.status === 'taken', allowed = what === 'clear' ? owner : can(v, 'meter');
@@ -88,7 +91,7 @@ window.GBObd = (c) => {
   const section = (v) => {
     const o = v.obd, u = unitOf(v), owner = v.role === 'owner';
     if (v.type === 'boat' || (!o && !S.state.obd.devices.length)) return null;
-    const box = (...kids) => h('div', {}, h('h3', { text: 'OBD DONGLE' }), ...kids);
+    const box = (...kids) => h('div', { id: 'sec-obd' }, h('h3', { text: 'OBD DONGLE' }), ...kids);
     if (!o?.last_sync) {
       return box(h('p', { class: 'notes', text: v.vin ? 'Nothing received for this vehicle yet. It shows up after the first drive with the dongle plugged in.' : 'Add the VIN to this vehicle and the dongle will find it by itself.' }));
     }
@@ -98,7 +101,7 @@ window.GBObd = (c) => {
       const answer = (accept) => act(() => api('POST', `/api/vehicles/${v.id}/obd/held`, { accept }));
       cards.push(h('li', { class: 'card q-soon' },
         h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: `${mi(o.held.value)} ${u.U}?` }), h('span', { class: 'badge soon', text: 'NOT USED' })),
-        h('div', { class: 'card-detail', text: `The dongle's reading looks wrong: ${o.held.reason}.${o.held.kind === 'jump' ? '' : ' If the dongle is right, delete the bad reading under GARAGE.'}` }),
+        h('div', { class: 'card-detail', text: `The dongle's reading looks wrong: ${o.held.reason}.${o.held.kind === 'jump' ? '' : ` If the dongle is right, delete the bad reading on the ${u.METER} screen.`}` }),
         h('div', { class: 'card-actions' },
           o.held.kind === 'jump' ? h('button', { type: 'button', class: 'btn primary', text: "IT'S RIGHT", onclick: () => answer(true) }) : null,
           h('button', { type: 'button', class: 'btn', text: 'IGNORE', onclick: () => answer(false) }))));
@@ -106,15 +109,18 @@ window.GBObd = (c) => {
     for (const x of o.codes) {
       const stored = x.state === 'stored';
       cards.push(h('li', { class: 'card ' + (stored ? 'q-overdue' : 'q-soon') },
-        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: x.code }), h('span', { class: 'badge ' + (stored ? 'overdue' : 'soon'), text: stored ? 'STORED' : 'PENDING' })),
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: x.code }), h('span', { class: 'badge ' + (stored ? 'overdue' : 'soon'), text: stored ? 'ACTIVE' : 'PENDING' })),
         x.text ? h('div', { class: 'card-detail', text: x.text }) : null,
+        h('p', { class: 'notes', text: stored
+          ? 'What to do: the car has confirmed this fault. Have it looked at soon. If the check engine light is flashing, stop driving.'
+          : 'What to do: nothing yet. The car saw this once and is watching. It becomes ACTIVE if it happens again, or drops off by itself.' }),
         h('div', { class: 'card-meta', text: `SINCE ${when(x.first_at)}` }),
         x.freeze ? h('details', {}, h('summary', { text: 'WHEN IT HAPPENED' }), h('p', { text: freezeText(x.freeze, v) })) : null));
     }
     const { tires, tank, misfires, since_oil_reset: oil, climate, permanent, light_on: light } = o.extra || {};
     if (permanent?.codes.length) {
       cards.push(h('li', { class: 'card q-soon' },
-        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'PERMANENT CODES' }), h('span', { class: 'badge soon', text: 'NOT PROVEN' })),
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'PERMANENT CODES' }), h('span', { class: 'badge soon', text: 'CAR STILL CHECKING' })),
         permanent.codes.map((x) => h('div', { class: 'card-detail', text: x.code + (x.text ? `: ${x.text}` : '') })),
         h('div', { class: 'card-meta', text: 'NO TOOL CAN CLEAR THESE. THE CAR DROPS THEM ITSELF ONCE ITS OWN TEST SAYS THE FAULT IS FIXED.' })));
     }
@@ -230,7 +236,7 @@ window.GBObd = (c) => {
       h('ul', { class: 'rows' }, devices.map((d) => h('li', {},
         h('span', { text: `${d.name}: ${d.last_seen ? `LAST SEEN ${when(d.last_seen)}` : 'NOT SEEN YET'}` }),
         dangerBtn('REVOKE', async () => { S.dongleToken = null; await act(() => api('DELETE', `/api/obd/devices/${d.id}`)); })))),
-      S.dongleToken ? field('COPY IT NOW. IT IS NOT SHOWN AGAIN.', h('input', { type: 'text', readonly: true, class: 'token', value: S.dongleToken, onfocus: (e) => e.target.select() })) : null,
+      S.dongleToken ? secret(S.dongleToken) : null,
       h('div', { class: 'share-row' }, name, h('button', { type: 'button', class: 'btn', text: 'ADD DONGLE', onclick: async () => {
         const out = await act(() => api('POST', '/api/obd/devices', { name: name.value }));
         if (out) { S.dongleToken = out.token; snd.ok(); c.render(); }

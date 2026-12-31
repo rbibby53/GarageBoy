@@ -442,6 +442,13 @@ function createApp(dbPath, config = {}) {
     if (typeof need === 'string' && !can(v, need)) throw new HttpError(403, `you do not have permission to ${NEEDS[need]} on ${v.name}`);
     return v;
   }
+  // What an admin's edit-mode request did, in words, for the admin log.
+  function editWords(method, pathname) {
+    const verb = { POST: 'added', PUT: 'changed', PATCH: 'changed', DELETE: 'deleted' }[method] || method;
+    const parts = pathname.split('/').filter((p) => p && p !== 'api' && p !== 'vehicles' && !/^\d+$/.test(p));
+    const NOUN = { odometer: 'a reading', readings: 'a reading', logs: 'a service record', fuel: 'a fill-up', items: 'a schedule item', specs: 'a spec', dates: 'a renewal date', attachments: 'an attachment', obd: 'a dongle request', recalls: 'a recall' };
+    return `${verb} ${NOUN[parts[0]] || parts.join(' ') || 'the vehicle'}`;
+  }
   function vehicleOfRow(user, table, id, what, need) {
     const row = q(`SELECT * FROM ${table} WHERE id = ?`).get(id);
     if (!row) throw new HttpError(404, `${what} not found`);
@@ -1313,7 +1320,7 @@ function createApp(dbPath, config = {}) {
           q('INSERT OR IGNORE INTO seen_entries (user_id, entry_id, at) VALUES (?,?,?)').run(user.id, entry, new Date().toISOString());
           q('DELETE FROM seen_entries WHERE at < ?').run(new Date(Date.now() - 90 * 864e5).toISOString());
         }
-        if (user.adminOn && user.adminEdit && method !== 'GET' && !pathname.startsWith('/api/admin/')) adminLog(user, `edit mode: ${method} ${pathname} on vehicle ${user.adminOn.id} (${user.adminOn.name})`);
+        if (user.adminOn && user.adminEdit && method !== 'GET' && !pathname.startsWith('/api/admin/')) adminLog(user, `${editWords(method, pathname)} on ${user.adminOn.name} (vehicle ${user.adminOn.id}, edit mode)`);
         if (out && out.raw != null) {
           const safeName = out.filename.replace(/[^\x20-\x7e]|["\\]/g, '_');
           res.writeHead(200, {
