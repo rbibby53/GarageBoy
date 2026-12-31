@@ -198,13 +198,24 @@ window.GBExtras = (c) => {
   };
 
   // ---- background music: a short original loop, off unless switched on ----
-  const N = { C3: 130.81, F3: 174.61, G2: 98, A2: 110, D3: 146.83, C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880, C6: 1046.5, D6: 1174.66, E6: 1318.51 };
+  const N = { E3: 164.81, G3: 196, A3: 220, 'F#5': 739.99, B5: 987.77, C3: 130.81, F3: 174.61, G2: 98, A2: 110, D3: 146.83, C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880, C6: 1046.5, D6: 1174.66, E6: 1318.51 };
   const LEAD = ['E5', 'G5', 'C6', 'G5', 'A5', 'G5', 'E5', 0, 'D5', 'F5', 'A5', 'F5', 'G5', 'E5', 'D5', 0,
     'E5', 'G5', 'C6', 'E6', 'D6', 'C6', 'A5', 0, 'G5', 'A5', 'G5', 'E5', 'D5', 'C5', 'C5', 0];
   const BASS = ['C3', 'A2', 'D3', 'G2', 'C3', 'F3', 'G2', 'C3'];
-  const BEAT = 0.4;
+  // The radio: three original loops. Station 0 is the one the shop has always played.
+  const TRACKS = [
+    { lead: LEAD, bass: BASS, beat: 0.4, wave: 'square' },
+    { beat: 0.56, wave: 'triangle', vol: 0.03,
+      lead: ['A5', 0, 'C6', 'A5', 'G5', 0, 'E5', 0, 'G5', 'A5', 0, 'E5', 'D5', 0, 'E5', 0, 'A5', 0, 'C6', 'D6', 'C6', 0, 'A5', 0, 'G5', 'E5', 0, 'D5', 'E5', 0, 0, 0],
+      bass: ['A2', 'A2', 'D3', 'D3', 'A2', 'A2', 'E3', 'D3'] },
+    { beat: 0.27, wave: 'square',
+      lead: ['D5', 'F#5', 'A5', 'D6', 'A5', 'F#5', 'D5', 'A5', 'E5', 'G5', 'B5', 'E6', 'B5', 'G5', 'E5', 'B5', 'G5', 'B5', 'D6', 'B5', 'G5', 'D5', 'G5', 'B5', 'A5', 'E5', 'A5', 'C6', 'E6', 'C6', 'A5', 0],
+      bass: ['D3', 'D3', 'E3', 'E3', 'G3', 'G3', 'A3', 'A3'] },
+  ];
   const music = {
-    timer: null, step: 0, next: 0,
+    timer: null, step: 0, next: 0, station: 0,
+    /** Tune to another station; keeps playing if it was. */
+    set(i) { this.station = TRACKS[i] ? i : 0; if (this.timer) { this.stop(); this.start(); } },
     note(freq, t, dur, type, vol) {
       const o = snd.ctx.createOscillator(), g = snd.ctx.createGain();
       o.type = type; o.frequency.value = freq;
@@ -222,11 +233,12 @@ window.GBExtras = (c) => {
       this.timer = setInterval(() => {
         // schedule a little ahead so timing does not depend on the timer firing exactly
         while (this.next < snd.ctx.currentTime + 0.5) {
-          const lead = LEAD[this.step % LEAD.length];
-          if (lead) this.note(N[lead], this.next, BEAT * 0.9, 'square', 0.012);
-          if (this.step % 2 === 0) this.note(N[BASS[Math.floor(this.step / 4) % BASS.length]], this.next, BEAT * 1.6, 'triangle', 0.03);
+          const T = TRACKS[this.station] || TRACKS[0];
+          const lead = T.lead[this.step % T.lead.length];
+          if (lead) this.note(N[lead], this.next, T.beat * 0.9, T.wave, T.vol || 0.012);
+          if (this.step % 2 === 0) this.note(N[T.bass[Math.floor(this.step / 4) % T.bass.length]], this.next, T.beat * 1.6, 'triangle', 0.03);
           this.step++;
-          this.next += BEAT;
+          this.next += T.beat;
         }
       }, 120);
     },

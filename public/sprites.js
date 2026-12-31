@@ -804,8 +804,40 @@ window.Sprites = (() => {
 
   // The backdrop depends on what is parked in it: garage, dock or trailhead.
   // opts: color, type, style, frame, mood, showCar, hour, month, day, level, trophies, music, cat, hp
+  // People who wander into the shop. The other mechanics drop by too.
+  const VISITOR_LOOKS = { driver: { skin: 2, hair: 1, hair_color: 0, shirt: 5, extra: 3 }, neighbor: { skin: 1, hair: 3, hair_color: 3, shirt: 2, extra: 0 } };
+  const VISIT_LEN = 64;
+  function visitor(ctx, r, v) {
+    const walk = 13, t = v.t, x = Math.round(t < walk ? 160 - (t + 1) * 4 : t >= VISIT_LEN - walk ? 104 + (t - (VISIT_LEN - walk) + 1) * 4 : 104);
+    const moving = t < walk || t >= VISIT_LEN - walk, y = 34 + (moving ? t % 2 : 0);
+    r(x - 1, 51, 14, 2, STEEL);
+    if (CREW[v.id]) grid(ctx, CREW[v.id].body, x, y, { ...PAL, ...CREW[v.id].pal });
+    else playerBody(ctx, VISITOR_LOOKS[v.id] || VISITOR_LOOKS.neighbor, x, y, !moving && t % 8 < 4 && v.id === 'neighbor');
+    if (v.id === 'driver' && t < VISIT_LEN - walk) { r(x - 5, y + 7, 6, 6, PAL.K); r(x - 4, y + 8, 4, 4, '#c89858'); r(x - 4, y + 9, 4, 1, '#f0e8d0'); } // the parcel stays behind
+    if (v.id === 'driver' && t >= VISIT_LEN - walk) { r(99, 46, 6, 6, PAL.K); r(100, 47, 4, 4, '#c89858'); r(100, 48, 4, 1, '#f0e8d0'); }
+    if (v.id === 'neighbor') { r(x - 4, y + 11, 5, 4, PAL.K); r(x - 3, y + 12, 3, 2, '#d83838'); } // borrowed tools, coming back
+  }
+  const plainCar = (o) => (o.type || 'car') === 'car' && !['moto', 'sportbike', 'scooter', 'trailer'].includes(o.style);
+
+  /** The scene, plus anything laid over the top of it: the meter rolling past a milestone. */
   function scene(ctx, o) {
+    sceneBase(ctx, o);
+    if (!o.odo) return;
+    const r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
+    const digits = String(Math.round(o.odo.value)).padStart(6, '0').split('').map(Number), n = digits.length, t = o.odo.t;
+    const w = n * 8 + 4, x0 = Math.floor((160 - w) / 2);
+    r(x0 - 1, 2, w + 2, 16, '#f8f8f0'); r(x0, 3, w, 14, '#101018');
+    digits.forEach((d, i) => {
+      const settled = t >= 6 + i * 3, show = settled ? d : (d + t * 3 + i * 7) % 10, last = i === n - 1;
+      if (last) r(x0 + 2 + i * 8, 4, 7, 12, '#f8f8f0');
+      for (let k = 0; k < 15; k++) if (DIGITS[show][k] === '1') r(x0 + 3 + i * 8 + (k % 3) * 2, 5 + Math.floor(k / 3) * 2 + (settled ? 0 : t % 2), 2, 2, last ? '#101018' : '#f8f8f0');
+    });
+    if (t >= 6 + n * 3 && t % 4 < 2) { r(x0 - 4, 9, 2, 2, LAMP); r(x0 + w + 2, 9, 2, 2, LAMP); r(x0 - 7, 6, 1, 1, LAMP); r(x0 + w + 6, 12, 1, 1, LAMP); }
+  }
+
+  function sceneBase(ctx, o) {
     const { type = 'car', frame = 0, mood = 'ok', showCar = true } = o;
+    const decor = new Set(o.decor || []);
     const r = (x, y, w, h, c) => { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); };
     const now = new Date();
     const env = envFor(o);
@@ -816,6 +848,7 @@ window.Sprites = (() => {
     for (let x = 0; x < 160; x += 16) r(x, 0, 1, 38, '#b0c4d8'); // wall panels
     r(0, 36, 160, 2, '#202040');
     r(0, 38, 160, 18, '#8890a0');
+    if (decor.has('checker')) for (let y = 38; y < 50; y += 4) for (let x = ((y - 38) / 4 % 2) * 8; x < 160; x += 16) r(x, y, 8, 4, '#7a8294');
     for (let x = 0; x < 160; x += 8) r(x + ((x / 8) % 2 ? 0 : 4), 44, 3, 1, '#a0a8b8'); // floor specks
     r(0, 50, 160, 1, '#70788a');
     // pegboard with tools; it fills up as you level
@@ -862,10 +895,20 @@ window.Sprites = (() => {
     if (env.wet) { if (env.ph !== 'night') r(113, 7, 24, 14, '#8c9cb0'); for (let i = 0; i < 7; i++) r(114 + ((i * 7 + frame * 2) % 22), 8 + ((i * 5 + frame * 3) % 11), 1, 2, '#d8e8f8'); }
     r(124, 7, 1, 14, '#202040'); r(113, 13, 24, 1, '#202040');
     if (level >= 10) { r(123, 2, 5, 1, '#e0b030'); r(125, 0, 1, 5, '#e0b030'); r(124, 1, 3, 3, '#f8e060'); } // a gold star over the window
+    // things bought for the shop
+    if (decor.has('poster')) { r(140, 3, 16, 13, '#202040'); r(141, 4, 14, 11, '#f8d040'); r(141, 4, 14, 2, '#3868d0'); r(143, 10, 10, 2, '#d83838'); r(145, 8, 5, 2, '#d83838'); r(144, 12, 2, 1, '#202040'); r(150, 12, 2, 1, '#202040'); }
+    if (decor.has('clock')) {
+      const hr = (o.hour ?? now.getHours()) % 12, q = Math.floor(hr / 3);
+      r(101, 7, 7, 7, '#202040'); r(102, 8, 5, 5, CREAM); r(104, 8, 1, 3, '#202040');
+      r(104 + [0, 0, 0, -1][q], 10 + [-1, 0, 0, 0][q], q % 2 ? 2 : 1, q % 2 ? 1 : 2, '#d83838');
+    }
     // tire stack + toolbox
     for (let i = 0; i < 3; i++) { r(142, 30 - i * 5 + 3, 14, 5, '#282838'); r(145, 30 - i * 5 + 5, 8, 1, STEEL); }
     r(92, 30, 14, 8, '#d83838'); r(92, 30, 14, 1, '#202040'); r(92, 33, 14, 1, '#982028'); r(97, 34, 4, 1, '#f8f8f0');
     if (level >= 4) { r(127, 29, 8, 9, '#3868d0'); r(127, 31, 8, 1, '#202040'); r(127, 35, 8, 1, '#202040'); r(128, 28, 6, 1, STEEL); } // oil drum
+    if (decor.has('pump')) { r(108, 37, 10, 1, '#202040'); r(109, 25, 8, 12, '#d83838'); r(109, 25, 8, 1, '#202040'); r(110, 27, 6, 4, CREAM); r(112, 28, 2, 2, '#202040'); r(110, 33, 6, 1, '#982028'); r(111, 22, 4, 3, '#f8f8f0'); r(111, 22, 4, 1, '#202040'); r(117, 28, 1, 7, '#202040'); r(116, 34, 1, 2, '#202040'); }
+    if (decor.has('arcade')) { r(118, 22, 8, 16, '#202040'); r(119, 23, 6, 14, '#404858'); r(119, 23, 6, 2, '#f868b0'); r(119, 26, 6, 5, frame % 4 < 2 ? '#206038' : '#285c40'); r(120 + (frame % 4), 27 + (frame % 3), 1, 1, '#f8f8f0'); r(120, 30, 3, 1, '#48c070'); r(119, 32, 6, 1, '#d83838'); r(120, 32, 1, 1, LAMP); }
+    if (decor.has('plant')) { r(137, 34, 4, 4, '#c86838'); r(137, 34, 4, 1, '#904820'); r(136, 30, 6, 4, '#38a058'); r(138, 28, 2, 2, '#38a058'); r(137, 31, 1, 1, '#206038'); r(140, 32, 1, 1, '#206038'); }
     if (level >= 8) { r(80, 2, 28, 4, '#f8f8f0'); for (let i = 0; i < 14; i++) r(80 + i * 2, 2 + (i % 2) * 2, 2, 2, '#202040'); } // chequered banner
     if (level >= 9) for (let x = 0; x < 160; x += 8) { r(x, 53, 4, 3, '#e0b030'); r(x + 4, 53, 4, 3, '#404858'); } // painted bay edge
     if (level >= 7 && showCar) { for (const x of [11, 67]) { r(x, 25, 2, 26, '#e0b030'); r(x - 1, 24, 4, 1, '#202040'); r(x - 1, 50, 4, 1, '#a07818'); } } // two-post lift
@@ -887,13 +930,23 @@ window.Sprites = (() => {
       vehicle(ctx, 14, 29, o);
       if (o.honk) { r(66, 38, 6, 3, '#f8f0a0'); r(72, 37, 3, 1, '#f8f0a0'); r(72, 41, 3, 1, '#f8f0a0'); r(73, 39, 3, 1, '#f8f0a0'); } // headlights flash
       condition(r, o, frame, cat);
+      if (plainCar(o)) {
+        if (o.flames) for (let i = 0; i < 4; i++) { const fx = 47 - i * 4, f = (frame + i) % 2; r(fx - 3 + f, 40, 4, 1, '#f8a020'); r(fx - 5, 41, 6, 1, '#f86020'); r(fx - 2, 41, 2, 1, LAMP); r(fx - 4 + f, 42, 3, 1, '#f8a020'); }
+        (o.stickers || []).slice(0, 4).forEach((c, i) => { r(20 + i * 3, 38, 2, 2, c); });
+        if (o.plate) { r(15, 41, 4, 2, '#f8f8f0'); r(16, 41, 2, 1, '#3868d0'); }
+      }
       if (mood === 'bad' && frame % 2) { r(8, 40, 3, 3, '#f8f8f0'); r(4, 36, 4, 4, '#e8e8e0'); r(1, 31, 4, 4, '#d8d8d0'); } // exhaust puffs
       if (mood === 'great') sparkle(r, frame, [[60, 27], [22, 22], [44, 24]]);
     }
     decorate(r, env, frame, { lights: [2, 0, 160], prop: [110, 38], bunting: [0, 160], pot: [127, 17], ghost: [46, 10], web: true, hearts: [90, 26], sky: 36 });
     if (showCar && env.event === 'xmas' && env.day >= 20 && o.style !== 'moto') r(65, (o.style === 'rv' ? 23 : 29) + (o.style === 'rv' ? 16 : 10), 2, 2, '#f83030'); // a red nose for the sleigh
+    if (decor.has('dog')) { // asleep by the bench, tail going
+      const D = '#c89858';
+      r(127, 47, 9, 4, D); r(135, 45, 4, 4, D); r(135, 45, 1, 2, '#8c6030'); r(139, 47, 1, 1, '#202040'); r(137, 46, 1, 1, '#202040'); r(126, frame % 4 < 2 ? 45 : 46, 1, 3, D); r(128, 51, 2, 1, D); r(133, 51, 2, 1, D);
+    }
     r(74, 51, 14, 2, STEEL);
     gusAt(ctx, r, 34, frame, mood, env, o);
+    if (o.visitor) visitor(ctx, r, o.visitor);
   }
 
   // What the car in the bay is going through: hood up after a job, a flat when tires are overdue,
@@ -902,7 +955,7 @@ window.Sprites = (() => {
   function condition(r, o, frame, cat) {
     const two = ['moto', 'sportbike', 'scooter'].includes(o.style), plain = (o.type || 'car') === 'car' && !two;
     if (!plain) return;
-    if ((o.hp ?? 100) < 35) for (const [x, y] of [[30, 42], [33, 44], [37, 43], [41, 45], [45, 42], [22, 40], [48, 44], [58, 43], [61, 41]]) r(x, y, 1, 1, '#a08060');
+    if ((o.hp ?? 100) < 35 && !o.washed) for (const [x, y] of [[30, 42], [33, 44], [37, 43], [41, 45], [45, 42], [22, 40], [48, 44], [58, 43], [61, 41]]) r(x, y, 1, 1, '#a08060');
     if (o.flat) { r(19, 50, 13, 2, '#282838'); r(21, 49, 9, 1, '#282838'); }
     if (o.style === 'trailer') return;
     const hood = o.hood && !NO_HOOD.includes(o.style);
@@ -1258,5 +1311,5 @@ window.Sprites = (() => {
   }
 
   const crew = { face: (ctx, id) => crewFace(ctx, id), set(id) { crewId = CREW[id] ? id : 'gus'; }, get id() { return crewId; }, NAMES: Object.fromEntries(Object.entries(CREW).map(([k, m]) => [k, m.name])) };
-  return { scene, face, crew, acts: actsFor, vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
+  return { scene, face, crew, acts: actsFor, plainCar, VISIT_LEN, visitors: () => ['driver', 'neighbor', ...Object.keys(CREW).filter((id) => id !== crewId)], vehicle, thumb, env: envFor, STYLES, PAINT, PAINT_NAMES, player: { face: playerFace, body: playerBody, NAMES: P_NAMES, random: randomLook } };
 })();

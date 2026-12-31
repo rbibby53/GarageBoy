@@ -219,7 +219,27 @@ your account.
   or hums. Anyone might juggle lug nuts, sweep up, or get a visit from Lugnut. Tap the car to honk it, or tap the
   mechanic's side of the scene to set one off. They are skipped when your device asks for reduced motion.
 
-### GarageBoy Advance
+### The fun stuff
+
+None of this earns XP: levels still mean you looked after the car.
+
+- **The shop.** XP you have earned is also shop points. Spend them under SHOP on things for the garage: a plant, a wall
+  clock, a race poster, a chequered floor, a shop dog, a vintage gas pump and an arcade cabinet. Spending never lowers
+  your level, and anything you own can be put away again.
+- **Bumper stickers.** Each vehicle earns stickers for how it has been kept: ten services, a clean sheet, high miles, a
+  fuel logbook, papers in order, recalls clear. They show on the car and on its page in the shop.
+- **Share card.** SHOP → SHARE CARD makes a picture of the car, its numbers and your mechanic, in whichever console you
+  are using. It is made on your device and nothing is uploaded: save it, or hand it to your phone's share sheet.
+- **Odometer roll.** Enter a reading that crosses a round number and the meter rolls over on screen.
+- **Your plate.** A plate on file shows next to the vehicle's name and on the car. A vanity plate gets a comment.
+- **Visitors.** Now and then somebody walks into the shop: a parts delivery, the neighbor returning tools, or one of the
+  other two mechanics.
+- **Wash bay.** A neglected car gets grimy. Tap it (or WASH BAY in the menu) and scrub the dirt off with your finger.
+  It stays clean for a week. Looks only: HP is still about the maintenance.
+- **Radio.** Three stations under OPTIONS → RADIO STATION, for when MUSIC is on.
+- **A cheat code.** The one you already know, on a keyboard. On a phone, tap the GARAGEBOY badge seven times.
+
+## GarageBoy Advance
 
 OPTIONS has a CONSOLE choice: GARAGEBOY COLOR (the default), GARAGEBOY ADVANCE or GARAGEBOY CLASSIC. Advance keeps the same pixel art and
 font, and draws the garage, the vehicles and the faces at twice the resolution with rounded-off edges and shading, on
@@ -426,7 +446,7 @@ The owner opens GARAGE > EDIT / SHARE and picks a person from the directory list
 1. **Decide who can reach it.** Without sign-in there is no access control at all, so keep it on a network you trust. For anything wider, turn on sign-in, serve it over HTTPS from your reverse proxy and set `BASE_URL` to the `https://` address (that is what marks the session cookie `Secure`).
 2. **Sign in first yourself.** The first person to sign in inherits everything created before sign-in was turned on. Set `OIDC_ALLOWED_GROUP`, or bind a group to the application in Authentik, so that person cannot be someone else.
 3. **Copy the backups off the machine.** The daily snapshots (below) sit on the same disk as the database. Include the `garageboy-data` volume in whatever backs up the host.
-4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.2.2` (and `1.2`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
+4. **Pin the image.** Releases are published as `ghcr.io/rbibby53/garageboy:1.3.0` (and `1.3`), and every build on `main` as `sha-...`. Use one of those instead of `latest` so an update happens when you choose.
 5. **Outbound access is optional.** The container only calls out for the NHTSA buttons, your ntfy server and your identity provider.
 6. **ntfy topics are guessable names.** If your ntfy server allows anonymous subscriptions, anyone who knows a topic can read its reminders. Use ntfy access control or hard-to-guess topic names.
 
