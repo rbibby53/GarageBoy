@@ -55,6 +55,20 @@ bool toyota_tires(const Bytes& d, Extras& out) {
   for (int i = 0; i < 4; i++) t.push_back(d[i] > 29 && d[i] != 0xFF ? static_cast<float>(d[i]) / 58.0f - 0.5f : NAN);
   return tires(std::move(t), out);
 }
+bool toyota_gear(const Bytes& d, Extras& out) {
+  if (d.empty() || d[0] > 6) return false;
+  out.gear = d[0];
+  return true;
+}
+bool toyota_outside(const Bytes& d, Extras& out) { return d.size() == 1 && d[0] && d[0] != 0xFF && temperature(static_cast<float>(d[0]) * 0.35f - 23.3f, out.outside_c); }
+bool toyota_cabin(const Bytes& d, Extras& out) { return d.size() == 1 && d[0] && d[0] != 0xFF && temperature(static_cast<float>(d[0]) * 0.25f - 6.5f, out.cabin_c); }
+bool toyota_ac(const Bytes& d, Extras& out) {
+  if (d.size() != 1 || d[0] == 0xFF) return false;
+  const float kpa = static_cast<float>(d[0]) * 14.71f - 456.68f;
+  if (kpa < 0) return false;
+  out.ac_kpa = kpa;
+  return true;
+}
 bool toyota_misfires(const Bytes& d, Extras& out) {
   if (d.size() < 7) return false;
   out.misfires.resize(4);
@@ -75,6 +89,20 @@ bool hyundai_tires(const Bytes& d, Extras& out) {
   std::vector<float> t;
   for (size_t i : {4, 12, 20, 28}) t.push_back(d[i] && d[i] != 0xFF ? static_cast<float>(d[i]) / 5.0f / kPsi : NAN);
   return tires(std::move(t), out);
+}
+
+bool hyundai_tire_temps(const Bytes& d, Extras& out) {
+  if (d.size() < 30) return false;
+  std::vector<float> t;
+  for (size_t i : {4, 12, 20, 28}) t.push_back(d[i] && d[i] != 0xFF && d[i + 1] != 0xFF ? d[i + 1] - 50.0f : NAN);  // no pressure: still asleep
+  if (std::all_of(t.begin(), t.end(), [](float c) { return std::isnan(c); })) return true;
+  out.tires_c = std::move(t);
+  return true;
+}
+bool hyundai_gear(const Bytes& d, Extras& out) {
+  if (d.size() < 22 || d[21] > 8) return false;
+  out.gear = d[21];
+  return true;
 }
 
 bool nissan_odometer(const Bytes& d, Extras& out) { return odometer(d, 7, out); }
@@ -98,6 +126,10 @@ const std::vector<ExtraItem> kRav4 = {
     {Extra::kTires, kToyotaTires, 0x21, 0x30, toyota_tires},
     {Extra::kMisfires, kEngine, 0x21, 0x45, toyota_misfires},
     {Extra::kOilReset, kToyotaDash, 0x21, 0x41, toyota_oil_reset},  // seen on a 2017 only
+    {Extra::kGear, kEngine, 0x21, 0x85, toyota_gear},
+    {Extra::kOutside, kToyotaClimate, 0x21, 0x22, toyota_outside},
+    {Extra::kCabin, kToyotaClimate, 0x21, 0x21, toyota_cabin},
+    {Extra::kAcPressure, kToyotaClimate, 0x21, 0x53, toyota_ac},
 };
 const std::vector<SweepUnit> kRav4Sweep = {
     {"engine and gearbox (7E0)", kEngine, 0x21, {0x01, 0x03, 0x04, 0x05, 0x06, 0x21, 0x24, 0x25, 0x28, 0x31, 0x37, 0x39, 0x3A, 0x3C, 0x41, 0x42, 0x44, 0x45, 0x51, 0x52, 0x54, 0x81, 0x82, 0x83, 0x85, 0xB2, 0xC1, 0xE1, 0xE3}},
@@ -111,6 +143,8 @@ const std::vector<ExtraItem> kSonata = {
     {Extra::kGearboxTemp, kGearbox, 0x21, 0xA0, hyundai_gearbox},
     {Extra::kOilTemp, kEngine, 0x22, 0xE001, hyundai_oil},
     {Extra::kTires, kHyundaiTires, 0x21, 0x06, hyundai_tires},
+    {Extra::kTireTemps, kHyundaiTires, 0x21, 0x06, hyundai_tire_temps},
+    {Extra::kGear, kGearbox, 0x21, 0xA0, hyundai_gear},
 };
 const std::vector<SweepUnit> kSonataSweep = {
     {"engine (7E0)", kEngine, 0x21, {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x08, 0x0A, 0x0B, 0x0D, 0x0E, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1D, 0x20, 0x21, 0x22, 0x23, 0x27, 0xA0, 0xB3}},
@@ -186,7 +220,8 @@ const std::vector<SweepUnit>* sweep_for(const std::string& vin) { const Car* c =
 bool known_diesel(const std::string& vin) { const Car* c = car_for(vin); return c && c->diesel; }
 
 const char* extra_name(Extra e) {
-  static const char* const kNames[] = {"Odometer", "Fuel in tank", "Transmission fluid", "Engine oil", "Tire pressures", "Misfires per cylinder", "Since oil reset"};
+  static const char* const kNames[] = {"Odometer", "Fuel in tank", "Transmission fluid", "Engine oil", "Tire pressures", "Misfires per cylinder", "Since oil reset",
+                                       "Tire temperatures", "Gear", "Outside temperature", "Cabin temperature", "A/C pressure"};
   return kNames[static_cast<int>(e)];
 }
 

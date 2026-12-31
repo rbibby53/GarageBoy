@@ -86,16 +86,22 @@ What it brings in:
 - **Meter readings.** One a day, with no XP. A reading that does not fit the ones around it is held in the glovebox for you to accept or ignore.
 - **Trouble codes**, with the conditions when they were set. Gus speaks up, and a stored code goes out as a push right away if reminders are on.
 - **Battery**: a warning after two checks in a row under 12.2 V with the engine off.
-- **More from some cars**: tire pressures with a warning when one is low, gallons in the tank, transmission fluid and engine oil temperature, misfires per cylinder, and the odometer where it is not reported the standard way. Which of these depends on the car: Toyota RAV4 2013 to 2018, Hyundai Sonata 2015 to 2017, Infiniti QX60 2014 to 2020, and a little from the Buick Enclave 2010 to 2017 and the 2006 and 2007 Silverado HD diesel. [The tables](docs/obd-protocol.md#readings-beyond-the-standard) say how sure each one is. Requests from [OBDb](https://github.com/OBDb) (CC BY-SA 4.0).
+- **Health readings, from cars that have them** (mostly 2008 and later): misfires per cylinder, counted by the car itself, for this drive and as a ten-drive average; permanent codes, which nobody can clear and which go away only when the car has proved the fault fixed; how far it was driven with the check engine light on; and how hot the catalyst got.
+- **More from some cars**: tire pressures with a warning when one is low, tire temperatures (Sonata), cabin temperature and A/C pressure (RAV4), the gear in recordings (both), gallons in the tank, transmission fluid and engine oil temperature, misfires per cylinder, and the odometer where it is not reported the standard way. Which of these depends on the car: Toyota RAV4 2013 to 2018, Hyundai Sonata 2015 to 2017, Infiniti QX60 2014 to 2020, and a little from the Buick Enclave 2010 to 2017 and the 2006 and 2007 Silverado HD diesel. [The tables](docs/obd-protocol.md#readings-beyond-the-standard) say how sure each one is. Requests from [OBDb](https://github.com/OBDb) (CC BY-SA 4.0).
 - **Emissions test**: whether the car's self-tests have finished. "LIKELY READY" follows EPA guidance (one unfinished test allowed, two for 1996-2000 cars). States differ, so check yours.
 - **Recordings**: second-by-second readings from two minutes before to one minute after a new code, overheating or a voltage drop, as CSV.
 - **Trips** (off until the vehicle's owner turns them on under GLOVEBOX > TRIPS): time, distance, idling, top speed and estimated fuel. Never location. Everyone the vehicle is shared with can see them. While trips are off, speeds are left out of recordings too.
 
+What you can ask of it, under GLOVEBOX:
+
+- **READ THE CAR NOW**: start the engine at home and leave the car standing. The dongle checks in over home Wi-Fi and sends fresh readings. It cannot be reached while the car is parked and off, because then both it and the car's computers sleep; the request waits up to 7 days, and any drive answers it too.
+- **CLEAR CODES** (owner only): turns the check engine light off. Ask, start the engine at home, and when the page says so turn the engine off and the ignition back on. The codes are saved first and stay under PAST CODES. It fixes nothing, and it restarts the emissions self-tests, so do not do it shortly before a test. An unused request is dropped after an hour. CANCEL works until the engine is off; after that the dongle no longer hears it.
+
 Setup:
 
-1. **OPTIONS > OBD DONGLES > ADD DONGLE** and copy the key into the dongle. The key can post reports and nothing else.
+1. **OPTIONS > OBD DONGLES > ADD DONGLE** and copy the key into the dongle. The key can post reports, fetch what you asked of the dongle, and nothing else.
 2. Put the VIN on the vehicle. Reports from an unknown VIN wait under OPTIONS until you say which car it is.
-3. If the car does not report its odometer, the glovebox asks for the number on the dash once and counts from there. Clearing codes resets that count, so it asks again.
+3. If the car does not report its odometer, the glovebox asks for the number on the dash once and counts from there. Clearing codes with another tool resets that count, so it asks again.
 
 A dongle reaches only vehicles its owner has or shares. Trips, codes and recordings are in the daily database snapshots but not in the JSON backup.
 
@@ -105,7 +111,7 @@ Try it without hardware:
 node dev/sim-dongle.js --token gbd_... --trips 3 --odometer 58300 --fault misfire
 ```
 
-Add `--rav4 --low-tire` for the Toyota readings. The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
+Add `--rav4 --low-tire` for the Toyota readings, or `--obey` to have it carry out what you asked for in the glovebox. The other switches are listed at the top of that file. The wire format is in [docs/obd-protocol.md](docs/obd-protocol.md).
 
 ### Home Assistant and other dashboards
 
@@ -474,7 +480,7 @@ serve it over HTTPS (session cookies are marked `Secure` when `BASE_URL` is http
 runs as a non-root user with a read-only filesystem.
 
 Three kinds of key work without a session, each for one thing only and each stored as a hash: a dashboard token
-(reads `/api/summary`), a dongle token (posts OBD reports) and a calendar address (reads the `.ics` feed).
+(reads `/api/summary`), a dongle token (posts OBD reports and fetches requests for the dongle) and a calendar address (reads the `.ics` feed).
 
 ## Development
 

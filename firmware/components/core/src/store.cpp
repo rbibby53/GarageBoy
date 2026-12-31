@@ -41,6 +41,24 @@ bool ends_with(const std::string& s, const char* end) {
 }
 }  // namespace
 
+// ..."commands":[{"id":"12","do":"read"}]}   Written by GarageBoy itself, always in this shape.
+std::vector<Command> parse_commands(const std::string& answer) {
+  std::vector<Command> out;
+  static const char kKey[] = "\"commands\":[";
+  size_t at = answer.rfind(kKey);
+  if (at == std::string::npos) return out;
+  at += sizeof kKey - 1;
+  while (at < answer.size() && answer[at] != ']') {
+    char id[21], what[11];
+    int used = 0;
+    if (sscanf(answer.c_str() + at, "{\"id\":\"%20[0-9]\",\"do\":\"%10[a-z]\"}%n", id, what, &used) != 2 || !used) return {};
+    out.push_back({id, what});
+    at += static_cast<size_t>(used);
+    if (at < answer.size() && answer[at] == ',') at++;
+  }
+  return out;
+}
+
 Store::Store(std::string dir, size_t max_files, size_t max_bytes) : dir_(std::move(dir)), max_files_(max_files), max_bytes_(max_bytes) {
   DIR* d = opendir(dir_.c_str());
   if (!d) return;
@@ -75,6 +93,7 @@ void Store::drop(size_t i) {
 }
 
 bool Store::put(const Record& r) {
+  std::lock_guard<std::recursive_mutex> l(lock_);
   // Full: the oldest recording goes first, being the biggest and least needed, then the oldest of anything.
   while (!entries_.empty() && (entries_.size() >= max_files_ || bytes_ + r.json.size() > max_bytes_)) {
     const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.kind == 'e'; });
@@ -88,14 +107,16 @@ bool Store::put(const Record& r) {
 }
 
 bool Store::checkpoint(const std::vector<Record>& records) {
+  std::lock_guard<std::recursive_mutex> l(lock_);
   if (records.empty()) return true;
   std::string s;
   for (const auto& r : records) s += std::string(1, r.kind) + " " + r.id + " " + r.json + "\n";
   return write_file(dir_ + "/current", s);
 }
-void Store::clear_checkpoint() { unlink((dir_ + "/current").c_str()); }
+void Store::clear_checkpoint() { std::lock_guard<std::recursive_mutex> l(lock_); unlink((dir_ + "/current").c_str()); }
 
 size_t Store::recover() {
+  std::lock_guard<std::recursive_mutex> l(lock_);
   std::string s;
   if (!read_file(dir_ + "/current", s)) return 0;
   size_t n = 0, pos = 0;
@@ -114,9 +135,10 @@ size_t Store::recover() {
   return n;
 }
 
-std::string Store::batch(const char* fw, std::vector<std::string>& ids, size_t max_records, int64_t now, size_t max_body) {
+std::string Store::batch(const char* fw, std::vector<std::string>& ids, size_t max_records, int64_t now, size_t max_body, const std::string& vin) {
+  std::lock_guard<std::recursive_mutex> l(lock_);
   ids.clear();
-  std::string body = std::string("{\"v\":1,\"fw\":\"") + fw + "\",\"records\":[", one;
+  std::string body = std::string("{\"v\":1,\"fw\":\"") + fw + "\",\"vin\":\"" + vin + "\",\"records\":[", one;
   for (size_t i = 0; i < entries_.size() && ids.size() < max_records;) {
     if (!ids.empty() && body.size() + entries_[i].size > max_body) break;
     if (!read_file(path(entries_[i]), one) || one.size() < 2 || one.back() != '}') { drop(i); continue; }  // damaged: it would sink the batch
@@ -131,6 +153,7 @@ std::string Store::batch(const char* fw, std::vector<std::string>& ids, size_t m
 }
 
 size_t Store::settle(const std::vector<std::string>& ids, const std::string& answer) {
+  std::lock_guard<std::recursive_mutex> l(lock_);
   const size_t results = answer.find("\"results\"");
   if (results == std::string::npos) return 0;
   size_t n = 0;

@@ -2,7 +2,7 @@
 // OBD dongle screens: the glovebox section, TRIPS, and the dongle list under OPTIONS.
 // app.js hands in its helpers and merges the view it gets back.
 window.GBObd = (c) => {
-  const { h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast } = c;
+  const { h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load } = c;
 
   const pad = (n) => String(n).padStart(2, '0');
   const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
@@ -14,7 +14,7 @@ window.GBObd = (c) => {
   const speed = (v) => (v.unit === 'km' ? 'KM/H' : 'MPH');
   const dist = (v) => (v.unit === 'km' ? 'KM' : 'MI');
 
-  const FREEZE = { speed_kmh: ['SPEED', 'KM/H'], rpm: ['RPM', ''], load: ['LOAD', '%'], throttle: ['THROTTLE', '%'], maf: ['AIRFLOW', 'G/S'], coolant_c: ['COOLANT', 'C'], intake_c: ['INTAKE', 'C'], stft: ['SHORT FUEL TRIM', '%'], ltft: ['LONG FUEL TRIM', '%'], volts: ['VOLTS', ''], fuel_level: ['FUEL', '%'], gearbox_c: ['TRANSMISSION', 'C'], oil_c: ['ENGINE OIL', 'C'] };
+  const FREEZE = { speed_kmh: ['SPEED', 'KM/H'], rpm: ['RPM', ''], load: ['LOAD', '%'], throttle: ['THROTTLE', '%'], maf: ['AIRFLOW', 'G/S'], coolant_c: ['COOLANT', 'C'], intake_c: ['INTAKE', 'C'], stft: ['SHORT FUEL TRIM', '%'], ltft: ['LONG FUEL TRIM', '%'], volts: ['VOLTS', ''], fuel_level: ['FUEL', '%'], gearbox_c: ['TRANSMISSION', 'C'], oil_c: ['ENGINE OIL', 'C'], catalyst_c: ['CATALYST', 'C'], gear: ['GEAR', ''] };
   function freezeText(f, v) {
     return Object.entries(f).map(([k, x]) => {
       let [label, unit] = FREEZE[k] || [words(k), ''];
@@ -30,6 +30,60 @@ window.GBObd = (c) => {
     not_ready: ['soon', 'NOT READY', ''],
     light_on: ['overdue', 'LIGHT ON', 'A CHECK ENGINE LIGHT FAILS THE TEST.'],
   };
+
+  // While the dongle is at it, look again now and then. Not while someone is typing, and not in a hidden tab.
+  let timer;
+  function watch(v) {
+    clearTimeout(timer);
+    const r = v.obd.requests, active = Object.values(r).filter((x) => x.status === 'waiting' || x.status === 'taken');
+    if (!active.length) return;
+    timer = setTimeout(async () => {
+      if (S.view !== 'glovebox') return;
+      if (!document.hidden && !/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement?.tagName || '')) await load().catch(() => {});
+      if (S.view !== 'glovebox') return;
+      const now = vehicle();
+      if (now?.id === v.id && now.obd && JSON.stringify(now.obd) !== JSON.stringify(v.obd)) c.render(); else watch(v);
+    }, active.some((x) => x.status === 'taken') ? 5000 : 15000);
+  }
+
+  const START = 'Start the engine at home and leave it standing. The dongle picks this up within a minute.';
+  const REQUESTS = {
+    read: {
+      title: 'READ THE CAR NOW',
+      waiting: ['soon', 'WAITING', `${START} Any drive answers it too.`], taken: ['soon', 'READING', 'The dongle has it. Leave the engine running.'],
+      done: ['ok', 'DONE', ''], expired: ['unknown', 'NO ANSWER', 'The dongle did not come by.'],
+    },
+    clear: {
+      title: 'CLEAR CODES',
+      waiting: ['soon', 'WAITING', `1. ${START} 2. Come back here for the next step. This is dropped after an hour.`],
+      taken: ['soon', 'YOUR TURN', 'Turn the engine off, then the ignition back on without starting it, within 3 minutes. Do not drive off first: that calls it off until the car stands at home again.'],
+      cleared: ['ok', 'CLEARED', 'If a code comes back, the fault is still there.'],
+      refused: ['overdue', 'REFUSED', 'The car would not clear its codes. A scan tool may still manage it.'],
+      expired: ['unknown', 'NOT CLEARED', 'An hour went by. Ask again when you are at the car.'],
+    },
+  };
+  function requests(v) {
+    const o = v.obd, owner = v.role === 'owner', url = `/api/vehicles/${v.id}/obd/requests`, out = [];
+    const ask = (what) => act(() => api('POST', url, { do: what }));
+    for (const what of ['read', 'clear']) {
+      const r = o.requests[what], text = r && REQUESTS[what][r.status];
+      const busy = r?.status === 'waiting' || r?.status === 'taken', allowed = what === 'clear' ? owner : can(v, 'meter');
+      if (what === 'clear' && !o.codes.length && !text) continue;
+      if (!allowed && !text) continue;
+      const button = !allowed ? null
+        : busy ? h('button', { type: 'button', class: 'btn', text: 'CANCEL', onclick: () => act(() => api('DELETE', `${url}/${what}`)) })
+        : what === 'read' ? h('button', { type: 'button', class: 'btn', text: 'READ', onclick: () => ask(what) })
+        : o.codes.length ? dangerBtn('CLEAR', () => ask(what)) : null;
+      out.push(h('li', { class: 'card' },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: REQUESTS[what].title }), text ? h('span', { class: 'badge ' + text[0], text: text[1] }) : null),
+        text?.[2] ? h('div', { class: 'card-detail', text: text[2] }) : null,
+        text && !busy ? h('div', { class: 'card-meta', text: when(r.at) }) : null,
+        what === 'clear' && !busy && o.codes.length ? h('div', { class: 'card-detail', text: 'Turns the check engine light off. It does not fix anything, and the emissions self-tests start over, so not right before a test. GarageBoy keeps the codes under PAST CODES.' }) : null,
+        button ? h('div', { class: 'card-actions' }, button) : null));
+    }
+    watch(v);
+    return out.length ? h('ul', { class: 'cards' }, out) : null;
+  }
 
   const section = (v) => {
     const o = v.obd, u = unitOf(v), owner = v.role === 'owner';
@@ -57,17 +111,24 @@ window.GBObd = (c) => {
         h('div', { class: 'card-meta', text: `SINCE ${when(x.first_at)}` }),
         x.freeze ? h('details', {}, h('summary', { text: 'WHEN IT HAPPENED' }), h('p', { text: freezeText(x.freeze, v) })) : null));
     }
+    const { tires, tank, misfires, since_oil_reset: oil, climate, permanent, light_on: light } = o.extra || {};
+    if (permanent?.codes.length) {
+      cards.push(h('li', { class: 'card q-soon' },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'PERMANENT CODES' }), h('span', { class: 'badge soon', text: 'NOT PROVEN' })),
+        permanent.codes.map((x) => h('div', { class: 'card-detail', text: x.code + (x.text ? `: ${x.text}` : '') })),
+        h('div', { class: 'card-meta', text: 'NO TOOL CAN CLEAR THESE. THE CAR DROPS THEM ITSELF ONCE ITS OWN TEST SAYS THE FAULT IS FIXED.' })));
+    }
     if (o.battery) {
       const volts = [o.battery.rest != null ? `${o.battery.rest} V AT REST` : null, o.battery.running != null ? `${o.battery.running} V RUNNING` : null].filter(Boolean).join(' / ');
       cards.push(h('li', { class: 'card' + (o.battery.low ? ' q-soon' : '') },
         h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'BATTERY' }), h('span', { class: 'badge ' + (o.battery.low ? 'soon' : 'ok'), text: o.battery.low ? 'WEAK' : 'OK' })),
         h('div', { class: 'card-detail', text: volts })));
     }
-    const { tires, tank, misfires, since_oil_reset: oil } = o.extra || {};
     if (tires) {
       cards.push(h('li', { class: 'card' + (tires.low ? ' q-soon' : '') },
         h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'TIRES' }), h('span', { class: 'badge ' + (tires.low ? 'soon' : 'ok'), text: tires.low ? 'LOW' : 'OK' })),
         h('div', { class: 'card-detail', text: `${tires.list.map((x) => (x ? x.pressure + (x.low ? ' (LOW)' : '') : '?')).join(' / ')} ${tires.unit}` }),
+        tires.temps ? h('div', { class: 'card-detail', text: `${tires.temps.map((x) => x ?? '?').join(' / ')} ${v.unit === 'km' ? 'C' : 'F'}` }) : null,
         h('div', { class: 'card-meta', text: `${when(tires.at)}. NOT IN WHEEL ORDER.` })));
     }
     if (tank || oil) {
@@ -76,10 +137,19 @@ window.GBObd = (c) => {
         tank ? h('div', { class: 'card-detail', text: `${tank.amount} ${v.unit === 'km' ? 'L' : 'GAL'} IN THE TANK, ${when(tank.at)}` }) : null,
         oil ? h('div', { class: 'card-detail', text: `ABOUT ${mi(oil.distance)} ${dist(v)} SINCE THE OIL REMINDER WAS RESET` }) : null));
     }
-    if (misfires?.counts.some((n) => n > 0)) {
+    if (climate) {
+      const deg = v.unit === 'km' ? 'C' : 'F';
+      cards.push(h('li', { class: 'card' },
+        h('div', { class: 'card-title', text: 'CLIMATE' }),
+        h('div', { class: 'card-detail', text: [climate.outside != null ? `OUTSIDE ${climate.outside} ${deg}` : null, climate.cabin != null ? `CABIN ${climate.cabin} ${deg}` : null,
+          climate.ac != null ? `A/C PRESSURE ${climate.ac} ${v.unit === 'km' ? 'KPA' : 'PSI'}` : null].filter(Boolean).join(' / ') }),
+        h('div', { class: 'card-meta', text: when(climate.at) })));
+    }
+    if (misfires?.counts.some((n) => n > 0) || misfires?.ten?.some((n) => n > 0)) {
       cards.push(h('li', { class: 'card' },
         h('div', { class: 'card-title', text: 'MISFIRES COUNTED' }),
         h('div', { class: 'card-detail', text: misfires.counts.map((n, i) => `CYL ${i + 1}: ${n ?? '?'}`).join(' / ') }),
+        misfires.ten ? h('div', { class: 'card-detail', text: `TEN-DRIVE AVERAGE: ${misfires.ten.map((n) => n ?? '?').join(' / ')}` }) : null,
         h('div', { class: 'card-meta', text: `${when(misfires.at)}. A FEW ARE NORMAL. ONE CYLINDER FAR AHEAD IS NOT.` })));
     }
     if (o.emissions) {
@@ -93,7 +163,7 @@ window.GBObd = (c) => {
     let start = null;
     if (o.needs_start) {
       start = h('form', { class: 'form' },
-        field(`ODOMETER NOW (${u.U})`, inp('miles', '', { inputmode: u.mode, required: true }), 'This vehicle reports distance driven, not its odometer. Enter the number on the dash once, before the next drive, and the dongle counts from there. Clearing codes means doing this again.'),
+        field(`ODOMETER NOW (${u.U})`, inp('miles', '', { inputmode: u.mode, required: true }), 'This vehicle reports distance driven, not its odometer. Enter the number on the dash once, before the next drive, and the dongle counts from there. Clearing codes with another tool means doing this again.'),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: 'START COUNTING' })));
       start.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -102,8 +172,8 @@ window.GBObd = (c) => {
     }
 
     return box(
-      h('p', { class: 'card-meta', text: `LAST SYNC ${when(o.last_sync)}. ${o.codes.length ? '' : 'NO TROUBLE CODES.'}` }),
-      h('ul', { class: 'cards' }, cards), start,
+      h('p', { class: 'card-meta', text: `LAST SYNC ${when(o.last_sync)}. ${o.codes.length ? '' : 'NO TROUBLE CODES.'}${light ? ` DRIVEN ${mi(light.distance)} ${dist(v)} WITH THE CHECK ENGINE LIGHT ON.` : ''}` }),
+      h('ul', { class: 'cards' }, cards), start, requests(v),
       o.events.length ? h('div', {}, h('h3', { text: 'RECORDINGS' }), h('p', { class: 'hint', text: 'Second-by-second readings from around a fault, for you or a mechanic.' }),
         h('ul', { class: 'cards' }, o.events.map((e) => h('li', { class: 'card' },
           h('div', { class: 'card-title', text: e.title + (e.detail ? `: ${e.detail}` : '') }), h('div', { class: 'card-meta', text: about(e, e.at) }),
@@ -131,7 +201,7 @@ window.GBObd = (c) => {
           h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: `${mi(t.distance)} ${dist(v)}` }), h('span', { text: mins(t.duration_s) })),
           h('div', { class: 'card-meta', text: `${about(t, t.start_at)} TO ${clock(new Date(t.end_at))}` }),
           h('div', { class: 'card-detail', text: [`AVG ${t.avg_speed} ${speed(v)}`, `TOP ${t.max_speed}`, t.idle_s >= 60 ? `IDLE ${mins(t.idle_s)}` : null, t.fuel != null ? `~${t.fuel} ${v.unit === 'km' ? 'L' : 'GAL'}` : null,
-            t.gearbox_max != null ? `TRANSMISSION ${t.gearbox_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.oil_max != null ? `OIL ${t.oil_max} ${v.unit === 'km' ? 'C' : 'F'}` : null].filter(Boolean).join(' / ') })))),
+            t.gearbox_max != null ? `TRANSMISSION ${t.gearbox_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.oil_max != null ? `OIL ${t.oil_max} ${v.unit === 'km' ? 'C' : 'F'}` : null, t.catalyst_max != null ? `CATALYST ${mi(t.catalyst_max)} ${v.unit === 'km' ? 'C' : 'F'}` : null].filter(Boolean).join(' / ') })))),
         o?.trip_count > trips.length ? h('p', { class: 'hint', text: `Showing the latest ${trips.length} of ${o.trip_count}.` }) : null,
         owner && trips.length ? h('div', { class: 'form-actions' }, dangerBtn('DELETE ALL TRIPS', () => act(() => api('DELETE', `/api/vehicles/${v.id}/trips`)))) : null,
       );
@@ -143,7 +213,7 @@ window.GBObd = (c) => {
     const { devices, unclaimed } = S.state.obd;
     const name = h('input', { type: 'text', placeholder: 'NAME', 'aria-label': 'Dongle name', maxlength: 30, autocomplete: 'off' });
     return h('div', {}, h('h3', { text: 'OBD DONGLES' }),
-      h('p', { class: 'hint', text: 'Each dongle gets its own key. It can only send reports, and it finds the vehicle by VIN.' }),
+      h('p', { class: 'hint', text: 'Each dongle gets its own key. It can only send reports and fetch what you ask of it, and it finds the vehicle by VIN.' }),
       unclaimed.length ? h('ul', { class: 'cards' }, unclaimed.map((x) => {
         const cars = S.state.vehicles.filter((v) => v.role === 'owner' && v.type !== 'boat' && !v.vin);
         const pick = h('select', { 'aria-label': `Which vehicle is ${x.vin}?` }, cars.map((v) => h('option', { value: v.id, text: v.name })));

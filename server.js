@@ -13,14 +13,14 @@ const { createOidc } = require('./lib/oidc');
 const { HttpError, bad, str, num, dateStr, cents } = require('./lib/validate');
 const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
-const { createObd, MIGRATE_V7, MIGRATE_V11 } = require('./lib/obd');
+const { createObd, MIGRATE_V7, MIGRATE_V11, MIGRATE_V12, MIGRATE_V13 } = require('./lib/obd');
 const { createMore, partsFor } = require('./lib/more');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
 const MAX_LOGOUT_BODY = 64 * 1024;
 const SESSION_DAYS = 30;
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 13;
 const VERSION = require('./package.json').version;
 const ADMIN_EDIT_PERMS = 'meter,log,schedule,glovebox'; // what an admin in edit mode may change on someone else's vehicle
 const DEFAULT_PORT = 7284; // R-A-V-4 on a phone keypad
@@ -259,6 +259,16 @@ function createApp(dbPath, config = {}) {
   if (db.prepare('PRAGMA user_version').get().user_version < 11) {
     db.exec('BEGIN');
     db.exec(MIGRATE_V11);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 12) {
+    db.exec('BEGIN');
+    db.exec(MIGRATE_V12);
+    db.exec('COMMIT');
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version < 13) {
+    db.exec('BEGIN');
+    db.exec(MIGRATE_V13);
     db.exec('COMMIT');
   }
 
@@ -1219,7 +1229,7 @@ function createApp(dbPath, config = {}) {
         }
         return serveStatic(req, res, pathname);
       }
-      // A dongle's token can post reports and nothing else, and reports need one even when sign-in is off.
+      // A dongle's token can post reports, and be told in the answer what its owner asks of it, and nothing else, and reports need one even when sign-in is off.
       const deviceToken = /^Bearer\s+(gbd_[\w-]+)$/.exec(req.headers.authorization || '');
       if (pathname === '/api/obd/report') {
         if (req.method !== 'POST') throw new HttpError(405, 'method not allowed');

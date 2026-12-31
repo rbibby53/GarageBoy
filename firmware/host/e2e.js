@@ -43,6 +43,15 @@ const { createApp } = require('../../server');
     assert.ok(Math.abs(obd.trips[0].distance - 9.5) < 0.2, String(obd.trips[0].distance));
     assert.equal(obd.events[0].reason, 'code');
 
+    // Codes cleared from the website: the firmware reads the request out of the server's answer.
+    assert.deepEqual(await call('POST', `/api/vehicles/${id}/obd/requests`, { do: 'clear' }), { ok: true });
+    const res = await fetch(base + '/api/obd/report', { method: 'POST', body: run(['batch', dir, 'JTMS1M00000000001']), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` } });
+    run(['clear', dir], await res.text());
+    out = await upload(dir);
+    assert.deepEqual([out.left, ...out.results.map((r) => r.status + (r.error || ''))], [0, 'ok', 'ok', 'ok']);
+    const after = (await call('GET', '/api/state')).vehicles[0].obd;
+    assert.deepEqual([after.requests.clear.status, after.codes.length, after.cleared[0].code], ['cleared', 0, 'P0301']);
+
     // A 2013 RAV4, answering with frames captured from 2014 and 2015 cars.
     await call('POST', '/api/vehicles', { name: 'RAV4', year: 2013, vin: '2T3DFREV0DW000001' });
     const own = fs.mkdtempSync(path.join(os.tmpdir(), 'gbe2e-'));

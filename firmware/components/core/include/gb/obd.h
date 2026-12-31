@@ -51,6 +51,8 @@ bool decode_readiness(const uint8_t* d, size_t n, Readiness& out);
 std::string decode_dtc(uint8_t hi, uint8_t lo);
 bool valid_vin(const std::string& vin);
 
+enum class Cleared { kYes, kRefused, kNotNow };
+
 class ObdClient {
  public:
   explicit ObdClient(CanBus& bus) : bus_(bus) {}
@@ -67,17 +69,27 @@ class ObdClient {
   Bytes read(uint8_t pid);
   float value(uint8_t pid);
   std::string vin();
-  // Mode 03 (stored) or 07 (pending), from every control unit. False when the list may be
+  // Mode 03 (stored), 07 (pending) or 0A (permanent, cars from about 2010), from every control unit. False when the list may be
   // incomplete: a missing code would be taken for a repaired one.
   bool codes(uint8_t mode, std::vector<std::string>& out);
+  // Misfires counted by the engine computer itself, from the standard's test results (mode 06, monitors A2 to
+  // AD). How many cylinders it reports, 0 if it does not; then the counts of one, from 1.
+  int misfire_cylinders();
+  bool misfires(int cylinder, int& this_drive, int& ten_drives);
   // Freeze frame 0: the code it belongs to and the raw values of the given PIDs.
   bool freeze(const std::vector<uint8_t>& pids, std::string& code, std::map<uint8_t, float>& values);
 
   // One request. Without a unit it asks every control unit and collects all answers.
-  // Refuses anything but the services that only read: this device must never change the car.
+  // Refuses anything but the services that only read.
   std::vector<Reply> ask(const Bytes& request, Unit to = {});
 
+  // The one thing that changes the car: service 04 erases the codes, the freeze frame and the finished
+  // self-tests. Sent only when the engine computer has just said that the car stands still with the engine
+  // off, the one state in which the standard has every car accept it. kNotNow: it was not sent.
+  Cleared clear_codes();
+
  private:
+  std::vector<Reply> exchange(const Bytes& request, Unit to);
   bool send_single(uint32_t id, const Bytes& payload, int address);
   uint32_t request_id(uint32_t reply_id, const Unit& unit) const;
   bool is_reply(const Frame& f) const;

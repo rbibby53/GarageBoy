@@ -11,8 +11,10 @@ Content-Type: application/json
 ```
 
 ```json
-{ "v": 1, "fw": "1.0.0", "records": [ ... ] }
+{ "v": 1, "fw": "1.0.0", "vin": "...", "records": [ ... ] }
 ```
+
+`vin` is the car the dongle is in now. It is optional; without it the answer carries no [requests](#requests-from-the-website). `records` may be empty.
 
 At most 200 records and 5 MB per request. The simulator sends 20 at a time, oldest first.
 
@@ -21,7 +23,7 @@ Every record has:
 | Field | |
 |---|---|
 | `id` | 8 to 64 letters, digits, `-` or `_`. Make it random, once, when the record is created, and keep it across retries |
-| `kind` | `check`, `trip` or `event` |
+| `kind` | `check`, `trip`, `event` or `result` |
 | `vin` | From mode `09` PID `02`, read again at every engine start |
 | `at` | UTC, `2027-01-15T17:04:05Z`. **`null` if the clock was lost**; GarageBoy then uses the arrival time and marks it approximate |
 
@@ -43,14 +45,20 @@ Units are always metric. Use `null` for anything the car does not report.
 - `odometer_km` may also come from the maker's own reading, see below.
 - `codes` is the complete list. **A code that is missing counts as gone, so send `null`, not `[]`, if reading them failed.**
 
-A check may carry `extra`, for what the car's maker offers beyond the standard. Every key is optional:
+A check may carry `extra`, for what only some cars offer. Every key is optional:
 
 ```json
-{ "extra": { "tank_l": 53.5, "tires_bar": [2.48, 2.45, null, 2.52], "misfires": [0, 0, 0, 0], "since_oil_reset_km": 644 } }
+{ "extra": { "tank_l": 53.5, "tires_bar": [2.48, 2.45, null, 2.52], "tires_c": [21, 22, null, 21],
+  "misfires": [0, 0, 40, 0], "misfires_ten": [0, 0, 20, 0], "permanent": ["P0303"], "light_km": 120,
+  "outside_c": 8.6, "cabin_c": 22.5, "ac_kpa": 529, "since_oil_reset_km": 644 } }
 ```
 
 - `tires_bar` is gauge pressure in the order the car lists its sensors, which is not wheel order. `null` for one that has not reported.
-- `misfires` is the count per cylinder.
+- `tires_c` is in the same order as `tires_bar`.
+- `misfires` is the count per cylinder for this drive, `misfires_ten` the car's own average of the last ten drives.
+- `permanent` is the complete list of permanent codes. Send `[]` only if the car said there are none, and leave it out if it does not report them.
+- `light_km` is the distance driven with the check engine light on.
+- `ac_kpa` is the refrigerant pressure.
 - GarageBoy dates each value by itself, so one that is left out keeps its last reading.
 
 **`trip`**: `at` is the end of the drive. Dropped unless the owner turned trips on.
@@ -59,7 +67,7 @@ A check may carry `extra`, for what the car's maker offers beyond the standard. 
 { "duration_s": 1500, "distance_km": 22.4, "idle_s": 180, "max_kmh": 65, "fuel_l": 1.48, "coolant_max_c": 90 }
 ```
 
-`gearbox_max_c` and `oil_max_c` may be added.
+`gearbox_max_c`, `oil_max_c` and `catalyst_max_c` may be added.
 
 **`event`**: a recording around a fault. `at` is the moment of the fault, and `t` counts seconds from it.
 
@@ -67,12 +75,12 @@ A check may carry `extra`, for what the car's maker offers beyond the standard. 
 { "reason": "code", "detail": "P0301", "fields": ["t", "speed_kmh", "rpm"], "rows": [[-120, 65, 2010], [-119, 65, 2010]] }
 ```
 
-`reason` is `code`, `overheat` or `voltage`. `t` comes first; the other fields are `speed_kmh`, `rpm`, `load`, `throttle`, `maf`, `coolant_c`, `intake_c`, `stft`, `ltft`, `volts`, `fuel_level`, `gearbox_c` and `oil_c`. At most 300 rows.
+`reason` is `code`, `overheat` or `voltage`. `t` comes first; the other fields are `speed_kmh`, `rpm`, `load`, `throttle`, `maf`, `coolant_c`, `intake_c`, `stft`, `ltft`, `volts`, `fuel_level`, `gearbox_c`, `oil_c`, `catalyst_c` and `gear`. At most 300 rows.
 
 ## Answer
 
 ```json
-{ "time": "2027-01-15T17:30:00.000Z", "results": [ { "id": "...", "status": "ok" } ] }
+{ "time": "2027-01-15T17:30:00.000Z", "results": [ { "id": "...", "status": "ok" } ], "commands": [] }
 ```
 
 | Status | Meaning |
@@ -88,6 +96,44 @@ Rules for the dongle:
 1. Forget a record only when its `id` comes back in `results`, whatever the status.
 2. On no answer, or any status other than 200, keep everything and try again later. `401` means the key was revoked.
 3. `time` can set the clock if NTP is not available.
+
+## Requests from the website
+
+GarageBoy cannot reach the dongle, so the dongle fetches what is asked of it. `commands` in the answer lists what is open for the car named in `vin`:
+
+```json
+{ "commands": [ { "id": "12", "do": "read" }, { "id": "13", "do": "clear" } ] }
+```
+
+A command stays in every answer until it is carried out, cancelled or too old. One that is no longer listed must not be carried out.
+
+- **`read`**, open for 7 days: send a fresh `check`. No reference to the command is needed, since any check dated after the request answers it. Leave `battery_rest_v` out, or the same morning's voltage counts twice.
+- **`clear`**, open for an hour, owner only: erase the codes with service `04`. Send, in this order, a `check` from just before, the `result`, and a `check` from after.
+
+```json
+{ "id": "...", "kind": "result", "vin": "...", "at": "...", "command": "13", "result": "cleared", "since_clear_km": 0 }
+```
+
+`result` is `cleared` or `refused`. With `since_clear_km` as read afterwards, GarageBoy carries the meter on for cars that report distance instead of their odometer.
+
+Rules for clearing:
+
+1. Only with the ignition on, the engine off (rpm 0) and the car standing (speed 0), read right before. That is the state in which J1979 has every car accept it.
+2. Only after the codes and their freeze frame have been read and stored.
+3. If the car drives off first, drop the command.
+
+## Health readings by the standard
+
+Any car may be asked for these. Each is used only if the car answers.
+
+| Reading | Ask | Value |
+|---|---|---|
+| Misfires per cylinder | service `06`, monitors `A2` (cylinder 1) to `AD`, tests `0C` (this drive) and `0B` (ten-drive average) | plain count, only with unit `24` |
+| Permanent codes | service `0A` | as `03` |
+| Distance with the light on | PID `21` | `d0 d1`, km |
+| Catalyst, bank 1 and 2 | PID `3C`, `3D` | `(d0 d1) / 10 - 40` C, the hotter one |
+| Outside air | PID `46` | `d0 - 40` C |
+| Engine oil | PID `5C` | `d0 - 40` C, where the maker's own is not known |
 
 ## Readings beyond the standard
 
@@ -105,9 +151,13 @@ Requests and scalings come from the community database [OBDb](https://github.com
 | Engine oil | `7E0` | `7E8` | `21 51` | `d9 - 40` C | 2014, 2015, 2017 |
 | Tire pressures | `750`, address `2A` | `758` | `21 30` | `d0`..`d3`, each `/ 58 - 0.5` bar | 2014, 2015, 2017 |
 | Misfires, cylinder 1 to 4 | `7E0` | `7E8` | `21 45` | `d3`..`d6` | 2014, 2015, 2017, always 0 |
+| Gear | `7E0` | `7E8` | `21 85` | `d0`, 0 to 6 | 2014, 2015, 2017 |
+| Outside air | `7C4` | `7CC` | `21 22` | `d0 * 0.35 - 23.3` C | 2014, 2015, 2017 |
+| Cabin | `7C4` | `7CC` | `21 21` | `d0 * 0.25 - 6.5` C | 2014, 2015, 2017 |
+| A/C refrigerant | `7C4` | `7CC` | `21 53` | `d0 * 14.71 - 456.68` kPa | 2014, 2015, 2017 |
 | Since oil reminder reset | `7C0` | `7C8` | `21 41` | `d0 * 100` miles | 2017 only |
 
-Nobody has published these for a 2013.
+Nobody has published these for a 2013. Tire temperatures (`21 16`) are left out: the 2014 gives values like 150 C next to -40 C, so the published scaling cannot be right for it.
 
 ### Hyundai Sonata, 2015 to 2017, not the hybrid
 
@@ -117,6 +167,10 @@ Nobody has published these for a 2013.
 | Transmission fluid | `7E1` | `7E9` | `21 A0` | `d13 - 40` C | 2015, 2016 |
 | Engine oil | `7E0` | `7E8` | `22 E001` | `d34 * 0.75 - 48` C | 2015, 2016, 2017 |
 | Tire pressures | `7D6` | `7DE` | `21 06` | `d4 d12 d20 d28`, each `/ 5` psi | 2015, 2016, 2017 |
+| Tire temperatures | `7D6` | `7DE` | `21 06` | `d5 d13 d21 d29`, each `- 50` C | 2015, 2016, 2017 |
+| Gear | `7E1` | `7E9` | `21 A0` | `d21` | 2015, 2016 |
+
+Left out because the captured answers do not make sense with the published scaling: knock per cylinder (`22 E00A`, jumps between -24 and +21 degrees), injector time (`22 E002`, a thousandth of what an injector does) and boost (`22 E021`).
 
 The odometer field in `22 B002` stays empty on these years, so GarageBoy asks for the dash reading once and counts from there.
 

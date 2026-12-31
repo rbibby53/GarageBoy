@@ -10,7 +10,7 @@
 namespace gb {
 
 struct Record {
-  char kind;         // 'c'heck, 't'rip or 'e'vent
+  char kind;         // 'c'heck, 't'rip, 'e'vent or 'r'esult
   std::string id;
   std::string json;
 };
@@ -31,22 +31,29 @@ class Drive {
   // The check and trip as they stand now; same ids every time, so it doubles as a checkpoint.
   // Empty while there is no VIN to file them under.
   std::vector<Record> summary() const;
+  // Reads everything again, right now, into a check of its own. Empty while there is no VIN.
+  std::vector<Record> snapshot();
   void finish();  // closes a recording that is still running
 
   float rpm() const { return now_.v[kRpm]; }
   float speed() const { return now_.v[kSpeed]; }
   const std::string& vin() const { return vin_; }
+  bool codes_known() const { return stored_ok_ && pending_ok_; }
+  bool has_codes() const { return !stored_.empty(); }
+  float since_clear_km() const { return since_clear_km_; }
   float seconds() const { return duration_; }
   bool ran() const { return ran_; }  // the engine has turned or the car has moved
 
  private:
-  enum Field { kSpeed, kRpm, kLoad, kThrottle, kMaf, kCoolant, kIntake, kStft, kLtft, kVolts, kFuel, kGearbox, kOil, kFields };
+  enum Field { kSpeed, kRpm, kLoad, kThrottle, kMaf, kCoolant, kIntake, kStft, kLtft, kVolts, kFuel, kGearbox, kOil, kCatalyst, kGear, kFields };
   struct Row { float t; float v[kFields]; };
   struct Recording { const char* reason; std::string detail; float zero; int64_t at; std::vector<Row> rows; };
 
   bool poll(uint8_t pid, Field f);
   void slow_poll();
+  std::string check(const std::string& id, float rest_volts) const;
   void read_meter();
+  void read_misfires();
   void trigger(const char* reason, const std::string& detail);
   void end_recording();
   static const char* const kNames[kFields];
@@ -75,10 +82,19 @@ class Drive {
   Maker maker_;
   bool diesel_ = false;
   Extras extras_;
-  float gearbox_max_ = NAN, oil_max_ = NAN;
+  float gearbox_max_ = NAN, oil_max_ = NAN, catalyst_max_ = NAN;
+  int cylinders_ = 0;                  // that the standard misfire counts cover
+  std::vector<int> misfires_ten_;      // average of the last ten drives, per cylinder
+  float light_km_ = NAN;               // driven with the check engine light on
+  std::optional<std::vector<std::string>> permanent_;
   std::string freeze_code_;
   std::map<uint8_t, float> freeze_;
 };
+
+// Clears the codes for a request from GarageBoy. Reads and records the codes first, and does nothing if that
+// fails, so none is lost. Returns what to send home: a check from before, the result, a check from after.
+// Empty if this is not the moment (engine running, ignition off, another car): try again a little later.
+std::vector<Record> clear_codes(ObdClient& obd, const Env& env, const std::string& vin, const std::string& command, const std::function<void(uint32_t)>& wait_ms);
 
 std::string iso_time(int64_t unix_s);  // "2027-01-15T17:04:05Z"
 

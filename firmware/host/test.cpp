@@ -84,12 +84,73 @@ static void read_only() {
   r.obd.connect();
   r.bus.sent.clear();
   for (int mode = 0; mode < 256; mode++) {
-    if (mode == 1 || mode == 2 || mode == 3 || mode == 7 || mode == 9 || mode == 0x21 || mode == 0x22) continue;
+    if (mode == 1 || mode == 2 || mode == 3 || mode == 6 || mode == 7 || mode == 9 || mode == 0x0A || mode == 0x21 || mode == 0x22) continue;
     CHECK(r.obd.ask({static_cast<uint8_t>(mode)}).empty());
     r.obd.ask({static_cast<uint8_t>(mode), 0x01}, Unit{r.obd.ecu()});
     r.obd.ask({static_cast<uint8_t>(mode), 0x01}, Unit{0x758, 0x2A});
   }
   CHECK(r.bus.sent.empty());
+}
+
+static void clearing() {
+  auto nothing = [](uint32_t) {};
+  const std::string vin = "JTMS1M00000000001";
+  Rig r;
+  r.car.stored = {{0x03, 0x01}};
+  r.car.gearbox_stored = {{0x07, 0x00}};
+  r.obd.connect();
+  // Not with the engine running, not while moving, not without knowing.
+  r.car.second(0);
+  CHECK(r.obd.clear_codes() == Cleared::kNotNow && clear_codes(r.obd, r.env(), vin, "7", nothing).empty());
+  r.car.second(30);
+  CHECK(r.obd.clear_codes() == Cleared::kNotNow);
+  r.car.rpm = 0;
+  CHECK(r.obd.clear_codes() == Cleared::kNotNow);
+  r.car.speed = 0;
+  r.bus.ecus[0].mute = true;
+  CHECK(r.obd.clear_codes() == Cleared::kNotNow);
+  r.bus.ecus[0].mute = false;
+  // Not in another car, and not if the codes could not be read first.
+  CHECK(clear_codes(r.obd, r.env(), "JTMS1M00000000002", "7", nothing).empty());
+  std::vector<std::string> list;
+  r.obd.codes(3, list);
+  r.bus.ecus[1].mute = true;
+  CHECK(clear_codes(r.obd, r.env(), vin, "7", nothing).empty());
+  r.bus.ecus[1].mute = false;
+  CHECK(r.car.cleared == 0);
+  for (const auto& f : r.bus.sent) CHECK(!(f.data[0] == 1 && f.data[1] == 4));
+
+  auto out = clear_codes(r.obd, r.env(), vin, "7", nothing);
+  CHECK(r.car.cleared == 1 && out.size() == 3);
+  CHECK(has(out[0].json, "P0301") && has(out[0].json, "P0700") && has(out[0].json, "\"since_clear_km\":4200,") && has(out[0].json, "\"battery_run_v\":null"));
+  CHECK(out[1].kind == 'r' && has(out[1].json, "\"kind\":\"result\"") && has(out[1].json, "\"command\":\"7\",\"result\":\"cleared\",\"since_clear_km\":0}"));
+  CHECK(has(out[2].json, "\"codes\":[]"));
+
+  r.car.stored = {{0x03, 0x01}};
+  r.car.refuses_clearing = true;
+  out = clear_codes(r.obd, r.env(), vin, "8", nothing);
+  CHECK(out.size() == 3 && has(out[1].json, "\"refused\"") && has(out[2].json, "P0301"));
+
+  // One that clears without saying so: what counts is that the codes are gone.
+  r.bus.on_clear = [&] { r.car.cleared++; r.car.stored.clear(); r.bus.ecus[0].mute = true; };
+  r.car.refuses_clearing = false;
+  r.car.stored = {{0x03, 0x01}};
+  out = clear_codes(r.obd, r.env(), vin, "9", [&](uint32_t) { r.bus.ecus[0].mute = false; });
+  CHECK(out.size() == 3 && has(out[1].json, "\"cleared\""));
+
+  // A reading asked for during a drive is a check of its own, without the resting voltage.
+  Rig q;
+  q.obd.connect();
+  Drive d(q.obd, q.env(), 12.6f);
+  q.drive(d, 5, 0);
+  q.car.stored = {{0x03, 0x01}};
+  const auto s = d.snapshot();
+  CHECK(s.size() == 1 && has(s[0].json, "P0301") && has(s[0].json, "\"battery_rest_v\":null") && s[0].id != d.summary()[0].id);
+  CHECK(has(d.summary()[0].json, "\"battery_rest_v\":12.6"));
+
+  auto c = parse_commands("{\"time\":\"x\",\"results\":[{\"id\":\"a\"}],\"commands\":[{\"id\":\"12\",\"do\":\"read\"},{\"id\":\"13\",\"do\":\"clear\"}]}");
+  CHECK(c.size() == 2 && c[0].id == "12" && c[0].what == "read" && c[1].id == "13" && c[1].what == "clear");
+  CHECK(parse_commands("{\"commands\":[]}").empty() && parse_commands("{}").empty() && parse_commands("{\"commands\":[{\"id\":\"1").empty());
 }
 
 static void codes() {
@@ -190,7 +251,7 @@ static void toyota() {
   r.drive(d, 90, 60);
   auto s = d.summary();
   CHECK(has(s[0].json, "\"odometer_km\":153599,"));
-  CHECK(has(s[0].json, "\"extra\":{\"tank_l\":53.5,\"tires_bar\":[2.48,2.45,2.41,2.52],\"misfires\":[0,0,0,0]}"));
+  CHECK(has(s[0].json, "\"extra\":{\"tank_l\":53.5,\"tires_bar\":[2.48,2.45,2.41,2.52],\"misfires\":[0,0,0,0],\"outside_c\":8.6,\"cabin_c\":22.5,\"ac_kpa\":529}"));
   CHECK(has(s[1].json, "\"gearbox_max_c\":78,\"oil_max_c\":87"));
   // A sensor goes quiet: its last value stays, and is not mistaken for a flat tire.
   r.bus.ecus[3].answers[{0x21, 0x30}] = {0x61, 0x30, 0xAD, 0, 0xFF, 0x80, 0};
@@ -204,7 +265,7 @@ static void toyota() {
   CHECK(has(s[0].json, "\"tires_bar\":[2.48,2.45,2.41,1.71],\"misfires\":[0,7,0,0]"));
   r.car.stored = {{0x03, 0x02}};
   r.drive(d, 130, 60);
-  CHECK(r.events.size() == 1 && has(r.events[0].json, "\"fuel_level\",\"gearbox_c\",\"oil_c\"]") && has(r.events[0].json, ",77.5,87]"));
+  CHECK(r.events.size() == 1 && has(r.events[0].json, "\"fuel_level\",\"gearbox_c\",\"oil_c\",\"gear\"]") && has(r.events[0].json, ",77.5,87,5]"));
 
   // The dash is slower to start than the engine computer.
   Rig late;
@@ -251,7 +312,7 @@ static void family() {
   Rig sonata;
   sonata.car.make_sonata();
   std::string s = summary(sonata);
-  CHECK(has(s, "\"extra\":{\"tank_l\":11,\"tires_bar\":[1.46,1.65,1.63,1.65]}"));  // 21.2, 24, 23.6 and 24 psi
+  CHECK(has(s, "\"extra\":{\"tank_l\":11,\"tires_bar\":[1.46,1.65,1.63,1.65],\"tires_c\":[6,7,5,5]}"));  // 21.2, 24, 23.6 and 24 psi
   CHECK(has(s, "\"gearbox_max_c\":70,\"oil_max_c\":91"));
   CHECK(has(s, "\"odometer_km\":null") && has(s, "\"since_clear_km\":42"));  // so GarageBoy asks for a starting point
 
@@ -280,6 +341,42 @@ static void family() {
   dash[{0x22, 0x0E, 0x26}] = {0x62, 0x0E, 0x25, 0x7C};
   CHECK(late.obd.ask({0x22, 0x0E, 0x26}, Unit{0x763, -1, 0x743}).empty());
   CHECK(late.obd.ask({0x22, 0x0E}, Unit{0x763, -1, 0x743}).empty());
+}
+
+static void newer_standard() {
+  Rig r;
+  r.car.modern = true;
+  r.car.misfires = 40;
+  r.car.permanent = {{0x04, 0x20}};
+  r.car.refresh();
+  r.obd.connect();
+  CHECK(r.obd.misfire_cylinders() == 6);
+  Drive d(r.obd, r.env(), NAN);
+  r.drive(d, 90, 60);
+  auto s = d.summary();
+  CHECK(has(s[0].json, "\"extra\":{\"misfires\":[0,0,40,0,0,0],\"misfires_ten\":[0,0,20,0,0,0],\"outside_c\":30,\"light_km\":0,\"permanent\":[\"P0420\"]}"));
+  CHECK(has(s[1].json, "\"oil_max_c\":95,\"catalyst_max_c\":640"));
+  r.car.stored = {{0x03, 0x03}};
+  r.car.permanent.clear();
+  r.drive(d, 130, 60);
+  s = d.summary();
+  CHECK(has(s[0].json, "\"light_km\":120,\"permanent\":[]"));
+  CHECK(r.events.size() == 1 && has(r.events[0].json, "\"fuel_level\",\"oil_c\",\"catalyst_c\"]") && has(r.events[0].json, ",95,640]"));
+  // Another unit of measure is not a count.
+  Rig o;
+  o.car.modern = true;
+  o.obd.connect();
+  o.bus.on_request = nullptr;
+  o.bus.ecus[0].answers[{6, 0xA2}] = {0x46, 0xA2, 0x0C, 0x01, 0, 9, 0, 0, 0xFF, 0xFF};
+  int now = -1, ten = -1;
+  CHECK(!o.obd.misfires(1, now, ten) && o.obd.misfires(2, now, ten) && now == 0);
+  // An older car says nothing about any of it.
+  Rig old;
+  old.obd.connect();
+  CHECK(old.obd.misfire_cylinders() == 0);
+  Drive e(old.obd, old.env(), NAN);
+  old.drive(e, 70, 60);
+  CHECK(!has(e.summary()[0].json, "extra") && !has(e.summary()[1].json, "catalyst"));
 }
 
 static void no_clock_no_vin() {
@@ -347,7 +444,7 @@ static void store() {
   Store s(dir);  // after a restart
   CHECK(s.count() == 3);
   std::string body = s.batch("1.0", sent, 2);
-  CHECK(body == "{\"v\":1,\"fw\":\"1.0\",\"records\":[" + rec("record-aaaa").json + "," + rec("record-bbbb").json + "]}");
+  CHECK(body == "{\"v\":1,\"fw\":\"1.0\",\"vin\":\"\",\"records\":[" + rec("record-aaaa").json + "," + rec("record-bbbb").json + "]}");
   CHECK(s.settle(sent, "") == 0 && s.count() == 3);
   CHECK(s.settle(sent, "{\"error\":\"record-aaaa\"}") == 0);  // not a list of results
   CHECK(s.settle(sent, "{\"time\":\"x\",\"results\": [ { \"id\": \"record-bbbb\", \"status\":\"ok\"}]}") == 1);
@@ -419,7 +516,23 @@ int main(int argc, char** argv) {
   if (cmd == "drive" && argc == 5) return demo(argv[2], atoll(argv[3]), argv[4][0]);
   if (cmd == "batch") {
     std::vector<std::string> x;
-    printf("%s", Store(argv[2]).batch("host", x).c_str());
+    const std::string vin = argc > 3 ? argv[3] : "", body = Store(argv[2]).batch("host", x, 20, 0, 48 * 1024, vin);
+    printf("%s", body.empty() ? ("{\"v\":1,\"fw\":\"host\",\"vin\":\"" + vin + "\",\"records\":[]}").c_str() : body.c_str());
+    return 0;
+  }
+  if (cmd == "clear") {  // the parked car, and GarageBoy's answer on stdin
+    std::string answer;
+    for (int c; (c = getchar()) != EOF;) answer += static_cast<char>(c);
+    srandom(4);
+    Rig r;
+    r.clock = time(nullptr);
+    r.car.stored = {{0x03, 0x01}};
+    r.obd.connect();
+    Env env = r.env();
+    env.new_id = [] { char x[40]; snprintf(x, sizeof x, "%08lx%08lx%08lx", random(), random(), random()); return std::string(x); };
+    Store s(argv[2]);
+    for (const auto& c : parse_commands(answer))
+      if (c.what == "clear") for (const auto& x : clear_codes(r.obd, env, r.car.vin, c.id, [](uint32_t) {})) s.put(x);
     return 0;
   }
   if (cmd == "settle") {  // answer on stdin
@@ -435,11 +548,13 @@ int main(int argc, char** argv) {
   decoding();
   transport();
   read_only();
+  clearing();
   codes();
   a_drive();
   faults();
   toyota();
   family();
+  newer_standard();
   no_clock_no_vin();
   engine_rules();
   store();

@@ -8,7 +8,7 @@
 
 namespace gb {
 
-enum class Extra : uint8_t { kOdometer, kTank, kGearboxTemp, kOilTemp, kTires, kMisfires, kOilReset, kCount };
+enum class Extra : uint8_t { kOdometer, kTank, kGearboxTemp, kOilTemp, kTires, kMisfires, kOilReset, kTireTemps, kGear, kOutside, kCabin, kAcPressure, kCount };
 const char* extra_name(Extra e);
 
 struct Extras {
@@ -19,6 +19,11 @@ struct Extras {
   float since_oil_reset_km = NAN;
   std::vector<float> tires_bar;  // in the order the car lists them, which need not be wheel order; NAN = silent
   std::vector<int> misfires;     // per cylinder
+  std::vector<float> tires_c;    // same order as the pressures
+  float gear = NAN;              // 0 in park and neutral on some cars
+  float outside_c = NAN;
+  float cabin_c = NAN;
+  float ac_kpa = NAN;            // refrigerant
 };
 
 // Turns an answer, without the service and identifier in front, into a value. False if it makes no sense.
