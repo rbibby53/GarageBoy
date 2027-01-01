@@ -35,7 +35,8 @@ services:
       # NTFY_URL: https://ntfy.example.com
       # NTFY_TOKEN: tk_paste-from-ntfy   # only if the server needs one
       # NOTIFY_HOUR: 8                   # earliest hour of the day to send
-      # READ A RECEIPT on the LOG SERVICE form, read by Claude (see the README). Keep the key in .env.
+      # READ A RECEIPT on the LOG SERVICE form and WHAT DO THESE CODES MEAN? in the GLOVEBOX, both answered by
+      # Claude (see the README for what each sends). Keep the key in .env.
       # ANTHROPIC_API_KEY: sk-ant-...
       # BACKUP_KEEP: 14   # daily database snapshots kept in /data/backups (0 = off)
     volumes:

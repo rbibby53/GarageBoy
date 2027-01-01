@@ -115,7 +115,9 @@ window.GBObd = (c) => {
           ? 'What to do: the car has confirmed this fault. Have it looked at soon. If the check engine light is flashing, stop driving.'
           : 'What to do: nothing yet. The car saw this once and is watching. It becomes ACTIVE if it happens again, or drops off by itself.' }),
         h('div', { class: 'card-meta', text: `SINCE ${when(x.first_at)}` }),
-        x.freeze ? h('details', {}, h('summary', { text: 'WHEN IT HAPPENED' }), h('p', { text: freezeText(x.freeze, v) })) : null));
+        x.freeze ? h('details', {}, h('summary', { text: 'WHEN IT HAPPENED' }), h('p', { text: freezeText(x.freeze, v) })) : null,
+        S.state.features.codes ? h('div', { class: 'card-actions' }, h('button', { type: 'button', class: 'btn', text: 'WHAT DOES IT MEAN?', 'aria-label': `What does ${x.code} mean?`,
+          onclick: () => { document.getElementById('sec-codes')?.scrollIntoView({ block: 'start' }); document.querySelector('#code-form button[type=submit]')?.focus({ preventScroll: true }); } })) : null));
     }
     const { tires, tank, misfires, since_oil_reset: oil, climate, permanent, light_on: light } = o.extra || {};
     if (permanent?.codes.length) {
@@ -244,10 +246,62 @@ window.GBObd = (c) => {
     );
   }
 
+  // ---- WHAT DO THESE CODES MEAN -------------------------------------------------
+  // Only when the server has it set up (features.codes). Codes from the dongle are filled in; any others can be
+  // typed from a code reader. The answer is kept here while the page is open, so it survives a redraw.
+  const explained = new Map(); // vehicle id -> { codes, symptoms, answer }
+  const URGENCY = { stop: ['overdue', 'STOP DRIVING'], soon: ['soon', 'LOOK AT IT SOON'], watch: ['ok', 'KEEP AN EYE ON IT'] };
+
+  function answerView(a) {
+    const [cls, label] = URGENCY[a.urgency] || URGENCY.soon;
+    return h('ul', { class: 'cards' },
+      h('li', { class: 'card q-' + cls },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: 'WHAT IS GOING ON' }), h('span', { class: 'badge ' + cls, text: label })),
+        h('p', { class: 'notes', text: a.summary }),
+        a.urgency_why ? h('p', { class: 'notes', text: a.urgency_why }) : null,
+        a.first_checks.length ? h('div', {}, h('div', { class: 'card-meta', text: 'CHECK THESE FIRST' }), h('ul', { class: 'code-list' }, a.first_checks.map((t) => h('li', { text: t })))) : null),
+      a.codes.map((x) => h('li', { class: 'card' },
+        h('div', { class: 'card-top' }, h('span', { class: 'card-title', text: x.code }), x.known ? null : h('span', { class: 'badge unknown', text: 'MAKER-SPECIFIC' })),
+        h('p', { class: 'notes', text: x.meaning }),
+        x.causes.length ? h('div', {}, h('div', { class: 'card-meta', text: 'LIKELY CAUSES, MOST LIKELY FIRST' }),
+          h('ol', { class: 'code-list' }, x.causes.map((k) => h('li', {},
+            h('strong', { text: k.cause }), ' ', h('span', { class: 'badge ' + (k.who === 'diy' ? 'ok' : 'soon'), text: k.who === 'diy' ? 'DIY' : 'SHOP' }),
+            k.fix ? h('div', { text: k.fix }) : null)))) : null)),
+    );
+  }
+
+  const codeSection = (v) => {
+    if (!S.state.features.codes || v.type === 'boat') return null;
+    const found = (v.obd?.codes || []).map((x) => x.code);
+    const last = explained.get(v.id);
+    const form = h('form', { class: 'form', id: 'code-form' },
+      field('CODES', inp('codes', last?.codes ?? found.join(' '), { required: true, maxlength: 80, placeholder: 'P0420', autocapitalize: 'characters', spellcheck: 'false' }),
+        found.length ? "The dongle's codes are filled in. Add any others from a code reader, with a space between." : 'From any code reader, or the printout a parts store gives you. Up to 8, with a space between.'),
+      field('WHAT IS IT DOING? (OPTIONAL)', h('textarea', { name: 'symptoms', rows: '2', maxlength: '500', placeholder: 'ROUGH IDLE WHEN COLD' }, last?.symptoms || '')),
+      h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: last ? 'EXPLAIN AGAIN' : 'EXPLAIN' })));
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const d = formData(form);
+      toast('LOOKING THESE UP...');
+      S.at = 'code-answer';
+      const answer = await act(async () => {
+        const a = await api('POST', `/api/vehicles/${v.id}/codes/explain`, { codes: d.codes, symptoms: d.symptoms });
+        explained.set(v.id, { codes: a.codes.map((x) => x.code).join(' '), symptoms: d.symptoms, answer: a });
+        return a;
+      });
+      if (answer) snd.ok(); else S.at = null;
+    });
+    return h('div', { id: 'sec-codes' }, h('h3', { text: 'WHAT DO THESE CODES MEAN?' }),
+      h('p', { class: 'hint', text: 'Trouble codes in plain words, with likely causes for this vehicle. Written by Claude, an AI service run by Anthropic: the codes, what you type here, the year, make, model and meter reading, the dongle\'s readings for a code and what your last few service records were for are sent. Not the name, VIN or plate.' }),
+      form,
+      h('div', { id: 'code-answer', 'aria-live': 'polite' }, last ? answerView(last.answer) : null,
+        last ? h('p', { class: 'hint', text: 'A code says what the car noticed, not which part failed, and this explanation can be wrong. Use it to know what to ask and where to look first, not as a diagnosis.' }) : null));
+  };
+
   /** How many things in the glovebox section want attention. */
   const alerts = (v) => (v.obd ? v.obd.codes.filter((x) => x.state === 'stored').length + (v.obd.battery?.low ? 1 : 0) + (v.obd.extra?.tires?.low ? 1 : 0) + (v.obd.held ? 1 : 0) + (v.obd.needs_start ? 1 : 0) : 0);
   /** The dongle keeps the meter up to date, so an old reading just means the car has been parked. */
   const keepsMeter = (v) => !!v.obd?.last_sync && !v.obd.needs_start && !v.obd.held && !!v.obd.meter_source && Date.now() - Date.parse(v.obd.last_sync) < 30 * 864e5;
 
-  return { views, section, options, alerts, keepsMeter };
+  return { views, section, codeSection, options, alerts, keepsMeter };
 };

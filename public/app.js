@@ -1630,7 +1630,7 @@
   };
 
   const O = window.GBObd({ h, api, act, go, S, vehicle, unitOf, mi, plural, head, field, inp, formData, dangerBtn, snd, toast, can, load, secret, render: () => render() });
-  const X = window.GBExtras({ obdSection: O.section, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G, meterOk, pager: (...a) => pager(...a) });
+  const X = window.GBExtras({ obdSection: O.section, codeSection: O.codeSection, h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, field, inp, formData, dangerBtn, bar, snd, toast, remark, G, meterOk, pager: (...a) => pager(...a) });
   const M = window.GBMore({ h, api, act, go, S, vehicle, unitOf, mi, money, fdate, plural, head, dangerBtn, bar, snd, toast, outbox, flush, secret, render: () => render() });
   const F = window.GBFun({ h, api, act, go, S, vehicle, unitOf, mi, head, snd, toast, remark, G, LS, addDays, levelTitle, sceneOpts: () => sceneOpts() });
   Object.assign(views, X.views, O.views, M.views, F.views);

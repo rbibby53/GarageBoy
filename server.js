@@ -15,7 +15,9 @@ const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
 const { createObd, MIGRATE_V7, MIGRATE_V11, MIGRATE_V12, MIGRATE_V13 } = require('./lib/obd');
 const { createMore, partsFor } = require('./lib/more');
+const { createClaude } = require('./lib/claude');
 const { createReceipt } = require('./lib/receipt');
+const { createCodes } = require('./lib/codes');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
@@ -447,7 +449,7 @@ function createApp(dbPath, config = {}) {
   function editWords(method, pathname) {
     const verb = { POST: 'added', PUT: 'changed', PATCH: 'changed', DELETE: 'deleted' }[method] || method;
     const parts = pathname.split('/').filter((p) => p && p !== 'api' && p !== 'vehicles' && !/^\d+$/.test(p));
-    const NOUN = { odometer: 'a reading', readings: 'a reading', logs: 'a service record', fuel: 'a fill-up', items: 'a schedule item', specs: 'a spec', dates: 'a renewal date', attachments: 'an attachment', obd: 'a dongle request', recalls: 'a recall' };
+    const NOUN = { odometer: 'a reading', readings: 'a reading', logs: 'a service record', fuel: 'a fill-up', items: 'a schedule item', specs: 'a spec', dates: 'a renewal date', attachments: 'an attachment', obd: 'a dongle request', codes: 'a trouble code question', recalls: 'a recall' };
     return `${verb} ${NOUN[parts[0]] || parts.join(' ') || 'the vehicle'}`;
   }
   function vehicleOfRow(user, table, id, what, need) {
@@ -479,7 +481,10 @@ function createApp(dbPath, config = {}) {
     filesDir: config.filesDir || (dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'garageboy-files-')) : path.join(path.dirname(dbPath), 'files')),
   });
 
-  const receipt = createReceipt({ q, config, vehicleFor }); // optional: fills the LOG SERVICE form from a receipt
+  // Optional, both off without ANTHROPIC_API_KEY: a receipt fills the LOG SERVICE form; trouble codes are explained.
+  const claude = createClaude(config.claude || null);
+  const receipt = createReceipt({ q, claude, vehicleFor });
+  const codes = createCodes({ q, claude, vehicleFor });
 
   const more = createMore({
     q, tx, config, vehicleFor, can,
@@ -582,7 +587,7 @@ function createApp(dbPath, config = {}) {
       trophies: extras.achievements(user, vehicles),
       shop: { points: xp - spentOn(decor.owned), items: DECOR.map(([id, name, price]) => ({ id, name, price, owned: decor.owned.includes(id), on: decor.on.includes(id) })) },
       obd: obd.userObd(user),
-      features: { receipt: receipt.enabled, reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
+      features: { receipt: receipt.enabled, codes: codes.enabled, reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
   }
@@ -1099,6 +1104,7 @@ function createApp(dbPath, config = {}) {
     ...obd.routes,
     ...directory.routes,
     ...receipt.routes,
+    ...codes.routes,
   ];
 
   // ---- http plumbing --------------------------------------------------------
@@ -1391,7 +1397,8 @@ function configFromEnv(env = process.env) {
     return n;
   };
   if (env.ANTHROPIC_API_KEY) {
-    // Optional: READ A RECEIPT on the LOG SERVICE form, read by Claude (lib/receipt.js says what is sent).
+    // Optional: READ A RECEIPT on the LOG SERVICE form and the trouble code explainer in the GLOVEBOX, both
+    // answered by Claude (lib/receipt.js and lib/codes.js say what each sends).
     try { require.resolve('@anthropic-ai/sdk'); } catch { throw new Error('ANTHROPIC_API_KEY is set, but the @anthropic-ai/sdk package is not installed. Run "npm install", or unset the key.'); }
     if (env.ANTHROPIC_BASE_URL && !/^https?:\/\//i.test(env.ANTHROPIC_BASE_URL)) throw new Error('ANTHROPIC_BASE_URL must start with http:// or https://');
     config.claude = { apiKey: env.ANTHROPIC_API_KEY, baseUrl: (env.ANTHROPIC_BASE_URL || '').replace(/\/+$/, '') || undefined, model: env.CLAUDE_MODEL || undefined };
