@@ -15,6 +15,7 @@ const { createExtras, MIGRATE_V3 } = require('./lib/extras');
 const { createDirectory, MIGRATE_V5 } = require('./lib/directory');
 const { createObd, MIGRATE_V7, MIGRATE_V11, MIGRATE_V12, MIGRATE_V13 } = require('./lib/obd');
 const { createMore, partsFor } = require('./lib/more');
+const { createReceipt } = require('./lib/receipt');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 5 * 1024 * 1024;
@@ -478,6 +479,8 @@ function createApp(dbPath, config = {}) {
     filesDir: config.filesDir || (dbPath === ':memory:' ? fs.mkdtempSync(path.join(os.tmpdir(), 'garageboy-files-')) : path.join(path.dirname(dbPath), 'files')),
   });
 
+  const receipt = createReceipt({ q, config, vehicleFor }); // optional: fills the LOG SERVICE form from a receipt
+
   const more = createMore({
     q, tx, config, vehicleFor, can,
     vehiclesFor: (user) => vehiclesFor(user),
@@ -579,7 +582,7 @@ function createApp(dbPath, config = {}) {
       trophies: extras.achievements(user, vehicles),
       shop: { points: xp - spentOn(decor.owned), items: DECOR.map(([id, name, price]) => ({ id, name, price, owned: decor.owned.includes(id), on: decor.on.includes(id) })) },
       obd: obd.userObd(user),
-      features: { reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
+      features: { receipt: receipt.enabled, reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
   }
@@ -1095,6 +1098,7 @@ function createApp(dbPath, config = {}) {
     ...more.routes,
     ...obd.routes,
     ...directory.routes,
+    ...receipt.routes,
   ];
 
   // ---- http plumbing --------------------------------------------------------
@@ -1386,6 +1390,14 @@ function configFromEnv(env = process.env) {
     if (!Number.isInteger(n) || n < min) throw new Error(`${name} must be a whole number, ${min} or more`);
     return n;
   };
+  if (env.ANTHROPIC_API_KEY) {
+    // Optional: READ A RECEIPT on the LOG SERVICE form, read by Claude (lib/receipt.js says what is sent).
+    try { require.resolve('@anthropic-ai/sdk'); } catch { throw new Error('ANTHROPIC_API_KEY is set, but the @anthropic-ai/sdk package is not installed. Run "npm install", or unset the key.'); }
+    if (env.ANTHROPIC_BASE_URL && !/^https?:\/\//i.test(env.ANTHROPIC_BASE_URL)) throw new Error('ANTHROPIC_BASE_URL must start with http:// or https://');
+    config.claude = { apiKey: env.ANTHROPIC_API_KEY, baseUrl: (env.ANTHROPIC_BASE_URL || '').replace(/\/+$/, '') || undefined, model: env.CLAUDE_MODEL || undefined };
+    if (env.CLAUDE_TIMEOUT != null && env.CLAUDE_TIMEOUT !== '') config.claude.timeout = whole(env.CLAUDE_TIMEOUT, 'CLAUDE_TIMEOUT', 5);
+    if (env.CLAUDE_DAILY_LIMIT != null && env.CLAUDE_DAILY_LIMIT !== '') config.claude.dailyLimit = whole(env.CLAUDE_DAILY_LIMIT, 'CLAUDE_DAILY_LIMIT', 0);
+  }
   if (env.BACKUP_KEEP != null && env.BACKUP_KEEP !== '') config.backupKeep = whole(env.BACKUP_KEEP, 'BACKUP_KEEP', 0);
   if (env.SESSION_DAYS != null && env.SESSION_DAYS !== '') config.sessionDays = whole(env.SESSION_DAYS, 'SESSION_DAYS', 1);
   return config;

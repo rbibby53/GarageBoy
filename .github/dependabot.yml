@@ -4,6 +4,9 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+  - package-ecosystem: npm # the Anthropic SDK (optional; READ A RECEIPT)
+    directory: /
+    schedule: { interval: weekly }
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }
