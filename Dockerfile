@@ -6,7 +6,11 @@ ENV NODE_ENV=production \
     DATA_DIR=/data
 
 WORKDIR /app
-COPY package.json server.js ./
+# The one dependency, and an optional one: the Anthropic SDK behind READ A RECEIPT (lib/receipt.js). It is only
+# loaded when ANTHROPIC_API_KEY is set. Installed from the lockfile, with npm's cache left out of the image.
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY server.js ./
 COPY lib ./lib
 COPY public ./public
 

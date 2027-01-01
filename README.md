@@ -16,7 +16,7 @@ Open <http://localhost:7284>. Data lives in the `garageboy-data` volume: one SQL
 
 BACKUP (JSON) under OPTIONS covers records, fuel, specs and dates but not attached files. To keep those, back up the volume.
 
-Without Docker (Node 22.13 or newer, no dependencies to install):
+Without Docker (Node 22.13 or newer, no dependencies to install unless you turn on [READ A RECEIPT](#read-a-receipt), which needs `npm install`):
 
 ```sh
 npm start
@@ -201,6 +201,24 @@ link and the message shows a card: the title over Gus and a car in the garage.
 
 The images are drawn from the app's own sprites by `node dev/make-icons.js` (needs Playwright, which the app itself
 does not) and committed to `public/`.
+
+### Read a receipt
+
+Optional, and off unless `ANTHROPIC_API_KEY` is set. LOG SERVICE then has **READ A RECEIPT**: pick a photo or PDF
+of the shop's receipt and the form fills in with the date, the meter reading if one is printed, which of your
+schedule items were done, other work, the total, the shop and a line of notes (oil grade, part numbers). You
+check it and press SAVE RECORD; nothing is saved before that. The receipt is also added to RECEIPTS / PHOTOS, so
+it is kept with the record.
+
+- The receipt is read by Claude, an AI service run by Anthropic. **What is sent:** the receipt (a photo is scaled
+  down in your browser first, which also removes its location data), the names of that vehicle's schedule items,
+  whether it counts miles, km or hours, and today's date. Not the vehicle's name, VIN or owner.
+- Whatever comes back is checked like typed input. A date in the future, a meter reading that is not a number or a
+  schedule item that is not this vehicle's is left blank, never guessed.
+- If the receipt cannot be read, or Claude cannot be reached or its budget is spent, you get one sentence and fill
+  the form in by hand as before. A receipt costs well under a cent on the default model.
+- This is the app's only dependency (the Anthropic SDK) and it is loaded only when the key is set. The Docker
+  image includes it. Without Docker, run `npm install` once before setting the key.
 
 ### Pick your mechanic
 
@@ -451,6 +469,11 @@ The owner opens GARAGE > SHARE and picks a person from the directory list (with 
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
 | `NTFY_TOPIC_PREFIX`  |         | If set, a person's topic has to start with this                |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
+| `ANTHROPIC_API_KEY`  |         | Turns on [READ A RECEIPT](#read-a-receipt), read by Claude. Unset = off, nothing is sent |
+| `ANTHROPIC_BASE_URL` |         | A gateway that holds the real key and a budget; the key above is then that gateway's token for this app |
+| `CLAUDE_MODEL`       | `claude-haiku-5-5` | Model that reads receipts                          |
+| `CLAUDE_TIMEOUT`     | `60`    | Seconds to wait for an answer                                  |
+| `CLAUDE_DAILY_LIMIT` | `100`   | Receipts per day for the whole server. `0` = no limit          |
 
 ## Before you put real data in it
 

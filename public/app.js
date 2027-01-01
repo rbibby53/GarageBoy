@@ -238,6 +238,24 @@
     return ok;
   }
 
+  // A receipt photo as sent to be read: scaled down and re-encoded as JPEG in the browser, which keeps a phone
+  // photo small, drops its location and device data, and turns an iPhone HEIC into something the reader takes.
+  // A PDF goes as it is.
+  async function receiptFile(file) {
+    if (file.type === 'application/pdf') return file;
+    const MAX = 1568;
+    const bmp = await createImageBitmap(file).catch(() => null);
+    if (!bmp) throw new Error('THAT FILE IS NOT A PHOTO OR A PDF');
+    const k = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * k);
+    c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((done) => c.toBlob(done, 'image/jpeg', 0.85));
+    if (!blob) throw new Error('THAT PHOTO COULD NOT BE PREPARED');
+    return blob;
+  }
+
   // What a form on screen holds, to tell whether anything was typed into it since it was drawn.
   const formState = () => {
     const f = $('#view form');
@@ -1104,6 +1122,8 @@
           field('SHOP', inp('shop', log?.shop, { maxlength: 60, placeholder: 'DIY, DEALER...' })),
         ),
         field('NOTES', h('textarea', { name: 'notes', rows: '3', maxlength: '2000' }, log?.notes || '')),
+        log || !S.state.features.receipt ? null : field('READ A RECEIPT', h('input', { type: 'file', name: 'receipt', accept: 'image/*,application/pdf' }),
+          'Optional. A photo or PDF of the shop receipt fills in this form for you to check. It is sent to Claude, an AI service run by Anthropic, to be read.'),
         log ? null : field('RECEIPTS / PHOTOS', h('input', { type: 'file', name: 'files', multiple: true, accept: 'image/*,application/pdf' }), 'Optional. Photos or PDFs, up to 10 MB each.'),
         h('div', { class: 'form-actions' }, h('button', { type: 'submit', class: 'btn primary', text: log ? 'SAVE CHANGES' : 'SAVE RECORD' })),
       );
@@ -1112,12 +1132,53 @@
         const on = new Set([...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value)));
         form.querySelector('#log-parts').textContent = M.partsLine(v.schedule.filter((s) => on.has(s.id)));
       });
+      // READ A RECEIPT (only when the server has it set up): the answer fills the fields for the person to check.
+      // Nothing is saved here, and the receipt is added to RECEIPTS / PHOTOS so it is kept with the record.
+      form.querySelector('input[name=receipt]')?.addEventListener('change', async (e) => {
+        const input = e.target, file = input.files[0];
+        if (!file) return;
+        input.disabled = true;
+        toast('READING THE RECEIPT...');
+        try {
+          const send = await receiptFile(file);
+          const res = await fetch(`/api/vehicles/${v.id}/receipt`, { method: 'POST', headers: { 'Content-Type': send.type, 'X-Filename': encodeURIComponent(file.name), ...adminHeader() }, body: send }).catch(() => null);
+          if (!res) throw new Error('NO SIGNAL. FILL THE FORM IN BY HAND.');
+          const r = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(r.error || 'THE RECEIPT COULD NOT BE READ');
+          const set = (name, val) => { if (val !== '' && val != null) form.querySelector(`[name=${name}]`).value = val; };
+          set('date', r.date);
+          set('odometer', r.odometer);
+          set('title', r.title);
+          set('cost', r.cost);
+          set('shop', r.shop);
+          set('notes', r.notes);
+          if (r.item_ids.length) {
+            form.querySelectorAll('input[name=item]').forEach((c) => { c.checked = r.item_ids.includes(Number(c.value)); });
+            form.querySelector('input[name=item]').dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          try { // keep the receipt with the record
+            const keep = new DataTransfer(), files = form.querySelector('input[name=files]');
+            for (const f of files.files) keep.items.add(f);
+            keep.items.add(file);
+            files.files = keep.files;
+          } catch { /* a browser without DataTransfer(): attach it by hand */ }
+          snd.ok();
+          toast(r.problem ? `CHECK IT: ${r.problem}`.toUpperCase() : r.odometer == null ? `RECEIPT READ. IT SHOWS NO ${u.METER}: CHECK THAT, THEN SAVE.` : 'RECEIPT READ. CHECK IT, THEN SAVE.');
+        } catch (err) {
+          snd.bad();
+          toast(String(err.message).toUpperCase());
+        } finally {
+          input.disabled = false;
+          input.value = '';
+        }
+      });
       const submit = async (sure) => {
         const d = formData(form);
         if (!sure && !meterOk(d.odometer, d.date, () => submit(true), { field: form.querySelector('[name=odometer]'), skip: log ? (r) => r.log_id === log.id : null })) return;
         d.item_ids = [...form.querySelectorAll('input[name=item]:checked')].map((c) => Number(c.value));
         delete d.item;
         delete d.files;
+        delete d.receipt;
         const files = log ? [] : [...form.querySelector('input[name=files]').files];
         const before = S.state.xp, lvBefore = S.state.level;
         S.view = log ? 'history' : 'home';

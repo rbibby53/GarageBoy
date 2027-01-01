@@ -12,7 +12,7 @@ services:
       # Only this machine can reach the port, so everything comes in through your HTTPS proxy.
       # If the proxy runs on another machine, use "7284:7284" and firewall the port to that machine.
       - "127.0.0.1:7284:7284"
-    # Secrets (OIDC_CLIENT_SECRET, AUTHENTIK_TOKEN, NTFY_TOKEN) are better kept out of this file: put them in a
+    # Secrets (OIDC_CLIENT_SECRET, AUTHENTIK_TOKEN, NTFY_TOKEN, ANTHROPIC_API_KEY) are better kept out of this file: put them in a
     # file called .env next to it (git ignores that name), one NAME=value per line, and uncomment:
     # env_file: .env
     environment:
@@ -35,6 +35,8 @@ services:
       # NTFY_URL: https://ntfy.example.com
       # NTFY_TOKEN: tk_paste-from-ntfy   # only if the server needs one
       # NOTIFY_HOUR: 8                   # earliest hour of the day to send
+      # READ A RECEIPT on the LOG SERVICE form, read by Claude (see the README). Keep the key in .env.
+      # ANTHROPIC_API_KEY: sk-ant-...
       # BACKUP_KEEP: 14   # daily database snapshots kept in /data/backups (0 = off)
     volumes:
       - garageboy-data:/data  # database, attached files and daily snapshots
