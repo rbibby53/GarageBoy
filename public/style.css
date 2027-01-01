@@ -401,3 +401,8 @@ details p { margin: 6px 0 0; font-size: 0.9rem; overflow-wrap: anywhere; }
 canvas.wash, canvas.share-card { width: 100%; height: auto; border: 2px solid var(--ink); margin: 8px 0; }
 canvas.wash { touch-action: none; cursor: grab; }
 .brand { cursor: default; user-select: none; }
+
+/* WHAT DO THESE CODES MEAN: lists inside the answer cards */
+.code-list { margin: 4px 0 0; padding-left: 2.2em; font-size: 0.9rem; }
+.code-list li { margin: 6px 0; overflow-wrap: anywhere; }
+.code-list .badge { vertical-align: middle; }

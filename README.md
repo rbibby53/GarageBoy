@@ -16,7 +16,7 @@ Open <http://localhost:7284>. Data lives in the `garageboy-data` volume: one SQL
 
 BACKUP (JSON) under OPTIONS covers records, fuel, specs and dates but not attached files. To keep those, back up the volume.
 
-Without Docker (Node 22.13 or newer, no dependencies to install unless you turn on [READ A RECEIPT](#read-a-receipt), which needs `npm install`):
+Without Docker (Node 22.13 or newer, no dependencies to install unless you turn on [READ A RECEIPT](#read-a-receipt) or [WHAT DO THESE CODES MEAN?](#what-do-these-codes-mean), which need `npm install`):
 
 ```sh
 npm start
@@ -219,6 +219,36 @@ it is kept with the record.
   the form in by hand as before. A receipt costs well under a cent on the default model.
 - This is the app's only dependency (the Anthropic SDK) and it is loaded only when the key is set. The Docker
   image includes it. Without Docker, run `npm install` once before setting the key.
+
+### What do these codes mean?
+
+Optional, and on with the same `ANTHROPIC_API_KEY`. The GLOVEBOX then has **WHAT DO THESE CODES MEAN?**: trouble
+codes (P0420 and friends) explained in plain words for that vehicle. Codes the [OBD dongle](docs/obd-hardware.md)
+found are filled in, and each code card gets a WHAT DOES IT MEAN? button; without a dongle, type the codes from any
+code reader or from the printout a parts store gives you, up to 8 at a time, and say what the car is doing if you
+like. You get:
+
+- what is going on, taking the codes together, and how urgent it is: STOP DRIVING, LOOK AT IT SOON or KEEP AN EYE
+  ON IT, with the reason;
+- cheap things to check first (a loose gas cap, a fluid level, a hose);
+- for each code, what it means and its likely causes on this vehicle, most likely first, each with the usual fix
+  and whether it is a DIY or a SHOP job.
+
+Things to know:
+
+- The explanation is written by Claude, an AI service run by Anthropic, and **it can be wrong**. A code says what
+  the car noticed, not which part failed. Use it to know what to ask and where to look first, not as a diagnosis.
+  Codes that makers define themselves (P1xxx and many B, C and U codes) are marked MAKER-SPECIFIC and get no
+  guessed causes.
+- **What is sent:** the codes, what you typed about the symptoms, the vehicle's year, make, model, trim and kind,
+  its meter reading, for the dongle's codes whether each is active or pending and the engine readings from the
+  moment of the fault, and what your last 8 service records were for with how long ago. Not the vehicle's name,
+  VIN, plate or owner, and no shop, cost or notes.
+- Nothing is saved. The same question asked again within a day is answered from memory and costs nothing; a
+  question costs well under a cent on the default model.
+- Anyone who can open the vehicle's GLOVEBOX can ask. Boats have no such codes, so they have no such section.
+- If Claude cannot be reached or its budget is spent you get one sentence, and the built-in short meanings on the
+  dongle's code cards are still there.
 
 ### Pick your mechanic
 
@@ -469,11 +499,11 @@ The owner opens GARAGE > SHARE and picks a person from the directory list (with 
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
 | `NTFY_TOPIC_PREFIX`  |         | If set, a person's topic has to start with this                |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
-| `ANTHROPIC_API_KEY`  |         | Turns on [READ A RECEIPT](#read-a-receipt), read by Claude. Unset = off, nothing is sent |
+| `ANTHROPIC_API_KEY`  |         | Turns on [READ A RECEIPT](#read-a-receipt) and [WHAT DO THESE CODES MEAN?](#what-do-these-codes-mean), both answered by Claude. Unset = off, nothing is sent |
 | `ANTHROPIC_BASE_URL` |         | A gateway that holds the real key and a budget; the key above is then that gateway's token for this app |
-| `CLAUDE_MODEL`       | `claude-haiku-5-5` | Model that reads receipts                          |
+| `CLAUDE_MODEL`       | `claude-haiku-5-5` | Model that reads receipts and explains codes       |
 | `CLAUDE_TIMEOUT`     | `60`    | Seconds to wait for an answer                                  |
-| `CLAUDE_DAILY_LIMIT` | `100`   | Receipts per day for the whole server. `0` = no limit          |
+| `CLAUDE_DAILY_LIMIT` | `100`   | Receipts and code questions per day, together, for the whole server. `0` = no limit |
 
 ## Before you put real data in it
 
