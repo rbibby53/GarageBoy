@@ -250,6 +250,30 @@ Things to know:
 - If Claude cannot be reached or its budget is spent you get one sentence, and the built-in short meanings on the
   dongle's code cards are still there.
 
+### Read the manual
+
+Optional, and on with the same `ANTHROPIC_API_KEY`. SCHEDULE then has **READ THE MANUAL**: choose a photo or a PDF
+of the maintenance schedule in the owner's manual and you get a list, FROM THE MANUAL, of the services it found
+with their intervals. Each line says whether it is a NEW ITEM, whether it CHANGES one you already track (and what
+that one is set to now), or whether it is the SAME. Tick what you want and press SAVE TICKED; nothing changes before
+that. A changed item keeps its name and its history, only the intervals (and the note, if the manual gave one)
+change.
+
+Things to know:
+
+- The page is read by Claude, an AI service run by Anthropic, and **it can misread a table**. Check each line
+  against the manual before you save. It is told to copy only intervals that are printed, to use the normal
+  schedule when there is also a severe one (the severe interval goes in the note), and to leave out one-time
+  services.
+- **What is sent:** the page (a photo is scaled down and re-encoded in your browser first, which drops its
+  location and device data; a PDF goes as it is, up to 8 MB, so send the schedule pages and not the whole manual),
+  the names and intervals of this vehicle's schedule items, and whether it counts miles, km or hours. Not the
+  vehicle's name, VIN or owner.
+- Miles and km are converted to the vehicle's unit. An hours interval on a miles vehicle (or the other way round)
+  is not guessed at: that line keeps only its months, or is left out.
+- Anyone who may change the vehicle's schedule can use it. If Claude cannot be reached or its budget is spent you
+  get one sentence and add the items by hand as before. A page costs well under a cent on the default model.
+
 ### Pick your mechanic
 
 Three mechanics work the shop, and each person picks who keeps their books: **Gus** (dad jokes and a load-bearing hat),
@@ -499,7 +523,7 @@ The owner opens GARAGE > SHARE and picks a person from the directory list (with 
 | `NTFY_TOKEN`         |         | ntfy access token, if the server needs one                     |
 | `NTFY_TOPIC_PREFIX`  |         | If set, a person's topic has to start with this                |
 | `NOTIFY_HOUR`        | `8`     | Earliest hour of the day (0-23, in `TZ`) to send reminders     |
-| `ANTHROPIC_API_KEY`  |         | Turns on [READ A RECEIPT](#read-a-receipt) and [WHAT DO THESE CODES MEAN?](#what-do-these-codes-mean), both answered by Claude. Unset = off, nothing is sent |
+| `ANTHROPIC_API_KEY`  |         | Turns on [READ A RECEIPT](#read-a-receipt), [WHAT DO THESE CODES MEAN?](#what-do-these-codes-mean) and [READ THE MANUAL](#read-the-manual), all answered by Claude. Unset = off, nothing is sent |
 | `ANTHROPIC_BASE_URL` |         | A gateway that holds the real key and a budget; the key above is then that gateway's token for this app |
 | `CLAUDE_MODEL`       | `claude-haiku-5-5` | Model that reads receipts and explains codes       |
 | `CLAUDE_TIMEOUT`     | `60`    | Seconds to wait for an answer                                  |

@@ -41,7 +41,7 @@
   const PRESETS = [['MECHANIC', ['meter', 'log', 'schedule', 'glovebox']], ['VIEW ONLY', []], ['DRIVER', ['meter']], ['MANAGER', ['meter', 'log', 'schedule', 'glovebox', 'edit', 'share']]];
   const presetName = (perms) => (PRESETS.find(([, p]) => p.length === perms.length && p.every((k) => perms.includes(k))) || ['CUSTOM'])[0];
   // The permission a screen needs before anything on it can be changed.
-  const VIEW_NEEDS = { import: 'log', log: 'log', history: 'log', quests: 'log', odometer: 'meter', fuel: 'meter', schedule: 'schedule', 'schedule-form': 'schedule', glovebox: 'glovebox', 'date-form': 'glovebox', 'spec-form': 'glovebox', trips: 'meter' };
+  const VIEW_NEEDS = { import: 'log', log: 'log', history: 'log', quests: 'log', odometer: 'meter', fuel: 'meter', schedule: 'schedule', 'schedule-form': 'schedule', 'manual-review': 'schedule', glovebox: 'glovebox', 'date-form': 'glovebox', 'spec-form': 'glovebox', trips: 'meter' };
   const KM = { u: 'km', U: 'KM', meter: 'odometer', METER: 'ODOMETER', word: 'kilometers', per: 'KM', stale: 14, jump: 16000, mode: 'numeric' };
   const unitOf = (v) => ({ hr: HR, km: KM }[v?.unit] || MI);
   const daysApart = (a, b) => Math.round((new Date(b + 'T00:00:00Z') - new Date(a + 'T00:00:00Z')) / 864e5);
@@ -241,9 +241,8 @@
   // A receipt photo as sent to be read: scaled down and re-encoded as JPEG in the browser, which keeps a phone
   // photo small, drops its location and device data, and turns an iPhone HEIC into something the reader takes.
   // A PDF goes as it is.
-  async function receiptFile(file) {
+  async function receiptFile(file, MAX = 1568) {
     if (file.type === 'application/pdf') return file;
-    const MAX = 1568;
     const bmp = await createImageBitmap(file).catch(() => null);
     if (!bmp) throw new Error('THAT FILE IS NOT A PHOTO OR A PDF');
     const k = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
@@ -1284,7 +1283,69 @@
           s.notes ? h('p', { class: 'notes', text: s.notes }) : null,
         ))),
         h('div', { class: 'form-actions' }, h('button', { type: 'button', class: 'btn primary', text: '+ ADD ITEM', onclick: () => go('schedule-form', {}) })),
+        !S.state.features.manual ? null : field('READ THE MANUAL', h('input', { type: 'file', accept: 'image/*,application/pdf', onchange: readManual }),
+          'Optional. A photo or PDF of the maintenance schedule in the owner\'s manual becomes a list to review; nothing changes until you say so. It is sent to Claude, an AI service run by Anthropic, to be read.'),
       );
+
+      // The page is read into a list of items; MANUAL REVIEW shows it and only what is ticked there is saved.
+      async function readManual(e) {
+        const input = e.target, file = input.files[0];
+        if (!file) return;
+        input.disabled = true;
+        toast('READING THE MANUAL...');
+        try {
+          const send = await receiptFile(file, 2000); // small print: keep more of the photo than a receipt needs
+          const res = await fetch(`/api/vehicles/${v.id}/manual`, { method: 'POST', headers: { 'Content-Type': send.type, 'X-Filename': encodeURIComponent(file.name), ...adminHeader() }, body: send }).catch(() => null);
+          if (!res) throw new Error('NO SIGNAL. ADD THE ITEMS BY HAND.');
+          const r = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(r.error || 'THE MANUAL COULD NOT BE READ');
+          snd.ok();
+          go('manual-review', r, true);
+        } catch (err) {
+          snd.bad();
+          toast(String(err.message).toUpperCase());
+          input.value = '';
+          input.disabled = false;
+        }
+      }
+    },
+
+    // What READ THE MANUAL found. Ticked lines are saved through the ordinary schedule routes: a line matched to an
+    // item you already have changes that item's intervals (its name and history stay), any other line is added.
+    'manual-review'() {
+      const v = vehicle(), u = unitOf(v), r = S.arg || { items: [] };
+      const every = (s) => [s.interval_miles && `${mi(s.interval_miles)} ${u.U}`, s.interval_months && `${s.interval_months} MO`].filter(Boolean).join(' / ') || 'NO INTERVAL';
+      const form = h('form', { class: 'form' },
+        h('p', { class: 'hint', text: 'READ BY AN AI FROM YOUR PHOTO. IT CAN MISREAD A TABLE: CHECK EACH LINE AGAINST THE MANUAL BEFORE YOU SAVE.' }),
+        r.problem ? h('p', { class: 'hint', text: 'NOTE: ' + r.problem.toUpperCase() }) : null,
+        h('ul', { class: 'cards' }, r.items.map((it, i) => h('li', { class: 'card' },
+          h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'pick', value: String(i), checked: !it.same }), h('span', { class: 'card-title', text: it.name })),
+          h('div', { class: 'card-detail', text: 'EVERY ' + every(it) }),
+          h('div', { class: 'card-detail', text: it.same ? `SAME AS YOUR ${it.match.name}` : it.match ? `CHANGES YOUR ${it.match.name} (NOW EVERY ${every(it.match)})` : 'NEW ITEM' }),
+          it.notes ? h('p', { class: 'notes', text: it.notes }) : null,
+        ))),
+        h('div', { class: 'form-actions' },
+          h('button', { type: 'submit', class: 'btn primary', text: 'SAVE TICKED' }),
+          h('button', { type: 'button', class: 'btn', text: 'CANCEL', onclick: () => go('schedule', null, true) }),
+        ),
+      );
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const picked = [...form.querySelectorAll('input[name=pick]:checked')].map((c) => r.items[Number(c.value)]);
+        if (!picked.length) { toast('NOTHING TICKED'); return; }
+        S.view = 'schedule';
+        const ok = await act(async () => {
+          for (const it of picked) {
+            const body = { interval_miles: it.interval_miles ?? '', interval_months: it.interval_months ?? '' };
+            if (it.match) {
+              const cur = v.schedule.find((s) => s.id === it.match.id);
+              await api('PUT', `/api/schedule/${it.match.id}`, { ...body, name: it.match.name, notes: it.notes || cur?.notes || '' });
+            } else await api('POST', `/api/vehicles/${v.id}/schedule`, { ...body, name: it.name, notes: it.notes });
+          }
+        });
+        if (!ok) { S.view = 'manual-review'; render(); } else snd.ok();
+      });
+      return h('div', {}, head('FROM THE MANUAL', 'schedule'), form);
     },
 
     'schedule-form'() {

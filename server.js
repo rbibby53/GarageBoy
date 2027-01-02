@@ -17,6 +17,7 @@ const { createObd, MIGRATE_V7, MIGRATE_V11, MIGRATE_V12, MIGRATE_V13 } = require
 const { createMore, partsFor } = require('./lib/more');
 const { createClaude } = require('./lib/claude');
 const { createReceipt } = require('./lib/receipt');
+const { createManual } = require('./lib/manual');
 const { createCodes } = require('./lib/codes');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -485,6 +486,7 @@ function createApp(dbPath, config = {}) {
   const claude = createClaude(config.claude || null);
   const receipt = createReceipt({ q, claude, vehicleFor });
   const codes = createCodes({ q, claude, vehicleFor });
+  const manual = createManual({ q, claude, vehicleFor }); // the owner's manual's schedule, read into items to review
 
   const more = createMore({
     q, tx, config, vehicleFor, can,
@@ -587,7 +589,7 @@ function createApp(dbPath, config = {}) {
       trophies: extras.achievements(user, vehicles),
       shop: { points: xp - spentOn(decor.owned), items: DECOR.map(([id, name, price]) => ({ id, name, price, owned: decor.owned.includes(id), on: decor.on.includes(id) })) },
       obd: obd.userObd(user),
-      features: { receipt: receipt.enabled, codes: codes.enabled, reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
+      features: { receipt: receipt.enabled, codes: codes.enabled, manual: manual.enabled, reminders: extras.ntfyOn, api_token: extras.hasToken(user), calendar: more.hasCalendar(user), directory: directory.enabled },
       types: Object.fromEntries(Object.entries(TYPES).map(([k, t]) => [k, { label: t.label, unit: t.unit, units: t.units, dlc: t.dlc }])),
     };
   }
@@ -1105,6 +1107,7 @@ function createApp(dbPath, config = {}) {
     ...directory.routes,
     ...receipt.routes,
     ...codes.routes,
+    ...manual.routes,
   ];
 
   // ---- http plumbing --------------------------------------------------------
